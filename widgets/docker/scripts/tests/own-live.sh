@@ -113,6 +113,12 @@ image=busybox:latest
 cmd=sleep
 cmd=300"
 ownrun container_create BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
+out=$(ownrun network_create BOSUN_PARAM_name="$P-net" BOSUN_PARAM_driver=bridge BOSUN_PARAM_subnet=- BOSUN_PARAM_gateway=-)
+DESC='own network create is stamped'; check contains "$out" 'DONE created network'
+out=$(ownrun volume_create BOSUN_PARAM_name="$P-vol" BOSUN_PARAM_driver=local)
+DESC='own volume create is stamped'; check contains "$out" 'DONE created volume'
+$D network create "$P-net-unowned" >/dev/null
+$D volume create "$P-vol-unowned" >/dev/null
 out=$(ownrun own_scan)
 DESC='scan prints one JSON document with no [step] lines'; check test "$(printf '%s' "$out" | grep -c '^\[step\]')" = 0
 DESC='scan output starts with JSON'; case "$out" in '{'*) ok "$DESC" ;; *) bad "$DESC" ;; esac
@@ -120,6 +126,27 @@ DESC='scan output has no <no value>'; case "$out" in *'<no value>'*) bad "$DESC"
 DESC='scan reports the owned object'; check contains "$out" "$P-scan"
 DESC='scan reports the owner label'; check contains "$out" "\"owner\":\"$OWN\""
 DESC='scan reports the forged object as tampered'; check contains "$out" '"tampered":true'
+netlid=$($D network inspect --format '{{index .Labels "bosun.own.id"}}' "$P-net")
+vollid=$($D volume inspect --format '{{index .Labels "bosun.own.id"}}' "$P-vol")
+scan_obj() { printf '%s' "$out" | tr '}' '\n' | grep -F "\"name\":\"$1\""; }
+obj=$(scan_obj "$P-net")
+DESC='scan reports the owned network'; check test -n "$obj"
+DESC='scan reports the network owner'; check contains "$obj" "\"owner\":\"$OWN\""
+DESC='scan reports the network label id'; check contains "$obj" "\"label_id\":\"$netlid\""
+obj=$(scan_obj "$P-vol")
+DESC='scan reports the owned volume'; check test -n "$obj"
+DESC='scan reports the volume owner'; check contains "$obj" "\"owner\":\"$OWN\""
+DESC='scan reports the volume label id'; check contains "$obj" "\"label_id\":\"$vollid\""
+obj=$(scan_obj "$P-net-unowned")
+DESC='scan reports an unlabelled network as unowned'; check contains "$obj" '"owner":""'
+obj=$(scan_obj "$P-vol-unowned")
+DESC='scan reports an unlabelled volume as unowned'; check contains "$obj" '"owner":""'
+obj=$(scan_obj bridge)
+DESC='scan includes docker network ls built-ins like bridge'; check test -n "$obj"
+out=$(ownrun own_remove BOSUN_PARAM_kind=network BOSUN_PARAM_name="$P-net" BOSUN_PARAM_owner="$OWN" BOSUN_PARAM_id="$netlid")
+DESC='own_remove removes a labelled network owned by the caller'; check contains "$out" '"kind":"network"'
+out=$(ownrun own_remove BOSUN_PARAM_kind=volume BOSUN_PARAM_name="$P-vol" BOSUN_PARAM_owner="$OWN" BOSUN_PARAM_id="$vollid")
+DESC='own_remove removes a labelled volume owned by the caller'; check contains "$out" '"kind":"volume"'
 
 settings="name=$P-clean
 image=busybox:latest
@@ -131,6 +158,13 @@ DESC='cleanup dry run counts without removing'; check contains "$out" 'would rem
 DESC='cleanup dry run kept the container'; check test -n "$($D ps -aq --filter name=$P-clean)"
 out=$(run own_cleanup BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestclean BOSUN_PARAM_instance=owntestclean BOSUN_PARAM_dry_run=false)
 DESC='cleanup removes the owned container'; check contains "$out" 'removed 1'
+
+run network_create BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestnet BOSUN_PARAM_name="$P-clean-net" BOSUN_PARAM_driver=bridge BOSUN_PARAM_subnet=- BOSUN_PARAM_gateway=- >/dev/null
+run volume_create BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestnet BOSUN_PARAM_name="$P-clean-vol" BOSUN_PARAM_driver=local >/dev/null
+out=$(run own_cleanup BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestnet BOSUN_PARAM_instance=owntestnet BOSUN_PARAM_dry_run=true)
+DESC='cleanup dry run counts the owned network and volume'; check contains "$out" 'would remove 2'
+out=$(run own_cleanup BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestnet BOSUN_PARAM_instance=owntestnet BOSUN_PARAM_dry_run=false)
+DESC='cleanup removes the owned network and volume'; check contains "$out" 'removed 2'
 
 if $D compose version >/dev/null 2>&1; then
   badyaml="services:

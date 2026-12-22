@@ -81,9 +81,13 @@ Bosun's own and other infrastructure containers) appear as `unowned`; hide them 
 The poller (leader only) runs `own_scan.sh` every five minutes as the privileged **service** account (the
 same account as the other Docker scripts; a non-admin shell account has no Docker access on a split-user
 host). It is read-only, needs one SSH round trip, and returns only the `bosun.own.*` labels, the compose
-project label, the image and the privileged/risky flags. `own_cleanup` also runs as the service account. Core reconciles the result by label id, so a rename or a recreate (including Unraid's) follows the
-object without depending on its name. A row not seen for three scans becomes `deleted`; history is pruned
-after 90 days.
+project label, the image and the privileged/risky flags. It reads networks and volumes with
+`docker network inspect` and `docker volume inspect` (those subcommands have no `--type` flag; only the
+top-level `docker inspect` does) and reads every label individually. If any inspect fails it prints the
+error to stderr and exits non-zero instead of dropping the object, so the poller records the scan error and
+leaves the existing rows in place. `own_cleanup` also runs as the service account. Core reconciles the
+result by label id, so a rename or a recreate (including Unraid's) follows the object without depending on
+its name. A row not seen for three scans becomes `deleted`; history is pruned after 90 days.
 
 ### Re-attach suggestions (admin action required)
 

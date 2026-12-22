@@ -59,8 +59,12 @@ describe('the real orphan sweep path', () => {
     expect(dockerScanner().remove).toBeTruthy();
   });
 
-  it('removes a gone owner\'s container through the real own_remove command and records it', async () => {
-    const statements = fakeDb([row()]);
+  it('removes a gone owner\'s container, network and volume in that order and records them', async () => {
+    const statements = fakeDb([
+      row(),
+      row({ id: '2'.repeat(32), kind: 'network', name: 't-orph-net', docker_id: 'd2' }),
+      row({ id: '3'.repeat(32), kind: 'volume', name: 't-orph-vol', docker_id: 'd3' }),
+    ]);
     const scanner = dockerScanner();
     const commands: string[] = [];
     const stdins: string[] = [];
@@ -74,14 +78,16 @@ describe('the real orphan sweep path', () => {
     await agent.sweepOrphans(scanner, NOW, exec);
     agent.close();
 
-    expect(commands).toHaveLength(1);
+    expect(commands).toHaveLength(3);
     expect(stdins[0]).toContain('own_fields');
-    expect(commands[0]).toContain("BOSUN_PARAM_kind='container'");
+    expect(commands.map((c) => /BOSUN_PARAM_kind='([^']+)'/.exec(c)?.[1])).toEqual(['container', 'network', 'volume']);
     expect(commands[0]).toContain("BOSUN_PARAM_name='t-orph-rm'");
+    expect(commands[1]).toContain("BOSUN_PARAM_name='t-orph-net'");
+    expect(commands[2]).toContain("BOSUN_PARAM_name='t-orph-vol'");
     expect(commands[0]).toContain(`BOSUN_PARAM_owner='${GONE}'`);
     expect(commands[0]).toContain(`BOSUN_PARAM_id='${'1'.repeat(32)}'`);
-    expect(statements.some((s) => /UPDATE owned_objects SET orphan = 1, note = 'orphan: removed'/.test(s.sql))).toBe(true);
-    expect(statements.some((s) => /INSERT INTO audit_log/.test(s.sql) && s.params.includes('ownership.orphan_remove'))).toBe(true);
+    expect(statements.filter((s) => /UPDATE owned_objects SET orphan = 1, note = 'orphan: removed'/.test(s.sql))).toHaveLength(3);
+    expect(statements.filter((s) => /INSERT INTO audit_log/.test(s.sql) && s.params.includes('ownership.orphan_remove'))).toHaveLength(3);
   });
 
   it('never runs the remove script for a privileged or risky orphan', async () => {

@@ -17,7 +17,8 @@ d=$1; fmt=$2
 case "$fmt" in
   *'range $k'*)
     [ -d "$d" ] || exit 0
-    for f in "$d"/*; do [ -f "$f" ] && basename "$f"; done ;;
+    for f in "$d"/*; do [ -f "$f" ] && basename "$f"; done
+    exit 0 ;;
   *'bosun.own.stack'*)
     [ -f "$d/bosun.own.stack" ] && cat "$d/bosun.own.stack" ;;
   *)
@@ -141,13 +142,14 @@ const fake = (body: string) => fs.writeFileSync(path.join(bin, 'docker'), `#!/bi
 const calls = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
 const run = (file: string, params: Record<string, string> = {}, env: Record<string, string> = {}) => {
   const inv = buildScriptInvocation('linux', script(file), params);
-  const stdout = spawnSync('sh', ['-c', inv.command], {
+  const res = spawnSync('sh', ['-c', inv.command], {
     input: inv.stdin, encoding: 'utf8', env: {
       ...process.env, PATH: `${bin}:${process.env.PATH}`, LOG: log,
       LABELQ: path.join(bin, 'labelq'), LABELSDIR: labelsDir(), IMGDIR: imageLabelsDir(), ...env,
     },
-  }).stdout;
-  return { ...parseScriptOutput(stdout), stdout };
+  });
+  const stdout = res.stdout || '';
+  return { ...parseScriptOutput(stdout), stdout, stderr: res.stderr || '', status: res.status };
 };
 
 const ID = 'a'.repeat(64);
@@ -446,10 +448,16 @@ esac`);
     case "$*" in *'--format {{.ID}}'*) printf 'c1\n' ;; esac
     exit 0 ;;
   network)
-    if [ "$2" = inspect ]; then printf 'n1${sep}net1${sep}proj\n'; else echo n1; fi
+    if [ "$2" = inspect ]; then
+      case "$*" in *'--type'*) echo 'unknown flag: --type' >&2; exit 1 ;; esac
+      printf 'n1${sep}net1${sep}proj\n'
+    else echo n1; fi
     exit 0 ;;
   volume)
-    if [ "$2" = inspect ]; then printf 'v1${sep}proj\n'; else echo v1; fi
+    if [ "$2" = inspect ]; then
+      case "$*" in *'--type'*) echo 'unknown flag: --type' >&2; exit 1 ;; esac
+      printf 'v1${sep}proj\n'
+    else echo v1; fi
     exit 0 ;;
   image) exit 0 ;;
   inspect)
@@ -473,6 +481,99 @@ esac`);
         expect.objectContaining({ kind: 'network', name: 'net1', label_id: '2'.repeat(32), owner: OTHER, stack: 'proj', tampered: false }),
         expect.objectContaining({ kind: 'volume', name: 'v1', label_id: '', owner: '', stack: 'proj', tampered: false }),
       ]));
+    });
+
+    it.skipIf(!hasSh)('reports networks and volumes even when the docker stub rejects network/volume inspect --type like the real CLI', () => {
+      const sep = '\\037';
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=inst-c\n`);
+      writeLabels(`bosun.own.id=${'2'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=inst-net\n`, path.join(bin, 'labels-net-owned.d'));
+      writeLabels('', path.join(bin, 'labels-net-unowned.d'));
+      writeLabels(`bosun.own.id=${'3'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=inst-net\n`, path.join(bin, 'labels-net-project.d'));
+      writeLabels(`bosun.own.id=${'4'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=inst-vol\n`, path.join(bin, 'labels-vol-owned.d'));
+      writeLabels('', path.join(bin, 'labels-vol-unowned.d'));
+      writeLabels(`bosun.own.id=${'5'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=inst-vol\n`, path.join(bin, 'labels-vol-project.d'));
+      fake(`case "$1" in
+  ps)
+    case "$*" in *'--format {{.ID}}'*) printf 'c1\\n' ;; esac
+    exit 0 ;;
+  network)
+    case "$2" in
+      ls) printf 'n1\\nn2\\nn3\\n' ;;
+      inspect)
+        case "$*" in *'--type'*) echo 'unknown flag: --type' >&2; exit 1 ;; esac
+        case "$*" in
+          *n1*) printf 'n1${sep}net-owned${sep}\\n' ;;
+          *n2*) printf 'n2${sep}net-unowned${sep}\\n' ;;
+          *n3*) printf 'n3${sep}net-project${sep}proj\\n' ;;
+        esac ;;
+    esac
+    exit 0 ;;
+  volume)
+    case "$2" in
+      ls) printf 'vol-owned\\nvol-unowned\\nvol-project\\n' ;;
+      inspect)
+        case "$*" in *'--type'*) echo 'unknown flag: --type' >&2; exit 1 ;; esac
+        case "$*" in
+          *vol-owned*) printf 'vol-owned${sep}\\n' ;;
+          *vol-unowned*) printf 'vol-unowned${sep}\\n' ;;
+          *vol-project*) printf 'vol-project${sep}proj\\n' ;;
+        esac ;;
+    esac
+    exit 0 ;;
+  image) exit 0 ;;
+  inspect)
+    case "$*" in
+      *'--type container --format {{.Image}}'*) echo image1 ;;
+      *'--type container --format {{.Id}}'*) printf 'c1${sep}/web${sep}nginx:1${sep}image1${sep}false${sep}bridge${sep}${sep}${sep}${sep}0${sep}0${sep}0${sep}0${sep}${sep}${sep}\\n' ;;
+      *Labels*)
+        fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
+        case "$*" in
+          *n1*) ldir="${path.join(bin, 'labels-net-owned.d')}" ;;
+          *n2*) ldir="${path.join(bin, 'labels-net-unowned.d')}" ;;
+          *n3*) ldir="${path.join(bin, 'labels-net-project.d')}" ;;
+          *vol-owned*) ldir="${path.join(bin, 'labels-vol-owned.d')}" ;;
+          *vol-unowned*) ldir="${path.join(bin, 'labels-vol-unowned.d')}" ;;
+          *vol-project*) ldir="${path.join(bin, 'labels-vol-project.d')}" ;;
+          *) ldir="$LABELSDIR" ;;
+        esac
+        "$LABELQ" "$ldir" "$fmt" ;;
+    esac ;;
+  *) exit 0 ;;
+esac`);
+      const r = run('own_scan.sh');
+      expect(r.error).toBeNull();
+      const parsed = JSON.parse(r.stdout.trim()) as { objects: Array<Record<string, unknown>> };
+      expect(parsed.objects).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'container', name: 'web', label_id: '1'.repeat(32), owner: OWN }),
+        expect.objectContaining({ kind: 'network', name: 'net-owned', label_id: '2'.repeat(32), owner: OWN, instance: 'inst-net', stack: '', tampered: false }),
+        expect.objectContaining({ kind: 'network', name: 'net-unowned', label_id: '', owner: '', stack: '', tampered: false }),
+        expect.objectContaining({ kind: 'network', name: 'net-project', label_id: '3'.repeat(32), owner: OWN, stack: 'proj' }),
+        expect.objectContaining({ kind: 'volume', name: 'vol-owned', label_id: '4'.repeat(32), owner: OWN, instance: 'inst-vol', stack: '', tampered: false }),
+        expect.objectContaining({ kind: 'volume', name: 'vol-unowned', label_id: '', owner: '', stack: '', tampered: false }),
+        expect.objectContaining({ kind: 'volume', name: 'vol-project', label_id: '5'.repeat(32), owner: OWN, stack: 'proj' }),
+      ]));
+      expect(calls().some((c) => c.startsWith('network inspect --type'))).toBe(false);
+      expect(calls().some((c) => c.startsWith('volume inspect --type'))).toBe(false);
+    });
+
+    it.skipIf(!hasSh)('fails the scan loudly when an inspect fails instead of dropping the object', () => {
+      fake(`case "$1" in
+  ps)
+    case "$*" in *'--format {{.ID}}'*) exit 0 ;; esac
+    exit 0 ;;
+  network)
+    case "$2" in
+      ls) echo n1 ;;
+      inspect) echo 'boom' >&2; exit 1 ;;
+    esac
+    exit 0 ;;
+  volume) exit 0 ;;
+  *) exit 0 ;;
+esac`);
+      const r = run('own_scan.sh');
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('docker network inspect failed for network n1');
+      expect(r.stdout).not.toContain('"objects"');
     });
 
     it.skipIf(!hasSh)('prints one JSON document and an empty stack for an object without a compose project', () => {
@@ -520,8 +621,8 @@ esac`);
   'volume ls --format {{.Name}}'*) echo v1 ;;
   'inspect --type container --format {{.Image}}'*) echo image1 ;;
   'inspect --type container --format {{.Id}}'*) printf 'c1${sep}/web${sep}nginx:1${sep}image1${sep}false${sep}bridge${sep}${sep}${sep}${sep}0${sep}0${sep}0${sep}0${sep}${sep}${sep}\n' ;;
-  'network inspect --type network --format {{.Id}}'*) printf 'n1${sep}net1${sep}\n' ;;
-  'volume inspect --type volume --format {{.Name}}'*) printf 'v1${sep}\n' ;;
+  'network inspect --format {{.Id}}'*) printf 'n1${sep}net1${sep}\n' ;;
+  'volume inspect --format {{.Name}}'*) printf 'v1${sep}\n' ;;
   *Labels*)
     fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
     case "$*" in image\\ inspect*) ldir="$IMGDIR" ;; *c1) ldir="${path.join(bin, 'labels-c.d')}" ;; *n1) ldir="${path.join(bin, 'labels-n.d')}" ;; *v1) ldir="${path.join(bin, 'labels-v.d')}" ;; *) ldir="$LABELSDIR" ;; esac
