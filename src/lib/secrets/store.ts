@@ -137,6 +137,24 @@ export interface ResolvedSecret {
   length: number;
 }
 
+/** One group the caller belongs to, with only the fields a picker needs. */
+export interface MyGroup {
+  id: string;
+  name: string;
+  description: string | null;
+}
+
+/** A group-shared secret the caller can use, plus the group it came from. */
+export interface MyGroupSecret extends SecretMeta {
+  available_via: { id: string; name: string };
+  usable: true;
+}
+
+export interface MyGroupSharing {
+  groups: MyGroup[];
+  secrets: MyGroupSecret[];
+}
+
 export interface SecretUseOptions {
   sink: string;
   serverId?: string | null;
@@ -636,6 +654,55 @@ export async function listSecrets(principal: TokenPayload): Promise<SecretMeta[]
     if (allowed) out.push(await metaOf(record, lengthOf(record.valueEnc), record.useGroupId ? names.get(record.useGroupId) ?? null : null));
   }
   return out;
+}
+
+/**
+ * The caller's own permission groups and the group-shared secrets it can use through them. Any authenticated
+ * principal may call it; it returns only that caller's data, never a value, grant or member list. A database error
+ * fails closed as empty lists.
+ */
+export async function listMyGroupSharing(principal: TokenPayload): Promise<MyGroupSharing> {
+  const empty: MyGroupSharing = { groups: [], secrets: [] };
+  try {
+    const m = membershipOf(principal);
+    const groupRows = rowsToObjects(await rqlite.query(
+      `SELECT g.id, g.name, g.description FROM permission_groups g
+       JOIN ${m.table} m ON m.group_id = g.id WHERE m.${m.column} = ? ORDER BY g.name COLLATE NOCASE`,
+      [m.id],
+    ));
+    const groups: MyGroup[] = groupRows.map(row => ({
+      id: String(row.id),
+      name: String(row.name),
+      description: row.description === null || row.description === undefined ? null : String(row.description),
+    }));
+    if (!groups.length) return empty;
+
+    const byId = new Map(groups.map(g => [g.id, g]));
+    const isKey = principalInfo(principal).type === 'api_key';
+    const secretRows = rowsToObjects(await rqlite.query(
+      `SELECT ${SELECT_COLUMNS} FROM secrets WHERE use_group_id IN (${groups.map(() => '?').join(',')}) ORDER BY name COLLATE NOCASE`,
+      groups.map(g => g.id),
+    ));
+    const secrets: MyGroupSecret[] = [];
+    for (const row of secretRows) {
+      const record = rowToRecord(row);
+      const group = record.useGroupId ? byId.get(record.useGroupId) : undefined;
+      if (!group) continue;
+      if (isExpired(record)) continue;
+      if (record.maxUses !== null && record.useCount >= record.maxUses) continue;
+      // Mirror resolveSecretRef: an API key can only use a secret that is limited to a server.
+      if (isKey && !record.serverId) continue;
+      if (!(await hasPermission(principal, 'secrets.use', record.serverId ?? undefined))) continue;
+      secrets.push({
+        ...await metaOf(record, lengthOf(record.valueEnc), group.name),
+        available_via: { id: group.id, name: group.name },
+        usable: true,
+      });
+    }
+    return { groups, secrets };
+  } catch {
+    return empty;
+  }
 }
 
 export async function deleteSecret(name: unknown, principal: TokenPayload, ip?: string): Promise<SecretMeta> {

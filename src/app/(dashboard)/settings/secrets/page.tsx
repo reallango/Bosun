@@ -284,10 +284,15 @@ export default function SecretsPage() {
   }, []);
 
   useEffect(() => {
-    apiAction(fetchWithAuth, '/api/permission-groups', 'GET')
-      .then(data => setGroups((data as { groups?: PermissionGroup[] })?.groups ?? []))
-      .catch(() => setGroups([]));
-  }, []);
+    let cancelled = false;
+    const apply = (list: PermissionGroup[]) => { if (!cancelled) setGroups(list); };
+    // Full access may pick any group; everyone else picks from the groups they belong to.
+    const url = user?.role === 'admin' ? '/api/permission-groups' : '/api/secret-groups';
+    apiAction(fetchWithAuth, url, 'GET')
+      .then(data => apply((data as { groups?: PermissionGroup[] })?.groups ?? []))
+      .catch(() => apply([]));
+    return () => { cancelled = true; };
+  }, [user?.role]);
 
   useEffect(() => {
     if (!revealed) return;

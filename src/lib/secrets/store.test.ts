@@ -7,7 +7,8 @@ import { notify } from '@/lib/notifications/store';
 import { decrypt } from '@/lib/crypto/keys';
 import {
   SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError, setSecretGroupShare, setSecretSinkGrant,
-  createSecret, deleteSecret, isSecretSink, isoTimestamp, listSecrets, resolveSecretRef, revealSecret, updateSecretExpiry,
+  createSecret, deleteSecret, isSecretSink, isoTimestamp, listMyGroupSharing, listSecrets, resolveSecretRef, revealSecret,
+  updateSecretExpiry,
 } from './store';
 
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'test-master-key-for-secret-store' }));
@@ -38,7 +39,7 @@ interface UseRow { id: string; secret_id: string; used_at: number; sink: string;
 
 const db = {
   secrets: [] as Row[], uses: [] as UseRow[], servers: new Set(['srv-1', 'srv-2']),
-  groups: [] as Array<{ id: string; name: string }>,
+  groups: [] as Array<{ id: string; name: string; description?: string | null }>,
   userGroups: [] as Array<{ user_id: string; group_id: string }>,
   keyGroups: [] as Array<{ api_key_id: string; group_id: string }>,
 };
@@ -69,6 +70,14 @@ beforeEach(() => {
       const g = db.groups.find(x => x.id === p[0]);
       return { values: g ? [[g.name]] : [] };
     }
+    if (sql.includes('SELECT g.id, g.name, g.description') && sql.includes('JOIN user_groups')) {
+      const ids = new Set(db.userGroups.filter(m => m.user_id === p[0]).map(m => m.group_id));
+      return { rows: db.groups.filter(g => ids.has(g.id)).sort((a, b) => a.name.localeCompare(b.name)) };
+    }
+    if (sql.includes('SELECT g.id, g.name, g.description') && sql.includes('JOIN api_key_groups')) {
+      const ids = new Set(db.keyGroups.filter(m => m.api_key_id === p[0]).map(m => m.group_id));
+      return { rows: db.groups.filter(g => ids.has(g.id)).sort((a, b) => a.name.localeCompare(b.name)) };
+    }
     if (sql.includes('FROM permission_groups WHERE id = ?')) {
       return { rows: db.groups.filter(g => g.id === p[0]) };
     }
@@ -86,6 +95,10 @@ beforeEach(() => {
     if (sql.includes('FROM api_key_groups')) {
       const hit = db.groups.some(g => g.id === p[1]) && db.keyGroups.some(m => m.api_key_id === p[0] && m.group_id === p[1]);
       return { values: hit ? [[1]] : [] };
+    }
+    if (sql.includes('FROM secrets WHERE use_group_id IN')) {
+      const ids = new Set(p.map(String));
+      return { rows: [...db.secrets].filter(r => r.use_group_id && ids.has(r.use_group_id)).sort((a, b) => a.name.localeCompare(b.name)) };
     }
     if (sql.includes('FROM secrets WHERE name = ?')) {
       return { rows: db.secrets.filter(r => r.name === p[0]) };
@@ -626,6 +639,102 @@ describe('group sharing', () => {
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ name: 'group/one', use_by: 'group', use_group: { id: lab.id, name: lab.name } });
     expect(JSON.stringify(list)).not.toContain('Zq7!group-value');
+  });
+});
+
+describe('my group sharing', () => {
+  const lab = { id: 'g-lab', name: 'test-lab', description: 'Shared test lab' };
+  const other = { id: 'g-other', name: 'other-lab' };
+  const share = (extra: Partial<Parameters<typeof createSecret>[0]> = {}) =>
+    createSecret({ principal: user, name: 'lab/one', value: 'Zq7!my-group-value', serverId: 'srv-1', useGroup: lab.name, ...extra });
+  const joinLab = () => {
+    if (!db.groups.some(g => g.id === lab.id)) db.groups.push(lab);
+    db.userGroups.push({ user_id: 'user-1', group_id: lab.id });
+  };
+
+  it('shows a user only the groups it belongs to, with no grants or members', async () => {
+    db.groups.push(lab, other);
+    db.userGroups.push({ user_id: 'user-1', group_id: lab.id }, { user_id: 'user-2', group_id: other.id });
+    const out = await listMyGroupSharing(user);
+    expect(out.groups).toEqual([{ id: lab.id, name: lab.name, description: 'Shared test lab' }]);
+    expect(Object.keys(out.groups[0]).sort()).toEqual(['description', 'id', 'name']);
+    expect(JSON.stringify(out)).not.toContain('grants');
+    expect(JSON.stringify(out)).not.toContain('members');
+  });
+
+  it('shows an API key only the groups the key belongs to', async () => {
+    db.groups.push(lab, other);
+    db.keyGroups.push({ api_key_id: 'key-1', group_id: lab.id });
+    db.userGroups.push({ user_id: 'user-1', group_id: other.id });
+    const out = await listMyGroupSharing(apiKey);
+    expect(out.groups.map(g => g.id)).toEqual([lab.id]);
+  });
+
+  it('returns empty lists for a principal in no group', async () => {
+    db.groups.push(lab);
+    await expect(listMyGroupSharing(user)).resolves.toEqual({ groups: [], secrets: [] });
+    await expect(listMyGroupSharing(apiKey)).resolves.toEqual({ groups: [], secrets: [] });
+  });
+
+  it('includes a group-shared secret the caller can use, with metadata only', async () => {
+    joinLab();
+    await share();
+    const out = await listMyGroupSharing(user);
+    expect(out.secrets).toHaveLength(1);
+    const item = out.secrets[0];
+    expect(item.name).toBe('lab/one');
+    expect(item.use_by).toBe('group');
+    expect(item.use_group).toEqual({ id: lab.id, name: lab.name });
+    expect(item.available_via).toEqual({ id: lab.id, name: lab.name });
+    expect(item.usable).toBe(true);
+    expect(item.length).toBe('Zq7!my-group-value'.length);
+    expect(JSON.stringify(out)).not.toContain('Zq7!my-group-value');
+  });
+
+  it('leaves out secrets shared with another group, creator-only ones and any_with_permission ones', async () => {
+    joinLab();
+    db.groups.push(other);
+    await share();
+    await share({ name: 'lab/other', useGroup: other.name });
+    await share({ name: 'lab/private', useGroup: undefined });
+    await share({ name: 'lab/any', useGroup: undefined, useBy: 'any_with_permission' });
+    const out = await listMyGroupSharing(user);
+    expect(out.secrets.map(s => s.name)).toEqual(['lab/one']);
+  });
+
+  it('leaves out expired and used-up secrets', async () => {
+    joinLab();
+    await share({ name: 'lab/live' });
+    await share({ name: 'lab/expired', expiresInHours: 1 });
+    await share({ name: 'lab/maxed', maxUses: 1 });
+    db.secrets.find(r => r.name === 'lab/expired')!.expires_at = sqlTime(Date.now() - 1000);
+    db.secrets.find(r => r.name === 'lab/maxed')!.use_count = 1;
+    const out = await listMyGroupSharing(user);
+    expect(out.secrets.map(s => s.name)).toEqual(['lab/live']);
+  });
+
+  it('leaves out a secret on a server where the caller lacks secrets.use', async () => {
+    joinLab();
+    await share({ name: 'lab/one', serverId: 'srv-2' });
+    permission.mockImplementation(async (_p, perm, resource) => perm !== 'secrets.use' || resource !== 'srv-2');
+    const out = await listMyGroupSharing(user);
+    expect(out.groups).toHaveLength(1);
+    expect(out.secrets).toEqual([]);
+  });
+
+  it('drops the secret as soon as the caller leaves the group', async () => {
+    joinLab();
+    await share();
+    expect((await listMyGroupSharing(user)).secrets).toHaveLength(1);
+    db.userGroups.length = 0;
+    await expect(listMyGroupSharing(user)).resolves.toEqual({ groups: [], secrets: [] });
+  });
+
+  it('fails closed when the database errors', async () => {
+    joinLab();
+    await share();
+    query.mockRejectedValueOnce(new Error('db down'));
+    await expect(listMyGroupSharing(user)).resolves.toEqual({ groups: [], secrets: [] });
   });
 });
 

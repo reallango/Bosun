@@ -1,11 +1,15 @@
 /**
- * The secret MCP tools: generate/store, list, change expiry and delete. They never return a value; an AI gets a
- * handle (`secret:<name>`) and passes it to an approved sink such as `display_type`'s `secret` argument.
+ * The secret MCP tools: generate/store, list, show the caller's groups, change expiry, share and delete. They never
+ * return a value; an AI gets a handle (`secret:<name>`) and passes it to an approved sink such as `display_type`'s
+ * `secret` argument.
  */
 import type { TokenPayload } from '@/lib/auth/jwt';
 import type { CatalogTool, ToolResult } from '@/lib/mcp/types';
 import { errorResult, textResult } from '@/lib/mcp/format';
-import { principalInfo, createSecret, listSecrets, deleteSecret, updateSecretExpiry, setSecretGroupShare, SECRET_DEFAULT_CHARSET } from './store';
+import {
+  principalInfo, createSecret, listSecrets, listMyGroupSharing, deleteSecret, updateSecretExpiry, setSecretGroupShare,
+  SECRET_DEFAULT_CHARSET,
+} from './store';
 import { SECRET_DEFAULT_LENGTH, SECRET_MAX_LENGTH, SECRET_MIN_LENGTH, SecretError, secretHandle } from './generate';
 
 export interface SecretToolContext { auth: TokenPayload; ip?: string }
@@ -14,13 +18,15 @@ export interface SecretToolContext { auth: TokenPayload; ip?: string }
 export interface SecretToolDeps {
   create: typeof createSecret;
   list: typeof listSecrets;
+  listMyGroups: typeof listMyGroupSharing;
   update: typeof updateSecretExpiry;
   remove: typeof deleteSecret;
   share: typeof setSecretGroupShare;
 }
 
 const defaultDeps: SecretToolDeps = {
-  create: createSecret, list: listSecrets, update: updateSecretExpiry, remove: deleteSecret, share: setSecretGroupShare,
+  create: createSecret, list: listSecrets, listMyGroups: listMyGroupSharing, update: updateSecretExpiry,
+  remove: deleteSecret, share: setSecretGroupShare,
 };
 
 export function secretTools(): CatalogTool[] {
@@ -60,6 +66,14 @@ export function secretTools(): CatalogTool[] {
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, openWorldHint: false },
       routes: ['GET secrets'],
+    },
+    {
+      kind: 'core', coreName: 'secret_groups', name: 'secret_groups',
+      title: 'Secrets: my groups',
+      description: 'The permission groups you belong to, and the group-shared secrets you can use through them (names and metadata only, never values). Use a group name with secret_generate\'s use_group or secret_share.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      routes: ['GET secret-groups'],
     },
     {
       kind: 'core', coreName: 'secret_update', name: 'secret_update',
@@ -172,6 +186,20 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
           return `  ${s.name}  ${where}  ${policy}${cap}${expires}  ${s.length ?? '?'} chars${s.description ? `  ${s.description}` : ''}`;
         });
         return textResult(lines.length ? lines.join('\n') : 'No secrets you may see.', { secrets });
+      }
+      case 'secret_groups': {
+        const data = await deps.listMyGroups(ctx.auth);
+        const groupLines = data.groups.map(g => `  ${g.name}${g.description ? `  ${g.description}` : ''}`);
+        const secretLines = data.secrets.map(s => {
+          const cap = s.max_uses === null ? '' : `  ${s.use_count}/${s.max_uses} uses`;
+          const expires = s.expires_at ? `  expires ${s.expires_at}` : '';
+          const server = s.server_id ? `  server ${s.server_id}` : '';
+          return `  ${s.name}  via ${s.available_via.name}${server}${cap}${expires}`;
+        });
+        return textResult([
+          groupLines.length ? `Groups you belong to:\n${groupLines.join('\n')}` : 'You do not belong to any permission group.',
+          secretLines.length ? `Group-shared secrets you can use:\n${secretLines.join('\n')}` : 'No group-shared secrets you can use.',
+        ].join('\n'), { groups: data.groups, secrets: data.secrets });
       }
       case 'secret_update': {
         const name = requiredString(args, 'name');

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { callSecretTool, secretTools, type SecretToolDeps } from './mcp';
-import type { SecretMeta } from './store';
+import type { MyGroupSharing, SecretMeta } from './store';
 
 const user: TokenPayload = { userId: 'user-1', username: 'alice', role: 'admin', authType: 'session' };
 const apiKey: TokenPayload = { userId: 'apikey:key-1', username: 'key', role: 'operator', authType: 'api_key' };
@@ -13,12 +13,17 @@ const meta: SecretMeta = {
 };
 
 const grouped: SecretMeta = { ...meta, use_by: 'group', use_group: { id: 'g-lab', name: 'test-lab' } };
+const myGroups: MyGroupSharing = {
+  groups: [{ id: 'g-lab', name: 'test-lab', description: 'Shared test lab' }],
+  secrets: [{ ...grouped, available_via: { id: 'g-lab', name: 'test-lab' }, usable: true }],
+};
 
 let deps: SecretToolDeps;
 beforeEach(() => {
   deps = {
     create: vi.fn(async () => meta),
     list: vi.fn(async () => [meta]),
+    listMyGroups: vi.fn(async () => myGroups),
     update: vi.fn(async () => meta),
     remove: vi.fn(async () => meta),
     share: vi.fn(async () => grouped),
@@ -32,8 +37,10 @@ function tool(name: string) {
 }
 
 describe('secret MCP tools', () => {
-  it('exposes generate, list, change expiry, share with a group and delete', () => {
-    expect(secretTools().map(t => t.name)).toEqual(['secret_generate', 'secret_list', 'secret_update', 'secret_share', 'secret_delete']);
+  it('exposes generate, list, my groups, change expiry, share with a group and delete', () => {
+    expect(secretTools().map(t => t.name)).toEqual([
+      'secret_generate', 'secret_list', 'secret_groups', 'secret_update', 'secret_share', 'secret_delete',
+    ]);
   });
 
   it('generates a handle and never returns a value', async () => {
@@ -59,6 +66,30 @@ describe('secret MCP tools', () => {
     const result = await callSecretTool({ auth: user }, generate, { name: 'vm/test/one', server_id: 'srv-1', use_group: 'test-lab' }, deps);
     expect(result.isError).toBeUndefined();
     expect(deps.create).toHaveBeenCalledWith(expect.objectContaining({ serverId: 'srv-1', useGroup: 'test-lab' }));
+  });
+
+  it('lists my groups and the shared secrets I can use, never a value', async () => {
+    const groups = tool('secret_groups');
+    expect(groups.inputSchema).toEqual({ type: 'object', properties: {}, additionalProperties: false });
+    expect(groups.annotations?.readOnlyHint).toBe(true);
+    expect(groups.description).toContain("Use a group name with secret_generate's use_group or secret_share.");
+    const result = await callSecretTool({ auth: apiKey }, groups, {}, deps);
+    expect(result.isError).toBeUndefined();
+    expect(deps.listMyGroups).toHaveBeenCalledWith(apiKey);
+    expect(result.structuredContent).toEqual(myGroups);
+    expect(result.content[0].text).toContain('test-lab');
+    expect(result.content[0].text).toContain('vm/test/one');
+    expect(result.content[0].text).toContain('via test-lab');
+    expect(JSON.stringify(result)).not.toContain('Zq7');
+  });
+
+  it('says so when the caller has no groups or shared secrets', async () => {
+    vi.mocked(deps.listMyGroups).mockResolvedValueOnce({ groups: [], secrets: [] });
+    const result = await callSecretTool({ auth: user }, tool('secret_groups'), {}, deps);
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain('You do not belong to any permission group.');
+    expect(result.content[0].text).toContain('No group-shared secrets you can use.');
+    expect(result.structuredContent).toEqual({ groups: [], secrets: [] });
   });
 
   it('shares and unshares through secret_share, never returning a value', async () => {

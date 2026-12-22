@@ -664,7 +664,9 @@ Tools:
   `secret.expire` (with `grace_days`). Extending or removing the expiry during the grace period restores the secret.
   `secret_share` (or `PATCH /api/secrets/{name}` with `use_group`) shares a server-limited secret with one permission
   group, and `use_group: null` stops sharing; every member of the group may then use it on the same terms as the
-  creator, and an API key can share only with a group it belongs to. Use the handle as `display_type`'s `secret`
+  creator, and an API key can share only with a group it belongs to. An agent can call `secret_groups`
+  (or `GET /api/secret-groups`) to see the groups it belongs to and the group-shared secrets it can use through them,
+  then pass a group name to `secret_generate`'s `use_group` or `secret_share`. Use the handle as `display_type`'s `secret`
   argument (pass exactly one of `text` and `secret`): Bosun resolves it
   server-side and types it, auditing `display.input` as
   `typed secret <name> (<n> characters)`. The tool result never contains the value or its characters, and a driver

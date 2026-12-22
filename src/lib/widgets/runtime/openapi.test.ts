@@ -26,7 +26,7 @@ describe('buildOpenApi', () => {
     expect(doc.components.securitySchemes.bearerAuth.scheme).toBe('bearer');
     for (const p of ['/api/servers', '/api/servers/{serverId}/shell/exec', '/api/servers/{serverId}/terminal', '/api/servers/{serverId}/widget-data/dk_w',
       '/api/servers/{serverId}/widget-actions/dk_w/restart', '/api/servers/{serverId}/widget-actions/dk_w/prune',
-      '/api/secrets', '/api/secrets/{name}', '/api/secrets/{name}/reveal']) {
+      '/api/secrets', '/api/secrets/{name}', '/api/secrets/{name}/reveal', '/api/secret-groups']) {
       expect(doc.paths[p], p).toBeDefined();
     }
   });
@@ -66,6 +66,16 @@ describe('buildOpenApi', () => {
     const create = doc.paths['/api/secrets'].post;
     expect(create.requestBody.content['application/json'].schema.properties.use_group).toMatchObject({ type: 'string' });
     expect(doc.paths['/api/secrets'].get.responses['200'].description).toContain('use_group');
+  });
+
+  it('documents the caller\'s own groups and the group-shared secrets it can use', () => {
+    const op = doc.paths['/api/secret-groups'].get;
+    expect(op.operationId).toBe('listMyGroupSharing');
+    expect(op.description).toMatch(/Only the caller's own data/);
+    expect(op.description).toMatch(/Any authenticated user or API key/);
+    expect(op['x-bosun-permission']).toBeUndefined();
+    expect(op.responses['200'].description).toContain('available_via');
+    expect(op.responses['200'].description).toContain('usable: true');
   });
 
   it('documents parameters, confirmation, permission and account', () => {

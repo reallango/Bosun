@@ -141,6 +141,13 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
         'x-bosun-browser-only': true,
       },
     },
+    '/api/secret-groups': {
+      get: {
+        operationId: 'listMyGroupSharing', summary: 'List my groups and their shared secrets', tags: ['Secrets'],
+        description: 'The permission groups the caller belongs to and the group-shared secrets it can use through them. Only the caller\'s own data; names and metadata only, never values, grants or member lists. A database error reads as empty lists. Any authenticated user or API key may call it.',
+        responses: { '200': { description: '{ groups: [{ id, name, description }], secrets: [{ name, description, server_id, created_by, allowed_sinks, use_by: "group", use_group, available_via: { id, name }, usable: true, max_uses, use_count, expires_at, expired, purge_at, created_at, updated_at, last_used_at, length }] }' }, ...errorResponses },
+      },
+    },
   };
 
   const transferIdParam = { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Transfer id' };
