@@ -16,7 +16,7 @@
  *
  * Row shape (the columns of `owned_objects`):
  *   id, server_id, kind, name, owner, owner_name, instance, status, image, stack, privileged, risky, docker_id,
- *   first_seen, last_seen, missing_scans, note, suggestion
+ *   first_seen, last_seen, missing_scans, note, suggestion, orphan
  */
 
 const MISSING_SCANS_TO_DELETE = 3;
@@ -50,6 +50,7 @@ function normalizeRow(raw) {
     missing_scans: asInt(raw.missing_scans, 0),
     note: raw.note == null ? null : String(raw.note),
     suggestion: raw.suggestion == null ? null : (typeof raw.suggestion === 'string' ? raw.suggestion : JSON.stringify(raw.suggestion)),
+    orphan: 0,
   };
 }
 
@@ -73,6 +74,7 @@ function newRow(serverId, object, status, now, extra = {}) {
     missing_scans: 0,
     note: extra.note || null,
     suggestion: null,
+    orphan: 0,
   });
 }
 
@@ -84,8 +86,8 @@ function sameFingerprint(row, object) {
 }
 
 const unownedId = (serverId, object) => `unowned:${serverId}:${object.kind}:${object.docker_id}`;
-const tamperedId = (object) => `tampered:${object.kind}:${object.docker_id}`;
-const conflictId = (object) => `conflict:${object.kind}:${object.docker_id}`;
+const tamperedId = (serverId, object) => `tampered:${serverId}:${object.kind}:${object.docker_id}`;
+const conflictId = (serverId, object) => `conflict:${serverId}:${object.kind}:${object.docker_id}`;
 
 /**
  * The reconcile. Returns `{ rows, removed }`: every row to persist (upsert by id) and the ids whose history is old enough
@@ -123,7 +125,7 @@ function reconcile(opts) {
     // A second live object with the same id: a separate `conflict` row; the original row is left as it is.
     for (const other of group) {
       if (other === original) continue;
-      const id = conflictId(other);
+      const id = conflictId(serverId, other);
       next.set(id, newRow(serverId, other, 'conflict', now, {
         id, note: `the same ${other.kind} label id ${labelId} is on more than one live object`,
       }));
@@ -136,7 +138,7 @@ function reconcile(opts) {
     }
     // The owner label no longer matches the row: a separate `tampered` row; the original row is not updated by this.
     if (original.owner && row.owner && original.owner !== row.owner) {
-      const id = tamperedId(original);
+      const id = tamperedId(serverId, original);
       next.set(id, newRow(serverId, original, 'tampered', now, {
         id, note: `the owner label changed from ${row.owner} to ${original.owner}`,
       }));
@@ -171,8 +173,11 @@ function reconcile(opts) {
       row.risky = o.risky ? 1 : 0;
       row.missing_scans = 0;
       row.last_seen = iso(now);
+      row.note = o.image_labels ? 'the image carries bosun.own.* labels' : null;
     } else {
-      next.set(id, newRow(serverId, o, 'unowned', now, { id }));
+      next.set(id, newRow(serverId, o, 'unowned', now, {
+        id, ...(o.image_labels ? { note: 'the image carries bosun.own.* labels' } : {}),
+      }));
     }
     seen.add(id);
   }
@@ -210,6 +215,8 @@ function reconcile(opts) {
     m.suggestion = JSON.stringify({
       candidate: candidate.id, name: candidate.name, image: candidate.image, stack: candidate.stack,
       docker_id: candidate.docker_id, at: iso(now),
+      restore_id: m.id, restore_owner: m.owner, restore_instance: m.instance,
+      restore_name: m.name, restore_image: m.image, restore_stack: m.stack,
     });
     m.note = null;
   }

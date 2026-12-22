@@ -44,6 +44,7 @@ const packages = require('./src/lib/collect/packages');
 const packageState = require('./src/lib/collect/package-state');
 const ownershipScan = require('./src/lib/widgets/ownership/scan');
 const { reconcile: reconcileOwnership } = require('./src/lib/widgets/ownership/reconcile');
+const { orphanPlan } = require('./src/lib/widgets/ownership/orphans');
 const registryRun = require('./src/lib/collect/registry-run');
 const { extractMetrics, shapeData } = require('./src/lib/widgets/runtime/data');
 
@@ -480,11 +481,11 @@ class HostAgent {
       const exec = async (command, opts) => this.execOn(client, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
       const result = await ownershipScan.runScan(s, this.platform, exec);
       if (!result.ok) { warn(`${this.row.name}: ${s.type} ownership scan: ${result.error}`); continue; }
-      try { await this.storeOwnership(result.objects, now); } catch (err) { warn(`${this.row.name}: ${s.type} ownership reconcile: ${err.message}`); }
+      try { await this.storeOwnership(result.objects, now, s, exec); } catch (err) { warn(`${this.row.name}: ${s.type} ownership reconcile: ${err.message}`); }
     }
   }
 
-  async storeOwnership(objects, now) {
+  async storeOwnership(objects, now, scanner, exec) {
     const rows = await query('SELECT * FROM owned_objects WHERE server_id = ?', [this.id]);
     const out = reconcileOwnership({ rows, objects, now, serverId: this.id });
     const names = await ownerNameMap(out.rows.map(r => r.owner).filter(Boolean));
@@ -492,17 +493,84 @@ class HostAgent {
     for (const r of out.rows) {
       const ownerName = r.owner ? (names[r.owner] || null) : null;
       statements.push({
-        sql: `INSERT INTO owned_objects (id, server_id, kind, name, owner, owner_name, instance, status, image, stack, privileged, risky, docker_id, first_seen, last_seen, missing_scans, note, suggestion)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        sql: `INSERT INTO owned_objects (id, server_id, kind, name, owner, owner_name, instance, status, image, stack, privileged, risky, docker_id, first_seen, last_seen, missing_scans, note, suggestion, orphan)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET server_id = excluded.server_id, kind = excluded.kind, name = excluded.name, owner = excluded.owner,
                 owner_name = excluded.owner_name, instance = excluded.instance, status = excluded.status, image = excluded.image, stack = excluded.stack,
                 privileged = excluded.privileged, risky = excluded.risky, docker_id = excluded.docker_id, last_seen = excluded.last_seen,
-                missing_scans = excluded.missing_scans, note = excluded.note, suggestion = excluded.suggestion`,
-        params: [r.id, r.server_id, r.kind, r.name, r.owner, ownerName, r.instance, r.status, r.image, r.stack, r.privileged, r.risky, r.docker_id, r.first_seen, r.last_seen, r.missing_scans, r.note, r.suggestion],
+                missing_scans = excluded.missing_scans, note = excluded.note, suggestion = excluded.suggestion, orphan = excluded.orphan`,
+        params: [r.id, r.server_id, r.kind, r.name, r.owner, ownerName, r.instance, r.status, r.image, r.stack, r.privileged, r.risky, r.docker_id, r.first_seen, r.last_seen, r.missing_scans, r.note, r.suggestion, r.orphan],
       });
     }
     for (const id of out.removed) statements.push({ sql: 'DELETE FROM owned_objects WHERE id = ? AND server_id = ?', params: [id, this.id] });
     for (let i = 0; i < statements.length; i += 200) await executeBatch(statements.slice(i, i + 200));
+    await this.sweepOrphans(scanner, now, exec);
+  }
+
+  /** A predicate over principal ids: a user id exists while its `users` row does; an `apikey:<id>` while its key and
+   *  (when it records one) its creator user exist. */
+  async principalExistsMap(owners) {
+    const alive = new Set();
+    for (const owner of new Set(owners.filter(Boolean))) {
+      if (String(owner).startsWith('apikey:')) {
+        const rows = await query(
+          'SELECT k.id AS id, k.created_by AS created_by, u.id AS uid FROM api_keys k LEFT JOIN users u ON u.id = k.created_by WHERE k.id = ?',
+          [String(owner).slice(7)]);
+        if (rows.length && (!rows[0].created_by || rows[0].uid)) alive.add(owner);
+      } else {
+        const rows = await query('SELECT id FROM users WHERE id = ?', [owner]);
+        if (rows.length) alive.add(owner);
+      }
+    }
+    return (owner) => alive.has(owner);
+  }
+
+  /**
+   * The opt-in orphan sweep (the widget config `orphan_policy` = off | report | remove, `grace_hours`, default off and 24).
+   * It selects rows whose owner principal is gone and which are not privileged or risky, and either marks them or removes
+   * them through the package's ownership remove script. Every removal is audited with `deleted_own` and `orphan`.
+   */
+  async sweepOrphans(scanner, now, exec) {
+    const policy = String((scanner.config && (scanner.config.orphanPolicy || scanner.config.orphan_policy)) || 'off');
+    if (policy !== 'report' && policy !== 'remove') return;
+    const rows = await query(
+      "SELECT * FROM owned_objects WHERE server_id = ? AND owner IS NOT NULL AND status IN ('active', 'missing')", [this.id]);
+    if (!rows.length) return;
+    const exists = await this.principalExistsMap(rows.map(r => r.owner));
+    const configured = Number(scanner.config && (scanner.config.graceHours ?? scanner.config.grace_hours));
+    const graceHours = Number.isFinite(configured) && configured >= 0 ? configured : 24;
+    const plan = orphanPlan(rows, { now, graceHours, exists, policy });
+    const statements = [];
+    for (const row of plan.report) {
+      statements.push({
+        sql: "UPDATE owned_objects SET orphan = 1, note = 'orphan: the owner no longer exists' WHERE id = ? AND server_id = ?",
+        params: [row.id, this.id],
+      });
+    }
+    if (policy === 'report') { await executeBatch(statements); return; }
+    for (const row of plan.remove) {
+      if (!scanner.remove) break;
+      const result = await ownershipScan.runRemove(scanner, this.platform, exec, {
+        kind: row.kind, name: row.name, owner: row.owner, id: row.id,
+      });
+      if (result.ok) {
+        statements.push({
+          sql: "UPDATE owned_objects SET orphan = 1, note = 'orphan: removed' WHERE id = ? AND server_id = ?",
+          params: [row.id, this.id],
+        });
+        statements.push({
+          sql: 'INSERT INTO audit_log (id, user_id, server_id, action, category, details, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          params: [crypto.randomUUID(), null, this.id, 'ownership.orphan_remove', 'widgets',
+            JSON.stringify({ deleted_own: true, orphan: true, kind: row.kind, name: row.name, owner: row.owner, label_id: row.id }).slice(0, 900), 'success'],
+        });
+      } else {
+        statements.push({
+          sql: "UPDATE owned_objects SET orphan = 1, note = ? WHERE id = ? AND server_id = ?",
+          params: [`orphan: removal failed: ${String(result.error).slice(0, 200)}`, row.id, this.id],
+        });
+      }
+    }
+    await executeBatch(statements);
   }
 
   collectPackages(client, force) {

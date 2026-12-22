@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireAuth } from '@/lib/auth/middleware';
-import { requirePermission, hasPermission } from '@/lib/permissions/authorize';
+import { requirePermission } from '@/lib/permissions/authorize';
+import { resolveActionAccess } from '@/lib/widgets/runtime/own-mode';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 import { fail, failFrom } from '@/lib/api/response';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
@@ -52,18 +53,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // the whole server. A caller that does not hold the action's permission but does hold the action's `own` permission
     // runs it in own mode (the runtime sets BOSUN_OWN_PRINCIPAL; the package's scripts restrict it to the caller's own
     // objects). Privileged variants and prune actions declare no `own`, so they stay behind their own permissions.
+    const access = async (resource?: import('@/lib/permissions/evaluate').ResourceContext) =>
+      resolveActionAccess(action, (permission, target) => requirePermission(auth, permission, serverId, target), resource);
     let ownMode = false;
-    const allowed = async (resource?: import('@/lib/permissions/evaluate').ResourceContext) => {
-      if (await hasPermission(auth, action.permission, serverId, resource)) return true;
-      if (action.own && await hasPermission(auth, action.own.permission, serverId, resource)) { ownMode = true; return true; }
-      return false;
-    };
     if (!action.target) {
-      if (!(await allowed())) {
-        const denied = await requirePermission(auth, action.permission, serverId);
-        await auditBootDenied(`requires ${action.permission}`);
-        return denied;
+      const allowed = await access();
+      if (!allowed.ok) {
+        await auditBootDenied(allowed.unavailable ?? `requires ${action.permission}`);
+        return allowed.unavailable ? fail(allowed.unavailable, 403, 'FORBIDDEN') : allowed.denied as NextResponse;
       }
+      ownMode = allowed.ownMode;
     }
 
     let body: ActionBody;
@@ -77,11 +76,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         if (e instanceof TargetError) return fail(e.message, e.status, e.code);
         throw e;
       }
-      if (!(await allowed(resource))) {
-        const denied = await requirePermission(auth, action.permission, serverId, resource);
-        await auditBootDenied(`requires ${action.permission}`);
-        return denied;
+      const permitted = await access(resource);
+      if (!permitted.ok) {
+        await auditBootDenied(permitted.unavailable ?? `requires ${action.permission}`);
+        return permitted.unavailable ? fail(permitted.unavailable, 403, 'FORBIDDEN') : permitted.denied as NextResponse;
       }
+      ownMode = permitted.ownMode;
     }
     // A terminal action runs one command the package declared in an interactive terminal: API keys get a token for an
     // API terminal (after the action's check), a signed-in Full access user a token for the web terminal. The target is

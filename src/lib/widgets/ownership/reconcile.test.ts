@@ -80,7 +80,7 @@ describe('ownership reconcile', () => {
     expect(byId(rows, LID)).toMatchObject({ status: 'active', docker_id: 'd1' });
     const conflict = rows.find((r) => r.status === 'conflict')!;
     expect(conflict).toMatchObject({ docker_id: 'd2', note: expect.stringContaining(LID) });
-    expect(conflict.id).toBe(`conflict:container:d2`);
+    expect(conflict.id).toBe(`conflict:${SERVER}:container:d2`);
   });
 
   it('puts an object whose owner label changed in a tampered row and leaves the original untouched', () => {

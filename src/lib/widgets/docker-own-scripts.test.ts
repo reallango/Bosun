@@ -15,6 +15,67 @@ beforeEach(() => {
   bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-own-'));
   log = path.join(bin, 'calls.log');
   fs.writeFileSync(log, '');
+  describe('re-attach restore and the orphan sweep remover', () => {
+    const restoreFake = (stack = 'proj') => {
+      fs.writeFileSync(path.join(bin, 'labels.txt'), '');
+      fs.writeFileSync(path.join(bin, 'facts.txt'), 'false|bridge||||0|0|0|0||\n');
+      fake(`case "$*" in
+  ps*) exit 0 ;;
+  *'{$T :='*) tok=\${*#*:= \\"}; tok=\${tok%%\\"*}; printf '%s ID ${ID}\\n%s RUN false\\n%s IMG nginx:1\\n%s LBL com.docker.compose.project=${stack}\\n%s SHM 67108864\\n%s RPN no 0\\n' "$tok" "$tok" "$tok" "$tok" "$tok" "$tok" ;;
+  *HostConfig.Privileged*) cat "${path.join(bin, 'facts.txt')}" ;;
+  *'{{.State.Running}} {{.State.Restarting}}'*) echo 'true false' ;;
+  *Config.Labels*|*'range $k'*) cat "${path.join(bin, 'labels.txt')}" ;;
+  *Labels*) cat "${path.join(bin, 'labels.txt')}" ;;
+  'inspect --type container --format {{.Id}} web-bosun-old') exit 1 ;;
+  create*) echo ${NEW} ;;
+  *) exit 0 ;;
+esac`);
+    };
+    const restore = (over: Record<string, string> = {}) => run('container_recreate.sh', {
+      name: 'web', settings: 'name=web\nimage=nginx:1\n', allow_risky: 'false',
+      restore_id: '1'.repeat(32), restore_owner: OWN, restore_instance: 'inst1',
+      restore_name: 'web', restore_image: 'nginx:1', restore_stack: 'proj', ...over,
+    });
+
+    it.skipIf(!hasSh)('restores the row labels on an unowned, non-risky candidate and keeps them', () => {
+      restoreFake();
+      const r = restore();
+      expect(r.error).toBeNull();
+      const args = calls().find((c) => c.startsWith('create '))!;
+      expect(args).toContain(`--label=bosun.own.id=${'1'.repeat(32)}`);
+      expect(args).toContain(`--label=bosun.own.owner=${OWN}`);
+      expect(args).toContain('--label=bosun.own.instance=inst1');
+    });
+
+    it.skipIf(!hasSh)('refuses when the candidate no longer matches the row', () => {
+      restoreFake('other');
+      const r = restore();
+      expect(r.error).toContain('no longer matches the suggestion');
+      expect(calls().some((c) => c.startsWith('create '))).toBe(false);
+    });
+
+    it.skipIf(!hasSh)('removes one orphaned volume after checking its labels on the host', () => {
+      fake(`case "$*" in
+  'inspect --type volume --format '*) printf 'bosun.own.id=${'1'.repeat(32)}\\nbosun.own.owner=${OWN}\\n' ;;
+  *) exit 0 ;;
+esac`);
+      const r = run('own_remove.sh', { kind: 'volume', name: 'data', owner: OWN, id: '1'.repeat(32) });
+      expect(r.error).toBeNull();
+      expect(calls()).toContain('volume rm data');
+    });
+
+    it.skipIf(!hasSh)('never removes a risky container for the orphan sweep', () => {
+      fake(`case "$*" in
+  'inspect --type container --format {{range $k'*) printf 'bosun.own.id=${'1'.repeat(32)}\\nbosun.own.owner=${OWN}\\n' ;;
+  *HostConfig.Privileged*) echo 'true|host||||0|0|0|0||' ;;
+  *) exit 0 ;;
+esac`);
+      const r = run('own_remove.sh', { kind: 'container', name: 'web', owner: OWN, id: '1'.repeat(32) });
+      expect(r.error).toContain('privileged or risky');
+      expect(calls().some((c) => c.startsWith('rm '))).toBe(false);
+    });
+  });
+
 });
 afterEach(() => { fs.rmSync(bin, { recursive: true, force: true }); });
 
@@ -31,7 +92,7 @@ const ID = 'a'.repeat(64);
 const NEW = 'b'.repeat(64);
 const OWN = 'user:1';
 const OTHER = 'user:2';
-const OWNER_LABEL = `bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=\n`;
+const OWNER_LABEL = `bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=inst1\n`;
 const OTHER_LABEL = `bosun.own.id=${'2'.repeat(32)}\nbosun.own.owner=${OTHER}\nbosun.own.instance=\n`;
 const RISKY = 'false|bridge||||0|0|0|0||';
 const DENIED = 'That object does not exist, or it is not yours to change';
@@ -48,9 +109,9 @@ const inspecting = (labels: string, facts = RISKY, extra = '') => {
   'inspect --type container --format {{.Id}} web-bosun-old') exit 1 ;;
   *'{{.State.Running}} {{.State.Restarting}}'*) echo 'true false' ;;
   *'{{.Name}}'*) echo /web ;;
+  image\\ inspect*) exit 0 ;;
   *Config.Labels*|*'range $k'*) cat "${path.join(bin, 'labels.txt')}" ;;
   *Labels*) cat "${path.join(bin, 'labels.txt')}" ;;
-  image\\ inspect*) exit 0 ;;
   create*) echo ${NEW} ;;
   ${extra}
   *) exit 0 ;;
@@ -272,4 +333,65 @@ esac`);
       ]));
     });
   });
+  describe('re-attach restore and the orphan sweep remover', () => {
+    const restoreFake = (stack = 'proj') => {
+      fs.writeFileSync(path.join(bin, 'labels.txt'), '');
+      fs.writeFileSync(path.join(bin, 'facts.txt'), 'false|bridge||||0|0|0|0||\n');
+      fake(`case "$*" in
+  ps*) exit 0 ;;
+  *'{$T :='*) tok=\${*#*:= \\"}; tok=\${tok%%\\"*}; printf '%s ID ${ID}\\n%s RUN false\\n%s IMG nginx:1\\n%s LBL com.docker.compose.project=${stack}\\n%s SHM 67108864\\n%s RPN no 0\\n' "$tok" "$tok" "$tok" "$tok" "$tok" "$tok" ;;
+  *HostConfig.Privileged*) cat "${path.join(bin, 'facts.txt')}" ;;
+  *'{{.State.Running}} {{.State.Restarting}}'*) echo 'true false' ;;
+  *Config.Labels*|*'range $k'*) cat "${path.join(bin, 'labels.txt')}" ;;
+  *Labels*) cat "${path.join(bin, 'labels.txt')}" ;;
+  'inspect --type container --format {{.Id}} web-bosun-old') exit 1 ;;
+  create*) echo ${NEW} ;;
+  *) exit 0 ;;
+esac`);
+    };
+    const restore = (over: Record<string, string> = {}) => run('container_recreate.sh', {
+      name: 'web', settings: 'name=web\nimage=nginx:1\n', allow_risky: 'false',
+      restore_id: '1'.repeat(32), restore_owner: OWN, restore_instance: 'inst1',
+      restore_name: 'web', restore_image: 'nginx:1', restore_stack: 'proj', ...over,
+    });
+
+    it.skipIf(!hasSh)('restores the row labels on an unowned, non-risky candidate and keeps them', () => {
+      restoreFake();
+      const r = restore();
+      expect(r.error).toBeNull();
+      const args = calls().find((c) => c.startsWith('create '))!;
+      expect(args).toContain(`--label=bosun.own.id=${'1'.repeat(32)}`);
+      expect(args).toContain(`--label=bosun.own.owner=${OWN}`);
+      expect(args).toContain('--label=bosun.own.instance=inst1');
+    });
+
+    it.skipIf(!hasSh)('refuses when the candidate no longer matches the row', () => {
+      restoreFake('other');
+      const r = restore();
+      expect(r.error).toContain('no longer matches the suggestion');
+      expect(calls().some((c) => c.startsWith('create '))).toBe(false);
+    });
+
+    it.skipIf(!hasSh)('removes one orphaned volume after checking its labels on the host', () => {
+      fake(`case "$*" in
+  'inspect --type volume --format '*) printf 'bosun.own.id=${'1'.repeat(32)}\\nbosun.own.owner=${OWN}\\n' ;;
+  *) exit 0 ;;
+esac`);
+      const r = run('own_remove.sh', { kind: 'volume', name: 'data', owner: OWN, id: '1'.repeat(32) });
+      expect(r.error).toBeNull();
+      expect(calls()).toContain('volume rm data');
+    });
+
+    it.skipIf(!hasSh)('never removes a risky container for the orphan sweep', () => {
+      fake(`case "$*" in
+  'inspect --type container --format {{range $k'*) printf 'bosun.own.id=${'1'.repeat(32)}\\nbosun.own.owner=${OWN}\\n' ;;
+  *HostConfig.Privileged*) echo 'true|host||||0|0|0|0||' ;;
+  *) exit 0 ;;
+esac`);
+      const r = run('own_remove.sh', { kind: 'container', name: 'web', owner: OWN, id: '1'.repeat(32) });
+      expect(r.error).toContain('privileged or risky');
+      expect(calls().some((c) => c.startsWith('rm '))).toBe(false);
+    });
+  });
+
 });

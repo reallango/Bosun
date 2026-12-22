@@ -434,6 +434,7 @@ if ! $D image inspect --format '{{.Id}}' "$S_IMAGE" >/dev/null 2>&1; then
   echo "[step] Pulling $S_IMAGE"; registry_env "$S_IMAGE"; $D pull "$S_IMAGE" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $S_IMAGE failed: $msg$(registry_hint "$msg")"; }
 fi
 IMGREF=$S_IMAGE
+own_refuse_image_labels "$IMGREF"
 if [ "$ID_ACTIVE" -eq 1 ]; then
   ident_compat "$IMGREF"
   while IFS= read -r _icr; do [ -z "$_icr" ] || echo "[step] File identity: $_icr"; done <<EOS

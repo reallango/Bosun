@@ -14,7 +14,7 @@ describe('owned objects migration', () => {
 
   it('creates the generic owned_objects table with the report columns', () => {
     expect(sql).toContain('CREATE TABLE IF NOT EXISTS owned_objects');
-    for (const column of ['id', 'server_id', 'kind', 'name', 'owner', 'owner_name', 'instance', 'status', 'image', 'stack', 'privileged', 'risky', 'docker_id', 'first_seen', 'last_seen', 'missing_scans', 'note', 'suggestion']) {
+    for (const column of ['id', 'server_id', 'kind', 'name', 'owner', 'owner_name', 'instance', 'status', 'image', 'stack', 'privileged', 'risky', 'docker_id', 'first_seen', 'last_seen', 'missing_scans', 'note', 'suggestion', 'orphan']) {
       expect(sql).toContain(column);
     }
     expect(sql).toContain('id TEXT PRIMARY KEY');

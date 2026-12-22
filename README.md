@@ -450,8 +450,9 @@ exactly as described above when no group is involved.
   never touches another caller's or a pre-existing object, refuses privileged and risky objects, and
   never implies `docker.privileged`, `docker.manage` or `docker.delete`, which stay separate. The
   **Manage → Ownership** tab reports every object, including unowned ones, with suggestions to re-attach a
-  container that lost its labels (an admin confirms by recreating it). See
-  [docs/docker-own-resources.md](docs/docker-own-resources.md).
+  container that lost its labels (an admin confirms with **Confirm re-attach**, which recreates it with the
+  row's labels). An opt-in orphan sweep can report or remove objects whose owner principal no longer exists.
+  See [docs/docker-own-resources.md](docs/docker-own-resources.md).
 - **Expiry.** Any grant can have an end time; after it, the grant no longer counts (and it is
   deleted a week later).
 - **Provisioning and adding servers.** *Provision and add servers* (`servers.provision`) is the one

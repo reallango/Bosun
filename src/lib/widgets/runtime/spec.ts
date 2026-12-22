@@ -214,9 +214,14 @@ export interface ActionSpec extends ActionCommandAliases {
    * it to the objects that carry the caller's own labels (see `docs/docker-own-resources.md`). The label prefix and the
    * identity format are core concepts, not Docker ones.
    */
-  own?: { permission: string };
+  own?: { permission: string; unavailable?: string };
   /** Level 34: pass the caller's id and instance label to this script for stamping, even when it does not run in own mode. */
   stamp?: boolean;
+  /**
+   * Level 34: this action clears the ownership suggestion on one `owned_objects` row (`rowParam` names the parameter that
+   * carries the row id). Core writes the row; no host script runs, so the package script is only there for validation.
+   */
+  dismiss?: { rowParam: string };
 }
 
 /** The action-level post step (level 32). */
@@ -664,7 +669,7 @@ function actionParams(raw: Obj, where: string): Validated<Record<string, ParamSp
 }
 
 /** The parts every kind of action shares: when it is offered, its confirmation, what it shows afterwards. */
-function actionTail(raw: Obj, where: string, ownPerms?: ReadonlySet<string>): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates' | 'followUp' | 'own' | 'stamp'>> {
+function actionTail(raw: Obj, where: string, ownPerms?: ReadonlySet<string>): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates' | 'followUp' | 'own' | 'stamp' | 'dismiss'>> {
   let when: Cond | undefined;
   if (raw.when !== undefined) {
     const c = cond(raw.when, `${where} "when"`);
@@ -703,17 +708,28 @@ function actionTail(raw: Obj, where: string, ownPerms?: ReadonlySet<string>): Va
   let own: ActionSpec['own'];
   if (raw.own !== undefined) {
     if (!isObj(raw.own) || typeof raw.own.permission !== 'string') return fail(`${where}: "own" must be { "permission": <a permission this package declares> }`);
-    for (const k of Object.keys(raw.own)) if (k !== 'permission') return fail(`${where}: "own" only knows "permission"`);
+    for (const k of Object.keys(raw.own)) if (k !== 'permission' && k !== 'unavailable') return fail(`${where}: "own" only knows "permission" and "unavailable"`);
     if (ownPerms && !ownPerms.has(raw.own.permission)) return fail(`${where}: "own.permission" must be a permission this package declares`);
     if (raw.own.permission === raw.permission) return fail(`${where}: "own.permission" must differ from the action's own permission`);
-    own = { permission: raw.own.permission };
+    let unavailable: string | undefined;
+    if (raw.own.unavailable !== undefined) {
+      if (typeof raw.own.unavailable !== 'string' || !raw.own.unavailable.trim() || raw.own.unavailable.length > 300) return fail(`${where}: "own.unavailable" must be a short message`);
+      unavailable = raw.own.unavailable;
+    }
+    own = { permission: raw.own.permission, ...(unavailable ? { unavailable } : {}) };
   }
   let stamp: boolean | undefined;
   if (raw.stamp !== undefined) {
     if (typeof raw.stamp !== 'boolean') return fail(`${where}: "stamp" must be true or false`);
     if (raw.stamp) stamp = true;
   }
-  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}), ...(followUp ? { followUp } : {}), ...(own ? { own } : {}), ...(stamp ? { stamp } : {}) } };
+  let dismiss: ActionSpec['dismiss'];
+  if (raw.dismiss !== undefined) {
+    if (!isObj(raw.dismiss) || typeof raw.dismiss.rowParam !== 'string' || !FIELD_RE.test(raw.dismiss.rowParam)) return fail(`${where}: "dismiss" must be { "rowParam": <a parameter name> }`);
+    for (const k of Object.keys(raw.dismiss)) if (k !== 'rowParam') return fail(`${where}: "dismiss" only knows "rowParam"`);
+    dismiss = { rowParam: raw.dismiss.rowParam };
+  }
+  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}), ...(followUp ? { followUp } : {}), ...(own ? { own } : {}), ...(stamp ? { stamp } : {}), ...(dismiss ? { dismiss } : {}) } };
 }
 
 /** The parameters core fills for a post script; the package may not map them from settings. */
@@ -1015,6 +1031,9 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (!variants.ok) return variants;
     const stail = actionTail(raw, where, ownPerms);
     if (!stail.ok) return stail;
+    if (stail.value.dismiss && !(stail.value.dismiss.rowParam in sparams.value)) {
+      return fail(`${where}: "dismiss.rowParam" must name one of the action's parameters`);
+    }
     if (raw.job !== undefined && typeof raw.job !== 'boolean') return fail(`${where}: "job" must be true or false`);
     if (raw.stores !== undefined && raw.stores !== 'data' && raw.stores !== 'config') return fail(`${where}: "stores" must be "data", "config" or left out`);
     let configMap: Record<string, string> | undefined;

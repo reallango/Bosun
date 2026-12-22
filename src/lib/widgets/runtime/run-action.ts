@@ -99,10 +99,12 @@ export async function runWidgetAction(
   const instanceStamp = instanceDetail(typeof body.instance_id === 'string' ? body.instance_id : null);
   // Own mode and label stamping read the authenticated caller, never a parameter: a client cannot ask to act as
   // another principal, and a caller that holds only the own permission never reaches the full-permission scripts.
-  const principalId = principalInfo(auth).id;
+  const principal = principalInfo(auth);
+  const principalId = principal.id;
   const extraEnv: Record<string, string> = {};
   if (action.own || action.stamp) {
     extraEnv.BOSUN_PRINCIPAL_ID = principalId;
+    extraEnv.BOSUN_PRINCIPAL_NAME = principal.name;
     if (typeof body.instance_id === 'string' && body.instance_id) extraEnv.BOSUN_OWN_INSTANCE = body.instance_id;
   }
   if (opts.ownMode) extraEnv.BOSUN_OWN_PRINCIPAL = principalId;
@@ -127,6 +129,21 @@ export async function runWidgetAction(
     // The caller's own parameters, kept for the audit and job records: a secret handle stays a handle there.
     const recordParams = body.params;
     let resolvedSecretValues: string[] = [];
+
+    // An ownership dismissal writes Bosun's report row and runs nothing on the host. The permission check happened above;
+    // the row is found by its label id, so a caller cannot clear another server's suggestion.
+    if (action.dismiss) {
+      const rowId = body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>)[action.dismiss.rowParam] : undefined;
+      if (typeof rowId !== 'string' || !rowId) return fail(`"${action.dismiss.rowParam}" is required`, 400, 'INVALID_PARAMS');
+      const { clearOwnershipSuggestion } = await import('@/lib/widgets/ownership/report');
+      const cleared = await clearOwnershipSuggestion(serverId, rowId);
+      await logAudit({
+        userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'success',
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...ownStamp, row: rowId, dismissed: cleared }).slice(0, 900),
+        durationMs: Date.now() - started, ipAddress: ip,
+      });
+      return ok({ success: true, message: cleared ? 'Re-attach suggestion dismissed' : 'There was no suggestion to dismiss' });
+    }
 
     // A parameter that feeds a hashed script parameter may carry a secret handle: resolve it here, once, before anything
     // refuses a handle, so the value is only ever hashed. Every other parameter keeps the normal refusal.

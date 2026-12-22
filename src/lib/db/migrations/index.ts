@@ -1357,7 +1357,8 @@ const V48_OWNED_OBJECTS: string[] = [
         last_seen DATETIME,
         missing_scans INTEGER NOT NULL DEFAULT 0,
         note TEXT,
-        suggestion TEXT
+        suggestion TEXT,
+        orphan INTEGER NOT NULL DEFAULT 0
     )`,
     `CREATE INDEX IF NOT EXISTS idx_owned_objects_server_status ON owned_objects(server_id, status)`,
     `CREATE INDEX IF NOT EXISTS idx_owned_objects_instance ON owned_objects(instance)`,

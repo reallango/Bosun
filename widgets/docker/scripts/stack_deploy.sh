@@ -312,7 +312,7 @@ NEWDIR=0; ufl test -d "$DIR" || NEWDIR=1
 ufl mkdir -p "$DIR" || fail 'cannot create the stack folder'
 GITFRESH=0; GITPREV=''
 undo() { # a failed or refused deployment leaves the stack as it was
-  ufl rm -f "$DIR/compose.yaml.new" "$DIR/.env.new" "$DIR/compose.override.yaml.new" "$DIR/bosun.override.new"
+  ufl rm -f "$DIR/compose.yaml.new" "$DIR/.env.new" "$DIR/compose.override.yaml.new" "$DIR/bosun.own.yaml.new" "$DIR/bosun.override.new"
   if [ "$NEWDIR" -eq 1 ]; then ufl rm -rf "$DIR"
   elif [ "$source" = git ]; then
     if [ "$GITFRESH" -eq 1 ]; then ufl rm -rf "$DIR/repo"
@@ -322,15 +322,17 @@ undo() { # a failed or refused deployment leaves the stack as it was
 die() { undo; fail "$*"; }
 
 gitrun() { ugit "$@"; } # the token reaches git only through its environment (see ugit)
-dc() { # the compose file, the override file when there is one, the .env file when there is one
-  if [ -n "$EF" ] && [ -n "$OF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" -f "$OF" --env-file "$EF" "$@"
-  elif [ -n "$EF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" --env-file "$EF" "$@"
-  elif [ -n "$OF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" -f "$OF" "$@"
-  else $D compose -p "$name" --project-directory "$PD" -f "$CF" "$@"; fi
+dc() { # the compose file, the override file and the ownership label file when they exist, and the .env file
+  _df="-f $CF"
+  [ -z "$OF" ] || _df="$_df -f $OF"
+  [ -z "$LF" ] || _df="$_df -f $LF"
+  [ -z "$EF" ] || _df="$_df --env-file $EF"
+  # shellcheck disable=SC2086
+  $D compose -p "$name" --project-directory "$PD" $_df "$@"
 }
 
 echo 'PROGRESS 1/5'
-EF=''; OF=''
+EF=''; OF=''; LF=''
 if [ "$source" = editor ]; then
   echo '[step] Reading the compose file'
   _y=$BOSUN_PARAM_yaml; case "$_y" in *"$nl") ;; *) _y="$_y$nl" ;; esac
@@ -366,6 +368,7 @@ esac
 IDYAML=''
 if [ -n "$ID_PRESET" ] && [ "$ID_PRESET" != none ]; then
   echo '[step] Reading the services for the file identity'
+  if ufl cat "$CF" 2>/dev/null | grep -q 'bosun\.own\.'; then fail 'the bosun.own.* label prefix is reserved for Bosun'; fi
   idsvcs=$( OF=''; dc config --services 2>"$errf" | tr -d '\r' | tr '\n' ' ')
   case "$idsvcs" in *[![:space:]]*) ;; *) die 'the compose file has no services for the file identity' ;; esac
   _iuser=''
@@ -459,6 +462,31 @@ fi
 if [ -n "$OVRYAML" ] || [ -n "$IDYAML" ]; then
   OVRYAML=$(merge_services "$OVRYAML" "$IDYAML")
 fi
+# Bosun's ownership labels go in their own compose file, applied after the user's override: a user label can never
+# replace them, and the same file is used by stack_action for every later start/restart/recreate. A direct script run
+# without a caller identity (a test) writes none.
+if [ -n "${BOSUN_PRINCIPAL_ID-}" ]; then
+  own_identity_ok || fail 'the caller identity is missing'
+  _lsvc=$(OF=''; LF=''; dc config --services 2>/dev/null | tr -d '\r')
+  [ -n "$_lsvc" ] || fail 'the ownership labels could not be read from the compose file'
+  if [ -n "$_lsvc" ]; then
+    LF="$DIR/bosun.own.yaml.new"
+    _lbl=$(mktemp) || fail 'cannot create a temporary file'
+    {
+      echo 'services:'
+      for _s in $_lsvc; do
+        echo "  \"$_s\":"
+        echo '    labels:'
+        echo "      bosun.own.id: \"$(own_new_id)\""
+        echo "      bosun.own.owner: \"$BOSUN_PRINCIPAL_ID\""
+        [ -z "${BOSUN_OWN_INSTANCE-}" ] || echo "      bosun.own.instance: \"$BOSUN_OWN_INSTANCE\""
+      done
+    } > "$_lbl"
+    ufl_write "$LF" < "$_lbl" || { rm -f "$_lbl"; die 'cannot write the ownership label file'; }
+    rm -f "$_lbl"
+  fi
+fi
+
 if [ -n "$OVRYAML" ]; then
   # A network named by an override that the compose file does not declare is attached as an external network
   # (it must already exist on the host, for example a shared `ainet`). Networks the file declares are left alone.
@@ -626,6 +654,10 @@ if [ -n "$OVRYAML" ]; then
   printf '%s' "$_o" | ufl_write "$DIR/bosun.override.new" || die 'cannot store the override'
   ufl mv -f "$DIR/bosun.override.new" "$DIR/bosun.override" || die 'cannot store the override'
 else ufl rm -f "$DIR/compose.override.yaml" "$DIR/bosun.override"; OF=''; fi
+if [ -n "$LF" ]; then
+  ufl mv -f "$LF" "$DIR/bosun.own.yaml" || die 'cannot store the ownership label file'
+  LF="$DIR/bosun.own.yaml"
+else ufl rm -f "$DIR/bosun.own.yaml"; LF=''; fi
 _m=$(mktemp) || die 'cannot store the stack record'
 {
   printf 'source=%s\n' "$source"
@@ -634,6 +666,9 @@ _m=$(mktemp) || die 'cannot store the stack record'
   printf 'file=%s\n' "$file"
   printf 'credential=%s\n' "$credential"
   printf 'updated=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf 'owner=%s\n' "${BOSUN_PRINCIPAL_NAME-${BOSUN_PRINCIPAL_ID-}}"
+  printf 'owner_id=%s\n' "${BOSUN_PRINCIPAL_ID-}"
+  printf 'instance=%s\n' "${BOSUN_OWN_INSTANCE-}"
 } > "$_m"
 ufl_write "$DIR/bosun.meta" < "$_m" || { rm -f "$_m"; die 'cannot store the stack record'; }
 rm -f "$_m"

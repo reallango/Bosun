@@ -876,7 +876,7 @@ exit 0`);
     expect(fs.readFileSync(path.join(d, 'compose.yaml'), 'utf8')).toBe('services:\n  web:\n    image: nginx\n');
     expect(fs.readFileSync(path.join(d, '.env'), 'utf8')).toBe('FOO=bar\n');
     expect(fs.existsSync(path.join(d, 'compose.yaml.new'))).toBe(false);
-    expect(fs.readFileSync(path.join(d, 'bosun.meta'), 'utf8')).toMatch(/^source=editor\nrepo=\nbranch=\nfile=\ncredential=auto\nupdated=\d{4}-\d\d-\d\dT[\d:]+Z\n$/);
+    expect(fs.readFileSync(path.join(d, 'bosun.meta'), 'utf8')).toMatch(/^source=editor\nrepo=\nbranch=\nfile=\ncredential=auto\nupdated=\d{4}-\d\d-\d\dT[\d:]+Z\nowner=\nowner_id=\ninstance=\n$/);
     const c = dockerCalls().filter((x) => x[0] === 'compose' && x[1] !== 'version');
     expect(c[0]).toEqual(['compose', '-p', 'demo', '--project-directory', sd, '-f', sd + '/compose.yaml.new', '--env-file', sd + '/.env.new', 'config', '--format', 'json']);
     expect(c[1]).toEqual(['compose', '-p', 'demo', '--project-directory', sd, '-f', sd + '/compose.yaml', '--env-file', sd + '/.env', 'up', '-d', '--remove-orphans']);
@@ -886,6 +886,20 @@ exit 0`);
     deploy({ pull: 'true', env: '' });
     expect(fs.existsSync(path.join(d, '.env'))).toBe(false);
     expect(dockerCalls().filter((x) => x[1] === '-p').map((x) => x.slice(-1)[0] === 'json' ? 'config' : x[x.length - 1] === '--remove-orphans' ? 'up' : x.slice(-1)[0])).toEqual(['config', 'pull', 'up']);
+  });
+
+  it.skipIf(!hasSh)('stamps every service with the ownership labels in a separate compose file', () => {
+    composeFake(config('      "ports": []'), `case "$*" in *' config --services'*) printf 'web\\n' ;; esac`);
+    const r = parseScriptOutput(deploy({}, { BOSUN_PRINCIPAL_ID: 'user:1', BOSUN_PRINCIPAL_NAME: 'Alice', BOSUN_OWN_INSTANCE: 'inst1' }).stdout);
+    expect(r.error).toBeNull();
+    const d = stackDir('demo');
+    const own = fs.readFileSync(path.join(d, 'bosun.own.yaml'), 'utf8');
+    expect(own).toMatch(/^services:\n  "web":\n    labels:\n      bosun\.own\.id: "[0-9a-f]{32}"\n      bosun\.own\.owner: "user:1"\n      bosun\.own\.instance: "inst1"\n$/);
+    expect(fs.existsSync(path.join(d, 'bosun.own.yaml.new'))).toBe(false);
+    expect(fs.readFileSync(path.join(d, 'bosun.meta'), 'utf8')).toContain('owner=Alice\nowner_id=user:1\ninstance=inst1');
+    const c = dockerCalls().filter((x) => x[0] === 'compose' && x[1] !== 'version');
+    expect(c.find((x) => x.includes('--format'))).toEqual(expect.arrayContaining(['-f', d + '/bosun.own.yaml.new']));
+    expect(c.find((x) => x.includes('up'))).toEqual(expect.arrayContaining(['-f', d + '/bosun.own.yaml']));
   });
 
   it.skipIf(!hasSh)('stack_deploy gives a no-argument registry_env every server login, so compose pull can use them', () => {

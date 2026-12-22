@@ -437,7 +437,7 @@ fmt=$(printf '%s' "$fmt0" | sed "s/@T@/$tok/g")
 if ! facts=$($D inspect --type container --format "$fmt" "$OLD" 2>"$errf"); then
   fail "the container $OLD was not found or could not be inspected: $(lastline)"
 fi
-OLDID=''; WASRUN=false; OLDIMG=''; UNR_MAN=''; UNR_ENV=$nl; UNR_LBL=$nl; OLD_IDENT=0; OLD_GRP=$nl; OWN_LBL=$nl
+OLDID=''; WASRUN=false; OLDIMG=''; OLD_STACK=''; UNR_MAN=''; UNR_ENV=$nl; UNR_LBL=$nl; OLD_IDENT=0; OLD_GRP=$nl; OWN_LBL=$nl
 while IFS= read -r line; do
   case "$line" in "$tok "*) ;; *) continue ;; esac
   rest=${line#"$tok "}; t=${rest%% *}; val=${rest#* }
@@ -446,6 +446,7 @@ while IFS= read -r line; do
     RUN) WASRUN=$val ;;
     IMG) OLDIMG=$val ;;
     LBL) case "$val" in
+        com.docker.compose.project=*) OLD_STACK=${val#*=}; set -- "$@" "--label=$val" ;;
         com.docker.compose.*=*) set -- "$@" "--label=$val" ;;
         net.unraid.docker.managed=*) UNR_MAN=${val#*=}; UNR_LBL="$UNR_LBL$val$nl" ;;
         net.unraid.docker.*=*) UNR_LBL="$UNR_LBL$val$nl" ;;
@@ -473,6 +474,14 @@ while IFS= read -r line; do
 done <<EOS
 $facts
 EOS
+# Only the labels on the container itself count, not the same keys merged in from its image (own_labels drops those).
+if [ "$OWN_LBL" != "$nl" ]; then
+  OWN_LBL=$nl
+  _ownl=$(own_labels container "$OLD" 2>/dev/null) || _ownl=''
+  while IFS= read -r _okv; do [ -z "$_okv" ] || OWN_LBL="$OWN_LBL$_okv$nl"; done <<EOS
+$_ownl
+EOS
+fi
 # A container with a file identity has its groups written again from the settings (and a plain group_add in the settings wins);
 # any other container keeps the supplementary groups it already had, so an edit does not silently drop them.
 if [ "$OLD_IDENT" -eq 1 ]; then OLD_GRP=''; fi
@@ -522,7 +531,19 @@ EOS
 fi
 # Bosun's own labels are carried from the old object unchanged (id, owner and instance), so a recreate keeps ownership
 # and can never move an object to another principal. A container that predates them gets a fresh set from the caller.
-if [ -n "$OWN_LBL" ]; then
+# A re-attach restore is the one exception: an unowned candidate gets the row's exact labels, after checking that it is
+# still the same unowned, non-risky object the suggestion was made for.
+RESTORE_ID=${BOSUN_PARAM_restore_id-}
+if [ -n "$RESTORE_ID" ]; then
+  [ "$OWN_LBL" = "$nl" ] || fail 'the container already carries bosun.own.* labels; there is nothing to restore'
+  [ "${BOSUN_PARAM_restore_name-}" = "$OLD" ] || fail 'the container no longer matches the suggestion (name)'
+  [ "${BOSUN_PARAM_restore_image-}" = "$OLDIMG" ] || fail 'the container no longer matches the suggestion (image)'
+  [ "${BOSUN_PARAM_restore_stack-}" = "$OLD_STACK" ] || fail 'the container no longer matches the suggestion (stack)'
+  own_container_risky "$OLD"
+  [ "$?" -eq 1 ] || fail 'the container is privileged or risky; own mode does not restore it'
+  own_restore_args || fail 'the restore labels are malformed'
+  set -- "$@" $OWN_ARGS
+elif [ -n "$OWN_LBL" ]; then
   while IFS= read -r _okv; do [ -z "$_okv" ] || set -- "$@" "--label=$_okv"; done <<EOS
 $OWN_LBL
 EOS
@@ -542,6 +563,7 @@ if ! $D image inspect --format '{{.Id}}' "$IMG" >/dev/null 2>&1; then
   echo "[step] Pulling $IMG"; registry_env "$IMG"; $D pull "$IMG" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $IMG failed (the old container was not changed): $msg$(registry_hint "$msg")"; }
 fi
 IMGREF=$IMG
+own_refuse_image_labels "$IMGREF"
 if [ "$ID_ACTIVE" -eq 1 ]; then
   ident_compat "$IMGREF"
   while IFS= read -r _icr; do [ -z "$_icr" ] || echo "[step] File identity: $_icr"; done <<EOS
@@ -584,6 +606,17 @@ state=$($D inspect --type container --format '{{.State.Running}} {{.State.Restar
 [ "$state" = 'true false' ] || rollback 'the new container did not stay running'
 echo '[step] Removing the old container'
 unraid_write_template "$NEWNAME"
+# A re-attach on a container whose template is Unraid's own: Bosun leaves that template alone (Unraid recreates from it),
+# so the three rows are returned for a person to add. The running container already carries the labels.
+if [ -n "$RESTORE_ID" ] && is_unraid; then
+  _rtf="$UNRAID_TEMPLATES/my-$NEWNAME.xml"
+  if [ -f "$_rtf" ] && ! grep -q "$UNRAID_MARK" "$_rtf" 2>/dev/null; then
+    echo 'NOTE Unraid owns this template; add these rows to it by hand or its next recreate loses the labels:'
+    echo "  <Config Name=\"bosun.own.id\" Target=\"bosun.own.id\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced-hide\" Required=\"false\" Mask=\"false\">$RESTORE_ID</Config>"
+    echo "  <Config Name=\"bosun.own.owner\" Target=\"bosun.own.owner\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced-hide\" Required=\"false\" Mask=\"false\">${BOSUN_PARAM_restore_owner-}</Config>"
+    echo "  <Config Name=\"bosun.own.instance\" Target=\"bosun.own.instance\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced-hide\" Required=\"false\" Mask=\"false\">${BOSUN_PARAM_restore_instance-}</Config>"
+  fi
+fi
 [ "$NEWNAME" = "$OLD" ] || { unraid_remove_template "$OLD"; unraid_forget_autostart "$OLD"; }
 unraid_sync_autostart "$NEWNAME"
 ident_audit_detach "$NEWNAME"

@@ -410,6 +410,13 @@ if ! awk -f "$tmp/prog.awk" "$tmp/in" > "$tmp/out" 2>"$tmp/err"; then fail "coul
 cmd=$(cat "$tmp/out")
 case "$cmd" in 'docker run -d'*) ;; *) fail 'could not build the container command' ;; esac
 rest=${cmd#docker run -d}
+own_fields container "$name" >/dev/null 2>&1 || true
+# A replacement of a container that predates Bosun's labels gets a fresh set from the caller, so the update result is
+# owned like any other container Bosun created.
+if [ -z "$_gid" ]; then
+  own_stamp_args || { [ -z "${BOSUN_OWN_PRINCIPAL-}" ] || fail 'the caller identity is missing'; }
+  [ -z "$OWN_ARGS" ] || rest=" $OWN_ARGS$rest"
+fi
 
 BACKUP="$name-bosun-old"
 if $D inspect --type container --format '{{.Id}}' "$BACKUP" >/dev/null 2>&1; then

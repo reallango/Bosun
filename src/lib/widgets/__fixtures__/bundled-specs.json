@@ -1611,6 +1611,42 @@
                 "maxLength": 20000,
                 "maxLines": 400,
                 "linePattern": "^(#.*|[a-z_]+=.*)$"
+              },
+              "restore_id": {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^$|^[0-9a-f]{32}$",
+                "default": ""
+              },
+              "restore_owner": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^$|^[A-Za-z0-9_.:@-]{1,128}$",
+                "default": ""
+              },
+              "restore_instance": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[a-z0-9][a-z0-9._-]{0,63}$",
+                "default": ""
+              },
+              "restore_name": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^$|^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "default": ""
+              },
+              "restore_image": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^$|^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}$",
+                "default": ""
+              },
+              "restore_stack": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,128}$",
+                "default": ""
               }
             },
             "timeoutSec": 30,
@@ -2442,6 +2478,10 @@
             "job": true,
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own",
+              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+            },
             "target": {
               "kind": "stack",
               "param": "name"
@@ -2795,6 +2835,10 @@
             "job": true,
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own",
+              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+            },
             "target": {
               "kind": "stack",
               "param": "name"
@@ -2832,6 +2876,10 @@
             },
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own",
+              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+            },
             "target": {
               "kind": "stack",
               "param": "name"
@@ -2869,6 +2917,10 @@
             },
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own",
+              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+            },
             "target": {
               "kind": "stack",
               "param": "name"
@@ -3340,6 +3392,10 @@
             },
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own",
+              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+            },
             "target": {
               "kind": "stack",
               "param": "name"
@@ -3695,6 +3751,57 @@
             "timeoutSec": 30,
             "result": "none",
             "after": "none"
+          },
+          {
+            "id": "own_restore",
+            "label": "Confirm re-attach",
+            "icon": "pencil",
+            "permission": "docker.manage",
+            "kind": "screen",
+            "screen": "edit",
+            "as": "service",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "when": {
+              "field": "suggestion",
+              "exists": true
+            },
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "own_dismiss",
+            "label": "Dismiss suggestion",
+            "icon": "trash-2",
+            "permission": "docker.manage",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "id": {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[0-9a-f]{32}$",
+                "from": "suggestion.restore_id"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "own_dismiss",
+                "args": {}
+              }
+            ],
+            "when": {
+              "field": "suggestion",
+              "exists": true
+            },
+            "result": "toast",
+            "after": "none",
+            "dismiss": {
+              "rowParam": "id"
+            }
           }
         ],
         "metrics": [
@@ -4030,6 +4137,42 @@
                   "false"
                 ],
                 "default": "false"
+              },
+              "restore_id": {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^$|^[0-9a-f]{32}$",
+                "default": ""
+              },
+              "restore_owner": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^$|^[A-Za-z0-9_.:@-]{1,128}$",
+                "default": ""
+              },
+              "restore_instance": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[a-z0-9][a-z0-9._-]{0,63}$",
+                "default": ""
+              },
+              "restore_name": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^$|^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "default": ""
+              },
+              "restore_image": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^$|^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}$",
+                "default": ""
+              },
+              "restore_stack": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,128}$",
+                "default": ""
               }
             }
           },
@@ -4881,6 +5024,48 @@
               ]
             },
             "params": {}
+          },
+          "own_dismiss": {
+            "as": "service",
+            "timeoutSec": 30,
+            "linux": "scripts/own_dismiss.sh",
+            "params": {}
+          },
+          "own_remove": {
+            "as": "service",
+            "timeoutSec": 120,
+            "linux": "scripts/own_remove.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
+            },
+            "params": {
+              "kind": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "container",
+                  "network",
+                  "volume"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:@-]{1,128}$"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[0-9a-f]{32}$"
+              }
+            }
           }
         },
         "state": {
@@ -5945,7 +6130,13 @@
                     "label": "Save and replace",
                     "style": "primary",
                     "params": {
-                      "name": "context.name"
+                      "name": "context.name",
+                      "restore_id": "context.suggestion.restore_id",
+                      "restore_owner": "context.suggestion.restore_owner",
+                      "restore_instance": "context.suggestion.restore_instance",
+                      "restore_name": "context.suggestion.restore_name",
+                      "restore_image": "context.suggestion.restore_image",
+                      "restore_stack": "context.suggestion.restore_stack"
                     }
                   },
                   {
@@ -8974,7 +9165,7 @@
                       {
                         "type": "notice",
                         "level": "info",
-                        "text": "Rows are a report from a periodic label scan, not a permission: docker.own is allowed by the label on the object itself. A re-attach suggestion is only a hint; an admin confirms it by recreating that container with the missing bosun.own.* labels."
+                        "text": "Rows are a report from a periodic label scan, not a permission: docker.own is allowed by the label on the object itself. A re-attach suggestion is only a hint; an admin confirms it with Confirm re-attach, which recreates that container with the missing bosun.own.* labels."
                       },
                       {
                         "type": "view",
@@ -9005,6 +9196,13 @@
                                 "field": "status",
                                 "equals": "tampered"
                               }
+                            },
+                            {
+                              "label": "orphan",
+                              "where": {
+                                "field": "orphan",
+                                "equals": true
+                              }
                             }
                           ],
                           "filter": {
@@ -9017,6 +9215,18 @@
                             ],
                             "placeholder": "Filter"
                           },
+                          "toggles": [
+                            {
+                              "key": "infra",
+                              "label": "Bosun/infrastructure",
+                              "default": false,
+                              "hideWhen": {
+                                "field": "infrastructure",
+                                "equals": true
+                              },
+                              "hideBelow": "sm"
+                            }
+                          ],
                           "columns": [
                             {
                               "title": "Kind",
@@ -9038,7 +9248,8 @@
                                 "unowned": "warning",
                                 "missing": "warning",
                                 "conflict": "danger",
-                                "tampered": "danger"
+                                "tampered": "danger",
+                                "orphan": "danger"
                               }
                             },
                             {
@@ -9070,6 +9281,15 @@
                               "format": "badge"
                             },
                             {
+                              "title": "Orphan",
+                              "value": "{orphan}",
+                              "format": "badge",
+                              "hideBelow": "md",
+                              "tones": {
+                                "true": "danger"
+                              }
+                            },
+                            {
                               "title": "Note",
                               "value": "{note}",
                               "format": "text",
@@ -9082,7 +9302,10 @@
                               "hideBelow": "md"
                             }
                           ],
-                          "rowActions": []
+                          "rowActions": [
+                            "own_restore",
+                            "own_dismiss"
+                          ]
                         },
                         "path": "datasets.own_report"
                       }

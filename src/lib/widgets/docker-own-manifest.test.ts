@@ -18,17 +18,21 @@ describe('the Docker package own permission', () => {
   });
 
   it('offers own mode on the standalone container, network, volume and image-pull actions', () => {
-    const own = actions.filter((a) => a.own).map((a) => a.id).sort();
+    const own = actions.filter((a) => a.own && !a.own.unavailable).map((a) => a.id).sort();
     expect(own).toEqual([
       'container_update', 'create', 'image_pull', 'network_create', 'network_remove', 'own_cleanup', 'recreate',
       'remove', 'restart', 'start', 'stop', 'volume_create', 'volume_remove',
     ]);
-    for (const a of actions.filter((a) => a.own)) expect(a.own.permission).toBe('docker.own');
+    for (const a of actions.filter((a) => a.own && !a.own.unavailable)) expect(a.own.permission).toBe('docker.own');
   });
 
   it('never offers own mode on privileged variants, prune or stack actions', () => {
     for (const a of actions) {
-      if (a.id.includes('privileged') || a.id.includes('prune') || a.id.startsWith('stack_')) expect(a.own).toBeUndefined();
+      if (a.id.includes('privileged') || a.id.includes('prune')) expect(a.own).toBeUndefined();
+      // A stack action explains that docker.own cannot run it; it never turns docker.own into a stack grant.
+      if (a.id.startsWith('stack_')) {
+        if (a.own) expect(a.own.unavailable).toMatch(/docker\.own/);
+      }
     }
   });
 
@@ -38,7 +42,7 @@ describe('the Docker package own permission', () => {
   });
 
   it('declares the ownership scan and serves the report from core', () => {
-    expect(spec.ownership).toEqual({ scan: 'own_scan', intervalSec: 300 });
+    expect(spec.ownership).toEqual({ scan: 'own_scan', remove: 'own_remove', intervalSec: 300 });
     expect(spec.datasets.own_report).toMatchObject({ runtime: 'ownership', permission: 'docker.view' });
   });
 });

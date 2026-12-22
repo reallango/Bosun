@@ -35,9 +35,13 @@ function scannersFrom(rows) {
     if (!o || typeof o.scan !== 'string') continue;
     const src = scriptSource(spec, o.scan, row.files);
     if (!src) continue;
+    const remove = typeof o.remove === 'string' ? scriptSource(spec, o.remove, row.files) : null;
     const sec = Math.max(MIN_INTERVAL_SEC, Number(o.intervalSec) || DEFAULT_INTERVAL_SEC);
     have.add(type);
-    out.push({ type, script: src, intervalMs: sec * 1000, timeoutMs: Math.min(900, Math.max(1, src.timeoutSec || 60)) * 1000 });
+    out.push({
+      type, script: src, remove, config: parseJson(row.config) || {},
+      intervalMs: sec * 1000, timeoutMs: Math.min(900, Math.max(1, src.timeoutSec || 60)) * 1000,
+    });
   }
   return out;
 }
@@ -63,4 +67,19 @@ async function runScan(scanner, platform, exec) {
   return { ok: true, objects };
 }
 
-module.exports = { scannersFrom, isDue, runScan, DEFAULT_INTERVAL_SEC, MIN_INTERVAL_SEC };
+/** Remove one object the orphan sweep selected. The script checks the labels again on the host before removing. */
+async function runRemove(scanner, platform, exec, values) {
+  if (!scanner.remove) return { ok: false, error: 'the package has no ownership remove script' };
+  const { runCollector } = require('../../collect/packages');
+  const collector = {
+    type: scanner.type, key: scanner.type, instanceId: null, as: scanner.remove.as,
+    commands: {}, script: scanner.remove, args: { kind: 'kind', name: 'name', owner: 'owner', id: 'id' },
+    config: values, parse: 'json', intervalMs: scanner.intervalMs, initialDelayMs: 0,
+    timeoutMs: Math.min(900, Math.max(1, scanner.remove.timeoutSec || 120)) * 1000, metrics: [],
+  };
+  const r = await runCollector(collector, platform, exec);
+  if (!r || !r.ok) return { ok: false, error: (r && r.error) || 'the ownership removal failed' };
+  return { ok: true, data: r.data };
+}
+
+module.exports = { scannersFrom, isDue, runScan, runRemove, DEFAULT_INTERVAL_SEC, MIN_INTERVAL_SEC };

@@ -15,7 +15,7 @@ Every container, network and volume that Bosun creates stamps three labels, whoe
 | Label | Value |
 | --- | --- |
 | `bosun.own.id` | 32 random hex characters, unique per object |
-| `bosun.own.owner` | the principal id in the same format as `created_by` (`user:<id>` or `apikey:<id>`) |
+| `bosun.own.owner` | the principal id in the same format as `created_by` (the user id, or `apikey:<id>` for an API key; never the display name) |
 | `bosun.own.instance` | the request's `instance_id`, when one was given |
 
 Bosun re-reads those labels from the object itself before it acts. The `owned_objects` table, the
@@ -77,17 +77,25 @@ after 90 days.
 Docker cannot add a label to an existing object, so a container that lost its labels (for example one
 recreated by another tool) can only be re-attached by recreating it. When exactly one missing row matches
 exactly one live unowned container with the same name, image and stack, and neither is privileged or risky,
-the report stores a suggestion. **A suggestion is only a hint.** To confirm it:
+the report stores a suggestion. **A suggestion is only a hint and never changes an authorization decision.**
 
-1. Open the container in **Manage → Containers** and choose **Recreate**.
-2. Add the three label rows to its settings before saving:
-   `label=bosun.own.id=<the row's id>`, `label=bosun.own.owner=<the row's owner>`,
-   `label=bosun.own.instance=<the row's instance, or leave it out>`.
-3. On Unraid, if the container's template is Unraid's own, do not edit the template: add the same three
-   `Type="Label"` rows by hand to `my-<name>.xml` so Unraid's next recreate keeps them.
+An admin with `docker.manage` confirms it from the Ownership tab's **Confirm re-attach** button (or the
+`own_restore` action). That opens the container's edit screen; saving recreates the container through
+`container_recreate` with the row's exact `bosun.own.id`, `bosun.own.owner` and `bosun.own.instance` labels.
+The script re-checks that the candidate is still unowned, non-risky, and has the same name, image and stack
+before it touches anything. **Dismiss** clears the suggestion without touching the container.
 
-This release does not ship an automatic re-attach confirm. It also does not ship an orphan sweep based on
-deleted owners; the report is the source of truth for an admin who wants to clean up.
+On Unraid, when the candidate's template is Unraid's own, Bosun does not edit that template. It recreates
+the running container with the labels and prints the three `Type="Label"` rows to add to `my-<name>.xml` by
+hand, so Unraid's next recreate keeps them.
+
+## The orphan sweep (opt-in)
+
+A widget setting `orphan_policy` (`off`, `report` or `remove`, default `off`) and `grace_hours` (default 24)
+covers objects whose owner principal no longer exists: a deleted API key or user. It never selects a
+privileged or risky object, and only rows past the grace period. `report` marks them in the report;
+`remove` removes them through `own_remove.sh`, containers first, then networks, then volumes, re-checking
+the labels on the host. Every removal is audited with `deleted_own` and `orphan` details.
 
 ## Cleaning up one instance
 
