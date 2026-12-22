@@ -13,10 +13,19 @@ so_compose() {
 # profiles, extends, include) or host-file-backed configs/secrets, so reject them in the text as well.
 so_raw_checks() {
   _sry=${BOSUN_PARAM_yaml-}
-  for _srk in env_file build profiles label_file extends include configs secrets; do
+  for _srk in env_file build develop provider profiles label_file extends include configs secrets; do
     printf '%s\n' "$_sry" | grep -Eq "(^|[[:space:]{,])[\"']?$_srk[\"']?[[:space:]]*:" || continue
     own_fail "This stack is not allowed under docker.own: the compose file uses $_srk"
   done
+  if printf '%s\n' "$_sry" | grep -Eq '(^|[[:space:]{,])![A-Za-z0-9_!/-]*($|[[:space:],}])'; then
+    own_fail 'This stack is not allowed under docker.own: YAML tags are not supported'
+  fi
+  if printf '%s\n' "$_sry" | grep -Eq '(^|[[:space:]{,])["'"'"']?<<["'"'"']?[[:space:]]*:'; then
+    own_fail 'This stack is not allowed under docker.own: YAML merge keys are not supported'
+  fi
+  case "$(printf '%s' "$_sry" | sed 's/\$\$//g')" in
+    *'$'*) own_fail 'This stack is not allowed under docker.own: host environment interpolation ($VAR or ${VAR}) is not supported' ;;
+  esac
 }
 
 # The Docker ids of the project's objects (compose labels every object it creates with the project name).

@@ -398,7 +398,7 @@ esac`);
       expect(r.error).toContain('bosun.own.* label prefix is reserved');
     });
 
-    for (const key of ['env_file', 'build', 'profiles', 'label_file', 'extends', 'include', 'configs', 'secrets']) {
+    for (const key of ['env_file', 'build', 'develop', 'provider', 'profiles', 'label_file', 'extends', 'include', 'configs', 'secrets']) {
       it.skipIf(!hasSh)(`rejects ${key} in the raw compose text under docker.own`, () => {
         fake('case "$*" in ps*) exit 0 ;; *) exit 0 ;; esac');
         const yaml = `services:\n  web:\n    image: nginx:1\n    ${key}: x\n`;
@@ -406,6 +406,33 @@ esac`);
         expect(r.error).toContain(`the compose file uses ${key}`);
       });
     }
+
+    for (const [label, yaml] of [
+      ['YAML tags', 'services:\n  web:\n    image: !reset nginx\n'],
+      ['merge keys', 'services:\n  web:\n    image: nginx\n    <<: *base\n'],
+      ['${VAR}', 'services:\n  web:\n    image: nginx\n    environment:\n      A: ${HOME}\n'],
+      ['$VAR', 'services:\n  web:\n    image: nginx\n    environment:\n      A: $HOME\n'],
+    ] as const) {
+      it.skipIf(!hasSh)(`rejects ${label} in the raw compose text under docker.own`, () => {
+        fake('case "$*" in ps*) exit 0 ;; *) exit 0 ;; esac');
+        const r = run('stack_deploy.sh', { name: 'test', source: 'editor', yaml }, ownEnv);
+        expect(r.error).toMatch(/YAML tags|merge keys|host environment interpolation/);
+      });
+    }
+
+    it.skipIf(!hasSh)('allows the $$ escape for a literal dollar', () => {
+      fake('case "$*" in ps*) exit 0 ;; *) exit 0 ;; esac');
+      const yaml = 'services:\n  web:\n    image: nginx:1\n    environment:\n      PRICE: $$5\n';
+      const r = run('stack_deploy.sh', { name: 'test', source: 'editor', yaml }, ownEnv);
+      expect(r.error).not.toMatch(/host environment interpolation/);
+    });
+
+    it.skipIf(!hasSh)('refuses a user-supplied .env file under docker.own', () => {
+      fake('case "$*" in ps*) exit 0 ;; *) exit 0 ;; esac');
+      const yaml = 'services:\n  web:\n    image: nginx:1\n';
+      const r = run('stack_deploy.sh', { name: 'test', source: 'editor', yaml, env: 'A=1\n' }, ownEnv);
+      expect(r.error).toContain('A .env file is not available under docker.own');
+    });
   });
 
   describe('the ownership scan', () => {

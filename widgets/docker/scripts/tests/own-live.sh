@@ -139,6 +139,20 @@ if $D compose version >/dev/null 2>&1; then
     build: ."
   out=$(ownrun stack_deploy BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_source=editor BOSUN_PARAM_yaml="$badyaml" BOSUN_PARAM_env='' BOSUN_PARAM_repo=- BOSUN_PARAM_branch=- BOSUN_PARAM_file=- BOSUN_PARAM_pull=false BOSUN_PARAM_allow_risky=false BOSUN_PARAM_override='' BOSUN_PARAM_identity='')
   DESC='own stack rejects build in raw YAML'; check contains "$out" 'the compose file uses build'
+  badyaml="services:
+  web:
+    image: busybox:latest
+    env_file: /etc/passwd"
+  out=$(ownrun stack_deploy BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_source=editor BOSUN_PARAM_yaml="$badyaml" BOSUN_PARAM_env='' BOSUN_PARAM_repo=- BOSUN_PARAM_branch=- BOSUN_PARAM_file=- BOSUN_PARAM_pull=false BOSUN_PARAM_allow_risky=false BOSUN_PARAM_override='' BOSUN_PARAM_identity='')
+  DESC='own stack rejects env_file in raw YAML'; check contains "$out" 'the compose file uses env_file'
+  badyaml="services:
+  web:
+    image: busybox:latest
+    environment:
+      HOME: \${HOME}"
+  out=$(ownrun stack_deploy BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_source=editor BOSUN_PARAM_yaml="$badyaml" BOSUN_PARAM_env='' BOSUN_PARAM_repo=- BOSUN_PARAM_branch=- BOSUN_PARAM_file=- BOSUN_PARAM_pull=false BOSUN_PARAM_allow_risky=false BOSUN_PARAM_override='' BOSUN_PARAM_identity='')
+  DESC='own stack rejects host interpolation'; check contains "$out" 'host environment interpolation'
+  DESC='a refused own stack left no container'; check test -z "$($D ps -aq --filter "label=com.docker.compose.project=$P-stack" 2>/dev/null)"
   yaml="services:
   web:
     image: busybox:latest
