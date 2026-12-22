@@ -27,13 +27,14 @@ import {
 /**
  * The fixed sink allowlist. Adding one is a deliberate security decision: the sink's output must not be readable
  * back by the caller. A console can be read back by whoever controls it, but the value is already inside that VM;
- * a command, file, URL or stack env can be read back by the AI itself, so those are refused.
+ * `vm.cloud_init` hashes the value into a new VM's login, so the VM gets a hash and the value is never stored there
+ * in a readable form; a command, file, URL or stack env can be read back by the AI itself, so those are refused.
  */
-export const SECRET_SINKS = Object.freeze(['display.type', 'terminal.send'] as const);
+export const SECRET_SINKS = Object.freeze(['display.type', 'terminal.send', 'vm.cloud_init'] as const);
 export type SecretSink = (typeof SECRET_SINKS)[number];
 
 /** Sinks every new secret may use. */
-export const DEFAULT_SECRET_SINKS: readonly SecretSink[] = Object.freeze(['display.type'] as SecretSink[]);
+export const DEFAULT_SECRET_SINKS: readonly SecretSink[] = Object.freeze(['display.type', 'vm.cloud_init'] as SecretSink[]);
 
 /**
  * Sinks that are off until a person grants them for a limited time. A shell session can read a typed value back

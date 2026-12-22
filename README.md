@@ -676,10 +676,19 @@ Tools:
   pass `server_id`, and a secret a person creates under **Settings → Secrets** is usable by an API key only after
   they tick *Allow AI/API-key use* and pick that server, or share it with a group the key belongs to. Every use is audited (`secret.use`), capped (5/minute,
   30/hour, plus optional `max_uses`) and can notify the creator; refused uses are audited as `secret.use_denied`, and
-  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`) and
-  answering a password prompt in an MCP terminal session (`terminal.send`, below). Widget action
-  parameters, dataset arguments and `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands,
-  schedules, notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`),
+  answering a password prompt in an MCP terminal session (`terminal.send`, below) and hashing the value into a new
+  VM's login (`vm.cloud_init`). A widget action parameter that declares `hash` accepts a handle: Bosun resolves it with
+  `vm.cloud_init`, hashes the value in core and gives the script only the hash, so the job record, the log and the audit
+  entry carry the handle and the hash, never the password. Every other widget action parameter, a dataset argument and
+  `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands, schedules, notification channels,
+  webhooks, file writes) sees only the literal handle text, never a value.
+- **Secrets in a new VM's login (`vm.cloud_init`).** A VM create action's password parameter (the `hash:
+  "sha512-crypt"` one) takes a handle instead of a password: `create_cloud` with `password: "secret:vm/login"` resolves
+  the secret for that server and VM name, hashes it in core and gives the script only the hash. A refused secret (wrong
+  server, another creator, expired, out of uses, or an older secret whose stored sinks do not include `vm.cloud_init`)
+  fails the action. New secrets allow this sink by default, and an API key must still use a secret limited to that
+  server.
 - **Secrets in terminal sessions (`terminal.send`).** `terminal_send` takes `secret` (a handle) instead of `input`, plus
   optional `submit` (default true, presses Enter). It is off for every secret until a signed-in person with
   `secrets.manage` allows it for 1..24 hours (**Settings → Secrets → terminal icon**, or `PATCH /api/secrets/{name}` with

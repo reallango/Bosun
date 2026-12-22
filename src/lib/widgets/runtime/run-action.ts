@@ -22,6 +22,8 @@ import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
 import { extraBootPermissions } from '@/lib/widgets/runtime/boot-access';
 import { appendPostMessage, runPostStep, type PostStepResult } from '@/lib/widgets/runtime/post-step';
+import { hashParamNames, resolveHashParamSecrets } from '@/lib/widgets/runtime/secret-hash';
+import { resolveSecretRef, SecretError } from '@/lib/secrets/store';
 import { hasPermission } from '@/lib/permissions/authorize';
 import { performServerPower } from '@/lib/servers/power';
 import { endpointForDisplay, parseDisplayEndpoint } from '@/lib/display/endpoint';
@@ -103,6 +105,34 @@ export async function runWidgetAction(
     // What the audit log records: before saved secrets are put back, with text and secret-looking values masked.
     const auditParams = redactParams(body.params);
     const ip = opts.ip;
+    // The caller's own parameters, kept for the audit and job records: a secret handle stays a handle there.
+    const recordParams = body.params;
+    let resolvedSecretValues: string[] = [];
+
+    // A parameter that feeds a hashed script parameter may carry a secret handle: resolve it here, once, before anything
+    // refuses a handle, so the value is only ever hashed. Every other parameter keeps the normal refusal.
+    if (action.kind === 'script') {
+      const hashNames = hashParamNames(action, loaded.spec.scripts);
+      if (hashNames.length) {
+        try {
+          const resolved = await resolveHashParamSecrets(body.params, hashNames, {
+            serverId, actionName: actionId, principal: auth, ip, resolve: resolveSecretRef,
+          });
+          if (resolved.params !== body.params) {
+            body.params = resolved.params;
+            resolvedSecretValues = resolved.values;
+          }
+        } catch (error) {
+          await logAudit({
+            userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+            details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, error: (error instanceof Error ? error.message : String(error)).slice(0, 300) }).slice(0, 900),
+            ipAddress: ip,
+          });
+          if (error instanceof SecretError) return fail(error.message, error.status, error.code);
+          throw error;
+        }
+      }
+    }
 
     // Values the person saw sealed (dataset-secrets) and sent back unchanged: open them for this server and target only.
     let unsealed: string[] = [];
@@ -239,14 +269,16 @@ export async function runWidgetAction(
         if (action.job) {
           // Keep where it came from, with the secrets taken out and encrypted, so the screen can be reopened to correct it.
           let originEnc: string | null = null;
-          let scrub: string[] = [...unsealed];
+          let scrub: string[] = [...unsealed, ...resolvedSecretValues];
           const origin = sanitizeOrigin(body.origin);
           if (origin && instance) {
             const masked = maskValues(editorFieldsOf(loaded.spec.screens?.[origin.screenId]), origin.values);
-            scrub = [...unsealed, ...masked.secrets];
+            scrub = [...unsealed, ...resolvedSecretValues, ...masked.secrets];
             originEnc = encryptOrigin({ screenId: origin.screenId, context: origin.context, values: masked.values, secrets: masked.secrets });
           }
-          const { job } = await startJob({ serverId, loaded, action, prepared, userId: auth.userId, params: (body.params && typeof body.params === 'object' ? body.params : {}) as Record<string, unknown>, instanceId: instance?.id, ip, originEnc, scrub });
+          // A resolved handle stays a handle in the record, so the plaintext is never stored with the job.
+          const jobParams = resolvedSecretValues.length ? recordParams : body.params;
+          const { job } = await startJob({ serverId, loaded, action, prepared, userId: auth.userId, params: (jobParams && typeof jobParams === 'object' ? jobParams : {}) as Record<string, unknown>, instanceId: instance?.id, ip, originEnc, scrub });
           await logAudit({
             userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'success',
             details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), job: job.id, started: true, params: auditParams }).slice(0, 900), ipAddress: ip,

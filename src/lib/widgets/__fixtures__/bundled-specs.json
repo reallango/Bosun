@@ -22547,7 +22547,7 @@
                 "type": "text",
                 "maxLength": 128,
                 "maxLines": 1,
-                "description": "The cloud-init password; core hashes it before the script sees it.",
+                "description": "The cloud-init password; core hashes it before the script sees it. A secret handle (secret:<name>) is resolved instead, so the password never leaves core.",
                 "default": ""
               },
               "network": {
@@ -25082,7 +25082,7 @@
                 "type": "text",
                 "maxLength": 200,
                 "maxLines": 1,
-                "description": "The password, hashed by core before the script sees it.",
+                "description": "The password, hashed by core before the script sees it, or a secret handle.",
                 "hash": "sha512-crypt",
                 "default": ""
               },

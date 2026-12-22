@@ -6,7 +6,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import { decrypt } from '@/lib/crypto/keys';
 import {
-  SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError, setSecretGroupShare, setSecretSinkGrant,
+  GRANT_ONLY_SINKS, SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError, setSecretGroupShare, setSecretSinkGrant,
   createSecret, deleteSecret, isSecretSink, isoTimestamp, listMyGroupSharing, listSecrets, resolveSecretRef, revealSecret,
   updateSecretExpiry,
 } from './store';
@@ -273,10 +273,12 @@ describe('creator binding and API-key use', () => {
 });
 
 describe('the sink allowlist', () => {
-  it('knows exactly display.type and terminal.send', () => {
-    expect(SECRET_SINKS).toEqual(['display.type', 'terminal.send']);
+  it('knows exactly display.type, terminal.send and vm.cloud_init', () => {
+    expect(SECRET_SINKS).toEqual(['display.type', 'terminal.send', 'vm.cloud_init']);
     expect(isSecretSink('display.type')).toBe(true);
     expect(isSecretSink('terminal.send')).toBe(true);
+    expect(isSecretSink('vm.cloud_init')).toBe(true);
+    expect(GRANT_ONLY_SINKS).not.toContain('vm.cloud_init');
     for (const sink of ['server.command', 'server.exec', 'terminal', 'widget.action', 'widget.script', 'dataset', 'stack.env', 'schedule', 'notification', 'webhook', 'http', 'file.write']) {
       expect(isSecretSink(sink)).toBe(false);
     }
@@ -303,12 +305,57 @@ describe('the sink allowlist', () => {
   });
 });
 
+describe('the vm.cloud_init sink', () => {
+  const vm = { sink: 'vm.cloud_init', serverId: 'srv-1', target: 'web-1' };
+
+  it('is on a new secret by default and resolves the value for the VM it creates', async () => {
+    await make('vm/one', 'Zq7!vm-value', { serverId: 'srv-1' });
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type', 'vm.cloud_init']);
+    await expect(resolveSecretRef('vm/one', { ...vm, principal: user })).resolves.toMatchObject({ name: 'vm/one', value: 'Zq7!vm-value' });
+    expect(db.uses.at(-1)).toMatchObject({ sink: 'vm.cloud_init', target: 'web-1', outcome: 'success' });
+    expect(auditCalls(AuditActions.SECRET_USE).at(-1)?.details).toContain('"sink":"vm.cloud_init"');
+  });
+
+  it('fails closed on the wrong server', async () => {
+    await make('vm/server', 'Zq7!vm-value', { serverId: 'srv-1' });
+    await expect(resolveSecretRef('vm/server', { ...vm, serverId: 'srv-2', principal: user })).rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"server"');
+  });
+
+  it('fails closed for another creator', async () => {
+    await make('vm/creator', 'Zq7!vm-value');
+    await expect(resolveSecretRef('vm/creator', { ...vm, principal: otherUser })).rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"principal"');
+  });
+
+  it('fails closed when the secret has expired', async () => {
+    await make('vm/expired', 'Zq7!vm-value');
+    db.secrets[0].expires_at = sqlTime(Date.now() - 1000);
+    await expect(resolveSecretRef('vm/expired', { ...vm, principal: user })).rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"expired"');
+  });
+
+  it('fails closed when max_uses is exhausted', async () => {
+    await make('vm/capped', 'Zq7!vm-value', { maxUses: 1 });
+    db.secrets[0].use_count = 1;
+    await expect(resolveSecretRef('vm/capped', { ...vm, principal: user })).rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"max_uses"');
+  });
+
+  it('fails closed on an old secret whose stored sinks do not include it', async () => {
+    await make('vm/old', 'Zq7!vm-value', { serverId: 'srv-1' });
+    db.secrets[0].allowed_sinks = '["display.type"]';
+    await expect(resolveSecretRef('vm/old', { ...vm, principal: user })).rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"sink"');
+  });
+});
+
 describe('the terminal.send grant', () => {
   const term = { sink: 'terminal.send', serverId: 'srv-1', target: 'sess-1' };
 
   it('is off for a new secret, and for the creator, until a person grants it', async () => {
     await make('term/one', 'Zq7!term-value');
-    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type']);
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type', 'vm.cloud_init']);
     await expect(resolveSecretRef('term/one', { ...term, principal: user })).rejects.toMatchObject({ status: 403 });
     expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"sink"');
   });
@@ -316,7 +363,7 @@ describe('the terminal.send grant', () => {
   it('is refused to an API key, which cannot grant itself a use', async () => {
     await make('term/two', 'Zq7!term-value', { serverId: 'srv-1' });
     await expect(setSecretSinkGrant('term/two', 'terminal.send', 1, apiKey)).rejects.toMatchObject({ status: 403 });
-    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type']);
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type', 'vm.cloud_init']);
   });
 
   it('needs secrets.manage and a known grant-only sink and a sane duration', async () => {
@@ -333,7 +380,7 @@ describe('the terminal.send grant', () => {
     await make('term/four', 'Zq7!term-value', { serverId: 'srv-1' });
     const meta = await setSecretSinkGrant('term/four', 'terminal.send', 2, user);
     expect(meta.sink_grants).toHaveLength(1);
-    expect(meta.allowed_sinks).toEqual(['display.type', 'terminal.send']);
+    expect(meta.allowed_sinks).toEqual(['display.type', 'vm.cloud_init', 'terminal.send']);
     const left = Date.parse(meta.sink_grants[0].expires_at) - Date.now();
     expect(left).toBeGreaterThan(1.9 * 3_600_000);
     expect(left).toBeLessThanOrEqual(2 * 3_600_000);

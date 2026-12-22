@@ -83,7 +83,7 @@ export const CATALOG: readonly PermissionDef[] = [
 
   // ---- Secrets -----------------------------------------------------------
   { id: 'secrets.use', label: 'Generate and use secrets', group: 'Secrets', source: 'core', defaultLevel: 'operator', risk: 'medium', scope: 'server',
-    description: 'Create a secret and use it by handle in an approved sink (typing it into a remote console), without the value appearing in the request. A secret limited to a server needs this permission on that server; a secret without a server needs it for all servers.' },
+    description: 'Create a secret and use it by handle in an approved sink (typing it into a remote console, or hashing it into a new VM login), without the value appearing in the request. A secret limited to a server needs this permission on that server; a secret without a server needs it for all servers.' },
   { id: 'secrets.manage', label: 'Manage and reveal secrets', group: 'Secrets', source: 'core', defaultLevel: 'admin', risk: 'high', scope: 'server',
     description: 'Delete secrets and reveal their values in the web UI. Revealing also needs a signed-in user; API keys can never read a value. A secret limited to a server needs this permission on that server; a secret without a server needs it for all servers.' },
 
