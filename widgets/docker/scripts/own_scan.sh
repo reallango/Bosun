@@ -46,7 +46,7 @@ EOS
   clid=''; cowner=''; cinst=''; ctamper=0
   own_inspect_own container "$cid" || true
   case "${_gstate-}" in
-    owned) clid=$_gid; cowner=$_gowner; cinst=$_ginst ;;
+    owned) clid=$_gid; cowner=$_gowner; cinst=$_ginst; [ -n "$cstack" ] || cstack=$_gstack ;;
     tampered) ctamper=1 ;;
   esac
   # Docker merges the image's labels into Config.Labels. A bosun.own.* label that is also on the image is the image's
@@ -72,7 +72,7 @@ EOS
   nlid=''; nowner=''; ninst=''; ntamper=0
   own_inspect_own network "$id" || true
   case "${_gstate-}" in
-    owned) nlid=$_gid; nowner=$_gowner; ninst=$_ginst ;;
+    owned) nlid=$_gid; nowner=$_gowner; ninst=$_ginst; [ -n "$nstack" ] || nstack=$_gstack ;;
     tampered) ntamper=1 ;;
   esac
   printf 'N\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "$nid" "$nname" "$nlid" "$nowner" "$ninst" "$nstack" "$ntamper"
@@ -89,7 +89,7 @@ EOS
   vlid=''; vowner=''; vinst=''; vtamper=0
   own_inspect_own volume "$name" || true
   case "${_gstate-}" in
-    owned) vlid=$_gid; vowner=$_gowner; vinst=$_ginst ;;
+    owned) vlid=$_gid; vowner=$_gowner; vinst=$_ginst; [ -n "$vstack" ] || vstack=$_gstack ;;
     tampered) vtamper=1 ;;
   esac
   printf 'V\037%s\037%s\037%s\037%s\037%s\037%s\n' "$vname" "$vlid" "$vowner" "$vinst" "$vstack" "$vtamper"

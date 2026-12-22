@@ -937,7 +937,7 @@ exit 0`);
   }`;
     const S = (body: string) => `,\n${body}`;
     const T = (body: string) => `,\n  ${body}`;
-    const labelFake = (owner = 'user:1', opts: { containers?: string; networks?: string; volumes?: string; existing?: string; imageLabels?: string } = {}) => `case "$1 $2" in "compose version") echo v2 ;; esac
+    const labelFake = (owner = 'user:1', opts: { containers?: string; networks?: string; volumes?: string; existing?: string; imageLabels?: string; stack?: string; extraKey?: string } = {}) => `case "$1 $2" in "compose version") echo v2 ;; esac
 case "$*" in
   *' config --format json'*) cat "${path.join(bin, 'owncfg.json')}" ;;
   *' config --services'*) printf 'web\\n' ;;
@@ -952,9 +952,10 @@ case "$*" in
   *'taken'*) : ;;
   *' ext'*|*'existing'*) : ;;
   *'inspect --type container --format {{.Image}}'*) echo image1 ;;
-  *'inspect --type container --format {{range $k'*) printf 'bosun.own.id\\nbosun.own.owner\\nbosun.own.instance\\n' ;;
+  *'inspect --type container --format {{range $k'*) printf 'bosun.own.id\\nbosun.own.owner\\nbosun.own.instance\\n%s\\n' "${opts.stack ? 'bosun.own.stack' : ''}${opts.extraKey ? opts.extraKey : ''}" ;;
+  *'inspect --type network --format {{range $k'*|*'inspect --type volume --format {{range $k'*) printf 'bosun.own.id\\nbosun.own.owner\\nbosun.own.instance\\n%s\\n' "${opts.stack ? 'bosun.own.stack' : ''}${opts.extraKey ? opts.extraKey : ''}" ;;
+  *'Config.Labels "bosun.own.stack"'*|*'Labels "bosun.own.stack"'*) printf '%s' "${opts.stack ?? ''}" ;;
   *'inspect --type container --format {{index .Config.Labels'*) case "$*" in *c2*) printf '11111111111111111111111111111111\\037user:2\\037inst1' ;; *) printf '11111111111111111111111111111111\\037${owner}\\037inst1' ;; esac ;;
-  *'inspect --type network --format {{range $k'*|*'inspect --type volume --format {{range $k'*) printf 'bosun.own.id\\nbosun.own.owner\\nbosun.own.instance\\n' ;;
   *'inspect --type network --format {{index .Labels'*|*'inspect --type volume --format {{index .Labels'*) printf '11111111111111111111111111111111\\037${owner}\\037inst1' ;;
   *HostConfig.Privileged*) echo 'false|bridge||||0|0|0|0||' ;;
   'network inspect existing'|'volume inspect existing') exit 0 ;;
@@ -1021,9 +1022,9 @@ esac`;
       expect(r.error).toMatch(/carries bosun\.own\.\* labels, which are reserved for Bosun/);
     });
 
-    const stackFake = (owner = 'user:1', containers = 'c1', networks = 'n1', volumes = 'v1') => {
+    const stackFake = (owner = 'user:1', containers = 'c1', networks = 'n1', volumes = 'v1', opts: Parameters<typeof labelFake>[1] = {}) => {
       fs.writeFileSync(path.join(bin, 'owncfg.json'), ownCfg('', topNet));
-      fake(labelFake(owner, { containers, networks, volumes }));
+      fake(labelFake(owner, { containers, networks, volumes, ...opts }));
     };
     const seeded = () => seed('demo', { 'compose.yaml': 'services:\n  web:\n    image: nginx\n', 'bosun.meta': 'source=editor\nrepo=\nbranch=\nfile=\nupdated=x\n' });
 
@@ -1033,6 +1034,25 @@ esac`;
         const r = out('stack_action.sh', { name: 'demo', op }, ownEnv);
         expect(r.error, op).toBeNull();
         expect(r.done, op).toBe(`${op}: demo`);
+      }
+    });
+
+    it.skipIf(!hasSh)('treats bosun.own.stack as a known optional label for every object', () => {
+      for (const op of ['start', 'stop', 'restart']) {
+        stackFake('user:1', 'c1', 'n1', 'v1', { stack: 'demo' }); seeded(); fs.writeFileSync(log, '');
+        const r = out('stack_action.sh', { name: 'demo', op }, ownEnv);
+        expect(r.error, op).toBeNull();
+        expect(r.done, op).toBe(`${op}: demo`);
+      }
+      stackFake('user:1', 'c1', 'n1', 'v1', { stack: 'demo' }); seeded(); fs.writeFileSync(log, '');
+      expect(out('stack_remove.sh', { name: 'demo', volumes: 'false' }, ownEnv).done).toBe('removed stack demo');
+    });
+
+    it.skipIf(!hasSh)('still refuses an unknown bosun.own.* key or an invalid stack value', () => {
+      for (const opts of [{ extraKey: 'bosun.own.evil' }, { stack: 'Bad.Name' }]) {
+        stackFake('user:1', 'c1', 'n1', 'v1', opts); seeded(); fs.writeFileSync(log, '');
+        const r = out('stack_action.sh', { name: 'demo', op: 'start' }, ownEnv);
+        expect(r.error, JSON.stringify(opts)).toBe('That object does not exist, or it is not yours to change');
       }
     });
 

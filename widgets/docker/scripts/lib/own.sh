@@ -59,6 +59,13 @@ own_valid_instance() {
   case "$1" in [!a-z0-9]*|*[!a-z0-9._-]*) return 1 ;; esac
   return 0
 }
+# The stack label only helps the report; it is never an authorization input. It uses the compose project-name shape.
+own_valid_stack() {
+  own_clean "$1" || return 1
+  [ "${#1}" -ge 1 ] && [ "${#1}" -le 63 ] || return 1
+  case "$1" in [!a-z0-9]*|*[!a-z0-9_-]*) return 1 ;; esac
+  return 0
+}
 
 # The identity values become label values (and command-line words), so they must be safe and strictly shaped.
 own_identity_ok() {
@@ -98,6 +105,16 @@ own_label_keys() { # kind, name
   $D inspect --type "$1" --format "$_okfmt" "$2" 2>/dev/null
 }
 
+# The optional stack label of one object. It is read on its own for the same reason as the ownership values.
+own_label_stack() { # kind, name
+  case "$1" in
+    container) _osfmt='{{index .Config.Labels "bosun.own.stack"}}' ;;
+    network|volume) _osfmt='{{index .Labels "bosun.own.stack"}}' ;;
+    *) return 2 ;;
+  esac
+  $D inspect --type "$1" --format "$_osfmt" "$2" 2>/dev/null
+}
+
 # The three ownership label values of one object, separated by a control character that no valid value may contain. Each
 # label is read on its own, so a value that contains a newline or `key=value` text stays one value instead of becoming a
 # second line.
@@ -120,6 +137,12 @@ own_image_own_keys() { # image ref or id
   done <<EOS
 $_ik
 EOS
+}
+
+# The optional stack label an image carries.
+own_image_stack() { # image ref or id
+  [ -n "$1" ] || return 1
+  $D image inspect --format '{{index .Config.Labels "bosun.own.stack"}}' "$1" 2>/dev/null
 }
 
 # The three ownership label values an image carries, in the same shape as own_label_values.
@@ -148,14 +171,15 @@ own_split3() {
 #   tampered   any bosun.own.* label that is invalid, has a control character, is incomplete or has an unexpected key
 # Returns 1 when the object does not exist. This is the one reader: every guard, the scan and the label copy use it.
 own_inspect_own() { # kind, name
-  _gid=''; _gowner=''; _ginst=''; _gstate=unlabelled
+  _gid=''; _gowner=''; _ginst=''; _gstack=''; _gstate=unlabelled
   _gk=$(own_label_keys "$1" "$2") || return 1
-  _gidp=0; _gowp=0; _ginp=0; _gextra=0; _gp=0
+  _gidp=0; _gowp=0; _ginp=0; _gstackp=0; _gextra=0; _gp=0
   while IFS= read -r _gkey; do
     case "$_gkey" in
       bosun.own.id) _gidp=1; _gp=1 ;;
       bosun.own.owner) _gowp=1; _gp=1 ;;
       bosun.own.instance) _ginp=1; _gp=1 ;;
+      bosun.own.stack) _gstackp=1; _gp=1 ;;
       bosun.own.*) _gextra=1; _gp=1 ;;
     esac
   done <<EOS
@@ -165,6 +189,12 @@ EOS
   _gv=$(own_label_values "$1" "$2") || return 1
   own_split3 "$_gv"
   _gid=$_s1; _gowner=$_s2; _ginst=$_s3
+  _gstack=''
+  if [ "$_gstackp" = 1 ]; then
+    _gst=$(own_label_stack "$1" "$2") || return 1
+    own_valid_stack "$_gst" || _gst=''
+    _gstack=$_gst
+  fi
   # A container's own labels are merged with its image's. A label whose value is exactly the image's is the image's label,
   # not this container's, so it counts as absent (an image-baked label never makes a container look owned).
   if [ "$1" = container ]; then
@@ -177,6 +207,10 @@ EOS
         if [ "$_gidp" = 1 ] && [ -n "$_gii" ] && [ "$_gid" = "$_gii" ]; then _gidp=0; _gid=''; fi
         if [ "$_gowp" = 1 ] && [ -n "$_gio" ] && [ "$_gowner" = "$_gio" ]; then _gowp=0; _gowner=''; fi
         if [ "$_ginp" = 1 ] && [ -n "$_gin2" ] && [ "$_ginst" = "$_gin2" ]; then _ginp=0; _ginst=''; fi
+        if [ "$_gstackp" = 1 ] && [ -n "$_gstack" ]; then
+          _gis=$(own_image_stack "$_gimg" 2>/dev/null) || _gis=''
+          [ -z "$_gis" ] || [ "$_gstack" != "$_gis" ] || { _gstackp=0; _gstack=''; }
+        fi
       fi
     fi
     if [ "$_gidp" = 0 ] && [ "$_gowp" = 0 ] && [ "$_ginp" = 0 ]; then
@@ -190,6 +224,7 @@ EOS
   own_valid_id "$_gid" || return 0
   own_valid_owner "$_gowner" || return 0
   if [ "$_ginp" = 1 ]; then own_valid_instance "$_ginst" || return 0; fi
+  if [ "$_gstackp" = 1 ]; then own_valid_stack "$_gstack" || return 0; fi
   _gstate=owned
   return 0
 }
@@ -201,12 +236,13 @@ own_labels() { # kind, name
   [ "$_gstate" = owned ] || return 1
   printf 'bosun.own.id=%s\nbosun.own.owner=%s\n' "$_gid" "$_gowner"
   [ -z "$_ginst" ] || printf 'bosun.own.instance=%s\n' "$_ginst"
+  [ -z "$_gstack" ] || printf 'bosun.own.stack=%s\n' "$_gstack"
   return 0
 }
 
 # The three labels of one object into _gid/_gowner/_ginst. Status 1 when it does not exist or has no valid label set.
 own_fields() { # kind, name
-  _gid=''; _gowner=''; _ginst=''
+  _gid=''; _gowner=''; _ginst=''; _gstack=''
   own_inspect_own "$1" "$2" || return 1
   [ "$_gstate" = owned ] || return 1
   return 0
