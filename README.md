@@ -446,6 +446,17 @@ exactly as described above when no group is involved.
   `test-ai` on one server, and it can deploy, update and restart that stack and nothing else.
 - **Expiry.** Any grant can have an end time; after it, the grant no longer counts (and it is
   deleted a week later).
+- **Provisioning and adding servers.** *Provision and add servers* (`servers.provision`) is the one
+  action behind `POST /api/servers/provision`, `POST /api/servers/provision/keys` and adding a server
+  (`POST /api/servers`). It creates the service and shell accounts and installs Bosun keys on a host
+  using its administrator login (a password or a secret handle), adds the server to Bosun, and inspects
+  or cleans leftover Bosun keys on a host. It does not allow deleting servers, editing existing servers,
+  or running commands, and it is global: a grant covers every server. Full access has it by default.
+  That is what a test-lab controller needs: give one automation's API key a permission group that holds
+  only this permission (plus the secrets it uses), and it can build a new VM, provision it and add it,
+  without Full access. Re-provisioning an existing `server_id` also needs *See a server* for that
+  server, so a group that hides a server cannot provision it either. Grant it only to trusted
+  automation: the caller supplies an administrator login for a host of its choosing.
 ### Importing stacks from Portainer
 
 Stacks that another tool started (for example Portainer) can become Bosun stacks: **Settings → Servers → a server →
@@ -483,6 +494,8 @@ The outcome of each import and detach appears in the bell.
 
 A fresh Linux install can be taken over from Bosun: add it (Settings → Servers → Add → *Set up automatically* with an
 administrator login, which creates Bosun's service account), then open it under Settings → Servers → *Set up this server*.
+Adding and provisioning a host needs the *Provision and add servers* permission (Full access by default; a permission
+group can give it to a lab controller on its own).
 
 - **Software from widgets.** Each installed widget can offer what it needs on a host. The Docker widget (1.0.14) offers
   **Docker Engine**: it adds Docker's apt repository (the key is only trusted with Docker's published fingerprint), installs
@@ -707,7 +720,8 @@ Tools:
   server. That is the lab flow: the agent creates `lab/<inst>/admin` on the VM host and shares it with the lab group,
   then the controller provisions the new VM. When re-provisioning an existing server id, the secret's server must
   still be that server, or the secret must be server-less. The provisioning route's own authorization still runs
-  first (it is Full access only), and the creator, group, expiry, `max_uses` and rate-limit rules are unchanged.
+  first: it needs the *Provision and add servers* permission (`servers.provision`, Full access by default), and the
+  creator, group, expiry, `max_uses` and rate-limit rules are unchanged.
 - **Instance labels reach the audit log.** A widget action run (`POST /api/servers/{serverId}/widget-actions/{type}/{id}`
   and the matching tool) and `POST /api/servers/provision` (or `server_provision`) take an optional `instance_id`: when
   it is valid, their audit entries carry it in `details`, and `audit_logs_list` with `instance_id` returns exactly those

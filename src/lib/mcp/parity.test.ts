@@ -173,6 +173,15 @@ describe('MCP parity with the REST API', () => {
     expect(routeRequiredArgs(source)).toEqual({ query: ['type'], body: ['name', 'admin_password'] });
   });
 
+  it('states the permission that adding and provisioning a server needs', () => {
+    const tools = allDeclaredTools();
+    for (const name of ['server_provision', 'server_provision_keys', 'server_create']) {
+      const tool = tools.find(t => t.name === name)!;
+      expect(tool.description, name).toContain('Provision and add servers');
+      expect(tool.description, name).toContain('Full access has it by default');
+    }
+  });
+
   it('requires the type of widget_instances_list and points server_provision at server_create', () => {
     const tools = allDeclaredTools();
     expect(tools.find(t => t.name === 'widget_instances_list')!.inputSchema.required).toContain('type');

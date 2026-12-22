@@ -1,7 +1,8 @@
 import { fail, internalError } from '@/lib/api/response';
 import { formatMac } from '@/lib/network/wake-on-lan';
 import { NextRequest, NextResponse } from 'next/server';
-import { requireLevel } from '@/lib/auth/middleware';
+import { requireAuth, requireLevel } from '@/lib/auth/middleware';
+import { requirePermission } from '@/lib/permissions/authorize';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { SHELL_ACCOUNT_RE } from '@/lib/ssh/shell-account';
@@ -50,8 +51,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const payload = await requireLevel(request, 'admin');
+    const payload = await requireAuth(request);
     if (payload instanceof NextResponse) return payload;
+    // Adding a server goes with provisioning it: one permission, not Full access.
+    const denied = await requirePermission(payload, 'servers.provision');
+    if (denied) return denied;
     const { name, hostname, ssh_port, ssh_user, ssh_key_id, shell_user, shell_key_id, notes, tags, platform, mac_address, mac_address_alt, host_key_fingerprint } = await request.json();
     // The host key seen while provisioning (optional): pinned from the start instead of on the first poll.
     const hostKey = typeof host_key_fingerprint === 'string' && /^SHA256:[A-Za-z0-9+/]{43}$/.test(host_key_fingerprint) ? host_key_fingerprint : null;

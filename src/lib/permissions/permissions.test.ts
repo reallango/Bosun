@@ -53,6 +53,26 @@ describe('permission catalog', () => {
   });
 });
 
+describe('servers.provision', () => {
+  it('is an admin-default, high-risk, global permission in the Servers group', () => {
+    expect(permissionDef('servers.provision')).toMatchObject({
+      id: 'servers.provision', label: 'Provision and add servers', group: 'Servers', source: 'core',
+      defaultLevel: 'admin', risk: 'high', scope: 'global',
+    });
+    expect(permissionDef('servers.provision')?.description).toMatch(/administrator login \(a password or a secret handle\)/);
+    expect(permissionDef('servers.provision')?.description).toMatch(/does not allow deleting servers, editing existing servers, or running commands/);
+    expect(permissionDef('servers.provision')?.description).toMatch(/grant it only to trusted automation/);
+  });
+
+  it('is held by Full access by default, never by Read + actions, and only by an all-servers grant', () => {
+    expect(permissionsForLevel('admin').map(p => p.id)).toContain('servers.provision');
+    expect(permissionsForLevel('operator').map(p => p.id)).not.toContain('servers.provision');
+    expect(permissionsForLevel('viewer').map(p => p.id)).not.toContain('servers.provision');
+    expect(grantsAllow([all('servers.provision')], 'servers.provision', null)).toBe(true);
+    expect(grantsAllow([onServer('servers.provision', 's1')], 'servers.provision', null)).toBe(false);
+  });
+});
+
 describe('access levels map onto permissions exactly as before', () => {
   it('Read only has no action permissions, only seeing servers (which a group can deny)', () => {
     expect(permissionsForLevel('viewer').map(p => p.id)).toEqual(['servers.view']);

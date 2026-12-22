@@ -29,7 +29,10 @@ vi.mock('@/lib/db/rqlite-client', () => ({
   rowsToObjects: (r: { columns: string[]; values: unknown[][] }) =>
     r.values.map(row => Object.fromEntries(r.columns.map((c, i) => [c, row[i]]))),
 }));
-vi.mock('@/lib/auth/middleware', () => ({ requireLevel: async () => ({ userId: 'u1', username: 'u', role: 'admin' }) }));
+vi.mock('@/lib/auth/middleware', () => ({
+  requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'admin' }),
+  requireLevel: async () => ({ userId: 'u1', username: 'u', role: 'admin' }),
+}));
 vi.mock('@/lib/audit/logger', () => ({ logAudit: h.logAudit, AuditActions: { SERVER_CREATE: 'server.create' } }));
 
 import { POST } from './route';

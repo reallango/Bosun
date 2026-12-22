@@ -48,6 +48,53 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
   const paths: Json = {
     '/api/servers': {
       get: { operationId: 'listServers', summary: 'List servers', tags: ['Servers'], responses: { '200': { description: 'Servers' }, '401': errorResponses['401'] } },
+      post: {
+        operationId: 'createServer', summary: 'Add a server', tags: ['Servers'],
+        description: 'Add a server that is already reachable over SSH (its key or login). Needs the "Provision and add servers" permission (Full access has it by default, and a permission group can grant it to one automation). It does not allow changing or deleting a server afterwards.',
+        requestBody: { required: true, content: { 'application/json': { schema: {
+          type: 'object', required: ['name', 'hostname', 'ssh_user'], properties: {
+            name: { type: 'string', maxLength: 100 }, hostname: { type: 'string', maxLength: 255 },
+            ssh_port: { type: 'integer', minimum: 1, maximum: 65535 }, ssh_user: { type: 'string' },
+            ssh_key_id: { type: 'string' }, shell_user: { type: 'string' }, shell_key_id: { type: 'string' },
+            platform: { type: 'string' }, notes: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } },
+            mac_address: { type: 'string' }, mac_address_alt: { type: 'string' }, host_key_fingerprint: { type: 'string' },
+          },
+        } } } },
+        responses: { '201': { description: 'The new server: { id, name, hostname }' }, ...errorResponses },
+        'x-bosun-permission': 'servers.provision',
+      },
+    },
+    '/api/servers/provision': {
+      post: {
+        operationId: 'provisionServer', summary: 'Provision a host and install Bosun keys', tags: ['Servers'],
+        description: 'Creates the service and non-admin accounts and installs Bosun keys using the host\'s administrator login, given as `admin_password` or as `admin_password_secret` (a secret handle). Needs the "Provision and add servers" permission (Full access has it by default). Re-provisioning an existing `server_id` also needs the caller to see that server. It does not add the server: call POST /api/servers with the returned key ids.',
+        requestBody: { required: true, content: { 'application/json': { schema: {
+          type: 'object', properties: {
+            hostname: { type: 'string' }, port: { type: 'integer', minimum: 1, maximum: 65535 },
+            admin_username: { type: 'string' }, admin_password: { type: 'string' }, admin_password_secret: { type: 'string' },
+            platform: { type: 'string' }, service_account: { type: 'string' }, shell_account: { type: 'string' },
+            server_id: { type: 'string' }, instance_id: { type: 'string', pattern: INSTANCE_ID_PATTERN },
+          },
+        } } } },
+        responses: { '200': { description: 'Steps, the new key ids and the host key' }, ...errorResponses },
+        'x-bosun-permission': 'servers.provision',
+      },
+    },
+    '/api/servers/provision/keys': {
+      post: {
+        operationId: 'cleanProvisionKeys', summary: 'Inspect and clean leftover Bosun keys on a host', tags: ['Servers'],
+        description: 'Lists keys that look like an earlier Bosun\'s and removes the chosen ones by fingerprint, never the host\'s own key. Needs the "Provision and add servers" permission (Full access has it by default).',
+        requestBody: { required: true, content: { 'application/json': { schema: {
+          type: 'object', required: ['hostname', 'admin_username', 'admin_password', 'keep_key_id', 'fingerprints'], properties: {
+            hostname: { type: 'string' }, port: { type: 'integer', minimum: 1, maximum: 65535 },
+            admin_username: { type: 'string' }, admin_password: { type: 'string' }, platform: { type: 'string' },
+            service_account: { type: 'string' }, keep_key_id: { type: 'string' },
+            fingerprints: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+          },
+        } } } },
+        responses: { '200': { description: 'Removed count and the remaining keys' }, ...errorResponses },
+        'x-bosun-permission': 'servers.provision',
+      },
     },
     '/api/os-packages': {
       get: { operationId: 'listOsPackages', summary: 'List installed OS packages', tags: ['Servers'], description: 'The platform ids a server may use, with their labels and manifest hints. Holds no secrets.', responses: { '200': { description: 'os packages: [{ id, name, label, icon, family, version }]' }, '401': errorResponses['401'] } },

@@ -10,7 +10,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getMasterKey } from '@/lib/secrets';
-import { requireAuth, requireRole, clientIp } from '@/lib/auth/middleware';
+import { requireAuth, clientIp } from '@/lib/auth/middleware';
+import { requirePermission } from '@/lib/permissions/authorize';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { encrypt } from '@/lib/crypto/keys';
 import { generateSSHKeyPair } from '@/lib/ssh/keygen';
@@ -465,8 +466,8 @@ export async function runKeyRemoveStep(args: {
 export async function provisionFromPackages(request: NextRequest, parsedBody?: Record<string, unknown>): Promise<NextResponse> {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
-  const roleCheck = requireRole(auth as any, 'admin');
-  if (roleCheck) return roleCheck;
+  const denied = await requirePermission(auth, 'servers.provision');
+  if (denied) return denied;
 
   try {
     const body = parsedBody ?? await request.json();
@@ -488,6 +489,9 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
     const targetServerId: string | null = typeof body.server_id === 'string' && body.server_id ? body.server_id : null;
     let previousAccount: string | null = null;
     if (targetServerId) {
+      // Re-provisioning a server the caller may not see (a group denies servers.view for it) is refused.
+      const hidden = await requirePermission(auth, 'servers.view', targetServerId);
+      if (hidden) return hidden;
       const rec = await rqlite.query(
         'SELECT s.hostname, s.ssh_port, s.platform, s.ssh_user, s.shell_user, k.name FROM servers s LEFT JOIN ssh_keys k ON k.id = s.ssh_key_id WHERE s.id = ?',
         [targetServerId],
@@ -743,8 +747,8 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
 export async function provisionKeysFromPackages(request: NextRequest, parsedBody?: Record<string, unknown>): Promise<NextResponse> {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
-  const roleCheck = requireRole(auth, 'admin');
-  if (roleCheck) return roleCheck;
+  const denied = await requirePermission(auth, 'servers.provision');
+  if (denied) return denied;
 
   const bad = (message: string, status = 400, code = 'VALIDATION_ERROR') => fail(message, code, status);
   let body: Record<string, unknown>;
