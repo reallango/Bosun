@@ -47,3 +47,13 @@ export async function visibleServerIds(payload: TokenPayload): Promise<'*' | Set
   const where = allowedServerIds(grants, 'servers.view', await allServerContexts(), extra);
   return where === '*' ? '*' : new Set(where);
 }
+
+/**
+ * The membership table row for a principal: `user_groups` for a person, `api_key_groups` for a key. The two tables
+ * key their rows differently (a key's id, not `apikey:<id>`), so a caller must never pass one for the other.
+ */
+export function membershipOf(principal: TokenPayload): { table: 'user_groups' | 'api_key_groups'; column: string; id: string } {
+  const isKey = principal.authType === 'api_key' || String(principal.userId).startsWith('apikey:');
+  if (!isKey) return { table: 'user_groups', column: 'user_id', id: principalOf(principal).id };
+  return { table: 'api_key_groups', column: 'api_key_id', id: principal.apiKeyId || String(principal.userId).replace(/^apikey:/, '') };
+}

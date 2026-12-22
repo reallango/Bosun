@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { callSecretTool, secretTools, type SecretToolDeps } from './mcp';
 import type { MyGroupSharing, SecretMeta } from './store';
+import type { StandingGrant } from './standing';
 
 const user: TokenPayload = { userId: 'user-1', username: 'alice', role: 'admin', authType: 'session' };
 const apiKey: TokenPayload = { userId: 'apikey:key-1', username: 'key', role: 'operator', authType: 'api_key' };
@@ -19,6 +20,11 @@ const myGroups: MyGroupSharing = {
   secrets: [{ ...grouped, available_via: { id: 'g-lab', name: 'test-lab' }, usable: true }],
 };
 
+const standing: StandingGrant[] = [{
+  id: 'sg-1', group_id: 'g-lab', group_name: 'test-lab', sink: 'terminal.send', name_pattern: 'lab/*', server_id: 'srv-1',
+  expires_at: '2027-01-05 00:00:00', created_by: 'user-1', created_at: '2026-12-22 00:00:00',
+}];
+
 let deps: SecretToolDeps;
 beforeEach(() => {
   deps = {
@@ -29,6 +35,7 @@ beforeEach(() => {
     remove: vi.fn(async () => meta),
     removeInstance: vi.fn(async () => ({ instance: 'lab-a', deleted: 2, skipped: 1 })),
     share: vi.fn(async () => grouped),
+    listStandingGrants: vi.fn(async () => standing),
   };
 });
 
@@ -39,10 +46,10 @@ function tool(name: string) {
 }
 
 describe('secret MCP tools', () => {
-  it('exposes generate, list, my groups, change expiry, share with a group, delete and delete an instance', () => {
+  it('exposes generate, list, my groups, change expiry, share with a group, my standing grants, delete and delete an instance', () => {
     expect(secretTools().map(t => t.name)).toEqual([
-      'secret_generate', 'secret_list', 'secret_groups', 'secret_update', 'secret_share', 'secret_delete',
-      'secret_delete_instance',
+      'secret_generate', 'secret_list', 'secret_groups', 'secret_update', 'secret_share',
+      'secret_standing_grants_list', 'secret_delete', 'secret_delete_instance',
     ]);
   });
 
@@ -212,6 +219,27 @@ describe('secret MCP tools', () => {
     const result = await callSecretTool({ auth: user }, tool('secret_generate'), { name: 'vm/test/one' }, deps);
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toBe('Not permitted');
+  });
+
+  it('lists only the standing grants of my groups, read-only', async () => {
+    const list = tool('secret_standing_grants_list');
+    expect(list.title).toBe('Secrets: my standing grants');
+    expect(list.annotations?.readOnlyHint).toBe(true);
+    expect(list.inputSchema).toEqual({ type: 'object', properties: {}, additionalProperties: false });
+
+    const result = await callSecretTool({ auth: apiKey }, list, {}, deps);
+    expect(result.isError).toBeUndefined();
+    expect(deps.listStandingGrants).toHaveBeenCalledWith(apiKey);
+    expect(result.structuredContent).toEqual({ grants: standing });
+    expect(result.content[0].text).toContain('test-lab');
+    expect(result.content[0].text).toContain('terminal.send');
+    expect(result.content[0].text).toContain('lab/*');
+    expect(result.content[0].text).toContain('expires 2027-01-05 00:00:00');
+  });
+
+  it('has no tool to create or delete a standing grant', () => {
+    const names = secretTools().map(t => t.name);
+    expect(names.filter(n => n.includes('standing'))).toEqual(['secret_standing_grants_list']);
   });
 
   it('passes the instance label through secret_generate and shows it in secret_list', async () => {

@@ -252,6 +252,21 @@
       "route": "PUT settings/oidc",
       "reason": "never for API keys",
       "note": "Single sign-on settings include the sealed client secret; the route is admin-only and only the Settings page uses it."
+    },
+    {
+      "route": "GET secret-standing-grants",
+      "reason": "never for API keys",
+      "note": "Standing grants for grant-only sinks: Full access, signed-in people only (requireUserSession + admin). Agents see their own groups' grants through the secret_standing_grants_list core tool; an API key can never create or delete one."
+    },
+    {
+      "route": "POST secret-standing-grants",
+      "reason": "never for API keys",
+      "note": "Standing grants for grant-only sinks: Full access, signed-in people only (requireUserSession + admin). Agents see their own groups' grants through the secret_standing_grants_list core tool; an API key can never create or delete one."
+    },
+    {
+      "route": "DELETE secret-standing-grants/[id]",
+      "reason": "never for API keys",
+      "note": "Standing grants for grant-only sinks: Full access, signed-in people only (requireUserSession + admin). Agents see their own groups' grants through the secret_standing_grants_list core tool; an API key can never create or delete one."
     }
   ]
 }

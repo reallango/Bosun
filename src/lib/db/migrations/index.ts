@@ -1306,6 +1306,25 @@ const V45_SECRET_INSTANCE: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_secrets_instance ON secrets(instance_id)`,
 ];
 
+// ---- Version 46: standing grants for grant-only sinks ----
+// A person with Full access sets up, in advance, that a permission group may use a grant-only sink (`terminal.send`)
+// for secrets whose name matches a pattern, for up to 30 days. Nothing here widens WHO may use a secret: the usual
+// creator/group/permission/expiry/max_uses/rate-limit checks still run, and the grant is read on every use.
+// V45 is reserved for the instance-scoped secrets work in a parallel change, so this takes the next free number.
+const V46_SECRET_STANDING_GRANTS: string[] = [
+    `CREATE TABLE IF NOT EXISTS secret_standing_grants (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NOT NULL,
+        sink TEXT NOT NULL,
+        name_pattern TEXT NOT NULL,
+        server_id TEXT,
+        expires_at DATETIME NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_secret_standing_grants_sink_group ON secret_standing_grants(sink, group_id)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1360,6 +1379,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 43, name: 'oidc_identities', statements: V43_OIDC_IDENTITIES },
     { version: 44, name: 'secret_group_sharing', statements: V44_SECRET_GROUP_SHARING },
     { version: 45, name: 'secret_instance', statements: V45_SECRET_INSTANCE },
+    { version: 46, name: 'secret_standing_grants', statements: V46_SECRET_STANDING_GRANTS },
 ];
 
 /** The schema version this build expects. */
@@ -1410,6 +1430,7 @@ export const CORE_TABLES: string[] = [
     'registry_digests',
     'secrets',
     'secret_uses',
+    'secret_standing_grants',
     'notification_deliveries',
     'phone_links',
     'transfers',

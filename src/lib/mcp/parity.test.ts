@@ -77,8 +77,9 @@ describe('MCP parity with the REST API', () => {
 
   it('only uses valid allow-list reasons, and keeps the list short', () => {
     const entries = allowList();
-    // 51 before OIDC: its three browser-only auth routes and two admin-only settings routes are allow-listed.
-    expect(entries.length).toBeLessThan(57);
+    // 51 before OIDC: its three browser-only auth routes and two admin-only settings routes are allow-listed;
+    // 56 before standing grants, whose three admin-only routes no API key can call.
+    expect(entries.length).toBeLessThan(62);
     expect(checkParity(actual).invalidReasons).toEqual([]);
     for (const e of entries) expect(VALID_ALLOW_REASONS.has(e.reason), `${e.route}: ${e.reason}`).toBe(true);
   });

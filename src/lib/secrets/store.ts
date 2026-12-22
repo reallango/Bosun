@@ -15,7 +15,7 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { decrypt, encrypt } from '@/lib/crypto/keys';
 import { getMasterKey } from '@/lib/secrets';
 import { hasPermission } from '@/lib/permissions/authorize';
-import { principalOf } from '@/lib/permissions/effective';
+import { membershipOf } from '@/lib/permissions/effective';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 import { notify } from '@/lib/notifications/store';
@@ -25,54 +25,15 @@ import {
   generateSecretValue, parseSecretRef,
 } from './generate';
 
-/**
- * The fixed sink allowlist. Adding one is a deliberate security decision: the sink's output must not be readable
- * back by the caller. A console can be read back by whoever controls it, but the value is already inside that VM;
- * a command, file, URL or stack env can be read back by the AI itself, so those are refused. `server.login` keeps
- * the value in memory for the provisioning SSH login only: it never reaches a response, job log, audit detail or
- * stored record, so the caller cannot read it back.
- */
-export const SECRET_SINKS = Object.freeze(['display.type', 'terminal.send', 'server.login'] as const);
-export type SecretSink = (typeof SECRET_SINKS)[number];
+import { activeSinkGrants, DEFAULT_SECRET_SINKS, effectiveSinks, GRANT_ONLY_SINKS, isSecretSink, SINK_GRANT_MAX_HOURS } from './sinks';
+import type { SinkGrant } from './sinks';
+import { standingGrantForUse } from './standing';
 
-/** Sinks every new secret may use. */
-export const DEFAULT_SECRET_SINKS: readonly SecretSink[] = Object.freeze(['display.type', 'server.login'] as SecretSink[]);
-
-/**
- * Sinks that are off until a person grants them for a limited time. A shell session can read a typed value back
- * (history, `echo`, an editor), so `terminal.send` also needs the terminal to be sitting at a password prompt and masks
- * the value in everything it returns (see `src/lib/terminal/mcp-sessions.ts`). The grant is stored in `allowed_sinks`
- * as `<sink>@<ISO expiry>`, so the column keeps its shape and older versions simply ignore the entry.
- */
-export const GRANT_ONLY_SINKS: readonly SecretSink[] = Object.freeze(['terminal.send'] as SecretSink[]);
-export const SINK_GRANT_MAX_HOURS = 24;
-
-export interface SinkGrant { sink: string; expires_at: string }
-
-/** The time-limited grants in a row's sink list that have not run out. */
-export function activeSinkGrants(sinks: readonly string[], nowMs: number = Date.now()): SinkGrant[] {
-  const out: SinkGrant[] = [];
-  for (const entry of sinks) {
-    const at = entry.indexOf('@');
-    if (at < 1) continue;
-    const sink = entry.slice(0, at);
-    const until = Date.parse(entry.slice(at + 1));
-    if ((GRANT_ONLY_SINKS as readonly string[]).includes(sink) && Number.isFinite(until) && until > nowMs) {
-      out.push({ sink, expires_at: new Date(until).toISOString() });
-    }
-  }
-  return out;
-}
-
-/** Plain sinks plus the grants still in force; an expired or unknown grant is dropped. */
-export function effectiveSinks(sinks: readonly string[], nowMs: number = Date.now()): string[] {
-  const plain = sinks.filter(s => !s.includes('@') && !(GRANT_ONLY_SINKS as readonly string[]).includes(s));
-  return [...plain, ...activeSinkGrants(sinks, nowMs).map(g => g.sink)];
-}
-
-export function isSecretSink(value: unknown): value is SecretSink {
-  return typeof value === 'string' && (SECRET_SINKS as readonly string[]).includes(value);
-}
+export {
+  SECRET_SINKS, DEFAULT_SECRET_SINKS, GRANT_ONLY_SINKS, SINK_GRANT_MAX_HOURS,
+  activeSinkGrants, effectiveSinks, isGrantOnlySink, isSecretSink,
+} from './sinks';
+export type { SecretSink, SinkGrant } from './sinks';
 
 export const SECRET_RATE_PER_MINUTE = 5;
 export const SECRET_RATE_PER_HOUR = 30;
@@ -324,17 +285,6 @@ async function fetchSecret(name: string): Promise<SecretRecord | null> {
 
 function samePrincipal(a: SecretPrincipal | null, b: SecretPrincipal): boolean {
   return !!a && a.type === b.type && a.id === b.id;
-}
-
-/**
- * The real id of the calling principal for a membership table. `principalInfo` stores an API key as `apikey:<id>`,
- * while `api_key_groups` uses the key id itself (as `principalOf` does), so never pass one for the other.
- */
-function membershipOf(principal: TokenPayload): { table: 'user_groups' | 'api_key_groups'; column: string; id: string } {
-  const isKey = principal.authType === 'api_key' || String(principal.userId).startsWith('apikey:');
-  if (!isKey) return { table: 'user_groups', column: 'user_id', id: principalOf(principal).id };
-  const id = principal.apiKeyId || String(principal.userId).replace(/^apikey:/, '');
-  return { table: 'api_key_groups', column: 'api_key_id', id };
 }
 
 /** Is the caller in the group, and does the group still exist? Any read error means no: fail closed. */
@@ -949,6 +899,10 @@ export async function revealSecret(name: unknown, principal: TokenPayload, ip?: 
 /**
  * Resolve a handle for one of the approved sinks. Every refusal is recorded (`secret.use_denied`) and audited; every
  * success is recorded (`secret.use`), counted for the use cap and rate limit, and may notify the creator.
+ *
+ * A grant-only sink may also be allowed by a standing grant (see `standing.ts`), but only for a secret whose name
+ * matches the grant's pattern and only for a member of the grant's group. It adds the sink and nothing else: every
+ * check below still applies. The grant is read on every use and a read error means no grant.
  */
 export async function resolveSecretRef(ref: unknown, options: SecretUseOptions): Promise<ResolvedSecret> {
   const principal = principalInfo(options.principal);
@@ -958,11 +912,19 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
     await auditUseDenied(name, options, principal, 'not_found');
     throw new SecretError('Secret not found', 404, 'NOT_FOUND');
   }
+  let viaStandingGrant: string | null = null;
   if (!isSecretSink(options.sink) || !effectiveSinks(record.allowedSinks).includes(options.sink)) {
-    const needsGrant = (GRANT_ONLY_SINKS as readonly string[]).includes(String(options.sink));
-    return deny(record, options, principal, 'sink', needsGrant
-      ? `This secret cannot be used here: ${options.sink} needs a current grant from a person with "Manage and reveal secrets".`
-      : 'This secret cannot be used here (sink not allowed).');
+    if (isSecretSink(options.sink)) {
+      viaStandingGrant = await standingGrantForUse({
+        principal: options.principal, sink: options.sink, name: record.name, serverId: options.serverId ?? null,
+      });
+    }
+    if (!viaStandingGrant) {
+      const needsGrant = (GRANT_ONLY_SINKS as readonly string[]).includes(String(options.sink));
+      return deny(record, options, principal, 'sink', needsGrant
+        ? `This secret cannot be used here: ${options.sink} needs a current grant from a person with "Manage and reveal secrets", or a standing grant for one of your groups.`
+        : 'This secret cannot be used here (sink not allowed).');
+    }
   }
   if (isExpired(record)) {
     return deny(record, options, principal, 'expired', 'This secret has expired. Create a new one.');
@@ -1015,7 +977,11 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
   await recordUseEvent(record.id, options, principal, 'success');
   await logAudit({
     userId: principal.id, serverId: options.serverId ?? undefined, action: AuditActions.SECRET_USE, status: 'success',
-    details: auditDetails({ name: record.name, sink: options.sink, server_id: options.serverId ?? null, target: options.target ?? null, principal, length: value.length, ...instanceDetail(record.instanceId) }),
+    details: auditDetails({
+      name: record.name, sink: options.sink, server_id: options.serverId ?? null, target: options.target ?? null, principal,
+      length: value.length, ...instanceDetail(record.instanceId),
+      ...(viaStandingGrant ? { via_standing_grant: viaStandingGrant } : {}),
+    }),
     ...(options.ip ? { ipAddress: options.ip } : {}),
   });
   await notifyUse(record, options, principal);

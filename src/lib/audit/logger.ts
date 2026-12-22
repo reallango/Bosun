@@ -100,6 +100,8 @@ export const AuditActions = {
   SECRET_REVEAL: 'secret.reveal',
   SECRET_USE: 'secret.use',
   SECRET_USE_DENIED: 'secret.use_denied',
+  SECRET_STANDING_GRANT_CREATE: 'secret.standing_grant_create',
+  SECRET_STANDING_GRANT_DELETE: 'secret.standing_grant_delete',
   SERVER_POWER: 'server.power',
   PERMISSION_GROUP_CREATE: 'permission_group.create',
   PERMISSION_GROUP_UPDATE: 'permission_group.update',
