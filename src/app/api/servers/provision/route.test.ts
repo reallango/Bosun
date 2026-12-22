@@ -7,13 +7,17 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-type Call = { kind: 'exec' | 'execWithKey' | 'query' | 'execute'; sql?: string; cmd?: string; params?: unknown[] };
+type Call = { kind: 'exec' | 'execWithKey' | 'query' | 'execute'; sql?: string; cmd?: string; password?: string; params?: unknown[] };
 type Row = Record<string, any>;
 
 const h = vi.hoisted(() => ({
   calls: [] as Call[],
   servers: [] as Row[],
   sshKeys: [] as Row[],
+  // The secret handle path: what resolveSecretRef returns, or the error it throws.
+  secretValue: 'S3cret-from-handle',
+  secretDenied: null as null | { message: string; status: number; code: string },
+  secretCalls: [] as Array<{ ref: string; options: Record<string, any> }>,
   // What a remote command prints; tests override it to make a step succeed or fail.
   execReply: (_command: any): { stdout: string; stderr: string; exitCode: number } => ({ stdout: 'READY\nOK\nBOSUN_REMOVED=1\nBOSUN_LOOKALIKE=0\nBOSUN_SHELL_OK\n', stderr: '', exitCode: 0 }),
   keyLogin: async (): Promise<{ stdout: string; stderr: string; exitCode: number }> => ({ stdout: 'connected', stderr: '', exitCode: 0 }),
@@ -24,7 +28,27 @@ const cmdText = (command: any) => (typeof command === 'string' ? command : `${co
 vi.mock('@/lib/auth/middleware', () => ({
   requireAuth: async () => ({ userId: 'u1', username: 'admin', role: 'admin' }),
   requireRole: () => null,
+  clientIp: () => '203.0.113.9',
 }));
+vi.mock('@/lib/secrets/store', () => {
+  class SecretError extends Error {
+    readonly status: number;
+    readonly code: string;
+    constructor(message: string, status = 400, code = 'INVALID_SECRET') {
+      super(message);
+      this.status = status;
+      this.code = code;
+    }
+  }
+  return {
+    SecretError,
+    resolveSecretRef: async (ref: unknown, options: Record<string, any>) => {
+      h.secretCalls.push({ ref: String(ref), options });
+      if (h.secretDenied) throw new SecretError(h.secretDenied.message, h.secretDenied.status, h.secretDenied.code);
+      return { name: 'provision/admin', value: h.secretValue, length: h.secretValue.length };
+    },
+  };
+});
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'x'.repeat(32) }));
 vi.mock('@/lib/crypto/keys', () => ({ encrypt: (v: string) => `enc:${v}` }));
 vi.mock('@/lib/ssh/keygen', () => ({
@@ -35,8 +59,8 @@ vi.mock('@/lib/ssh/admin-exec', async (importOriginal) => {
   return {
     ...actual,
     pinnedHostKey: async () => undefined,
-    sshExec: async (_cfg: unknown, command: unknown) => {
-      h.calls.push({ kind: 'exec', cmd: cmdText(command) });
+    sshExec: async (cfg: unknown, command: unknown) => {
+      h.calls.push({ kind: 'exec', cmd: cmdText(command), password: (cfg as { password?: string } | undefined)?.password });
       return h.execReply(command);
     },
     sshExecWithKey: async (_target: unknown, command: unknown) => {
@@ -50,7 +74,7 @@ vi.mock('@/lib/db/rqlite-client', () => ({
   rowsToObjects: () => [],
   rqlite: {
     query: async (sql: string, params: unknown[] = []) => {
-      h.calls.push({ kind: 'query', sql });
+      h.calls.push({ kind: 'query', sql, params });
       if (sql.includes('k.public_key')) {
         const ids = new Set(h.servers.map(r => r.ssh_key_id));
         return { values: h.sshKeys.filter(k => ids.has(k.id)).map(k => [k.public_key]) };
@@ -111,6 +135,9 @@ const recordUpdateIndex = () => indexOf(c => c.kind === 'execute' && !!c.sql?.st
 
 beforeEach(() => {
   h.calls = [];
+  h.secretValue = 'S3cret-from-handle';
+  h.secretDenied = null;
+  h.secretCalls = [];
   h.servers = [{
     id: 'srv1', name: 'win1', hostname: 'win1.test', ssh_port: 22, platform: 'windows',
     ssh_user: 'bosun-svc', shell_user: null, ssh_key_id: 'oldkey', shell_key_id: null, host_key_fingerprint: null,
@@ -205,6 +232,86 @@ describe('POST /api/servers/provision key replacement order', () => {
     expect(res.status).toBe(200);
     expect((await res.json()).data.test_success).toBe(false);
     expect(h.servers[0].ssh_key_id).toBe('oldkey');
+  });
+});
+
+describe('POST /api/servers/provision administrator password from a secret handle', () => {
+  const handleBody = (extra: Record<string, unknown> = {}) => {
+    const { admin_password: _omit, ...rest } = body(extra);
+    return { ...rest, admin_password_secret: 'secret/provision-admin' };
+  };
+  const auditCall = () => h.calls.find(c => c.kind === 'execute' && c.sql?.startsWith('INSERT INTO audit_log'));
+
+  it('logs in with the value resolved for server.login and never returns or audits it', async () => {
+    const res = await provision(handleBody());
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.data.test_success).toBe(true);
+    expect(h.secretCalls).toHaveLength(1);
+    expect(h.secretCalls[0].ref).toBe('secret/provision-admin');
+    expect(h.secretCalls[0].options).toMatchObject({
+      sink: 'server.login', serverId: 'srv1', target: 'win1.test', ip: '203.0.113.9',
+    });
+    expect(h.secretCalls[0].options.principal).toMatchObject({ userId: 'u1' });
+    expect(h.calls.find(c => c.kind === 'exec')?.password).toBe(h.secretValue);
+
+    const serialized = JSON.stringify(json);
+    expect(serialized).not.toContain(h.secretValue);
+    const audit = String(auditCall()?.params?.[4]);
+    expect(audit).not.toContain(h.secretValue);
+    expect(audit).toContain('provision/admin');
+    expect(audit).toContain('"length":18');
+  });
+
+  it('rejects both admin_password and admin_password_secret with 400, without resolving or logging in', async () => {
+    const res = await provision(body({ admin_password_secret: 'secret/provision-admin' }));
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(h.secretCalls).toHaveLength(0);
+    expect(h.calls.filter(c => c.kind === 'exec')).toHaveLength(0);
+  });
+
+  it('rejects neither admin_password nor admin_password_secret with 400', async () => {
+    const { admin_password: _omit, ...rest } = body();
+    const res = await provision(rest);
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(h.secretCalls).toHaveLength(0);
+    expect(h.calls.filter(c => c.kind === 'exec')).toHaveLength(0);
+  });
+
+  it('treats empty strings as missing', async () => {
+    const res = await provision(body({ admin_password: '', admin_password_secret: '   ' }));
+
+    expect(res.status).toBe(400);
+    expect(h.secretCalls).toHaveLength(0);
+  });
+
+  it('fails closed with the secret error when the handle is denied', async () => {
+    h.secretDenied = { message: 'This secret has expired. Create a new one.', status: 403, code: 'SECRET_USE_DENIED' };
+    const res = await provision(handleBody());
+    const json = await res.json();
+
+    expect(res.status).toBe(403);
+    expect(json.error).toEqual({ message: 'This secret has expired. Create a new one.', code: 'SECRET_USE_DENIED' });
+    expect(JSON.stringify(json)).not.toContain(h.secretValue);
+    expect(h.calls.filter(c => c.kind === 'exec')).toHaveLength(0);
+    expect(auditCall()).toBeUndefined();
+  });
+
+  it('keeps the literal-password path unchanged and resolves no secret', async () => {
+    const res = await provision(body());
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.data.test_success).toBe(true);
+    expect(h.secretCalls).toHaveLength(0);
+    expect(h.calls.find(c => c.kind === 'exec')?.password).toBe('secret');
+    expect(JSON.stringify(auditCall()?.params)).toContain('admin_password_secret');
+    expect(String(auditCall()?.params?.[4])).toContain('"admin_password_secret":null');
   });
 });
 

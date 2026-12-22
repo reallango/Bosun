@@ -684,14 +684,27 @@ Tools:
   argument (pass exactly one of `text` and `secret`): Bosun resolves it
   server-side and types it, auditing `display.input` as
   `typed secret <name> (<n> characters)`. The tool result never contains the value or its characters, and a driver
-  error is reduced to "the secret could not be typed". By default only the creator may use a secret; an API key must
+  error is reduced to "the secret could not be typed". By default only the creator may use a secret; for every sink
+  except `server.login`, an API key must
   pass `server_id`, and a secret a person creates under **Settings → Secrets** is usable by an API key only after
   they tick *Allow AI/API-key use* and pick that server, or share it with a group the key belongs to. Every use is audited (`secret.use`), capped (5/minute,
   30/hour, plus optional `max_uses`) and can notify the creator; refused uses are audited as `secret.use_denied`, and
-  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`) and
-  answering a password prompt in an MCP terminal session (`terminal.send`, below). Widget action
+  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`),
+  answering a password prompt in an MCP terminal session (`terminal.send`, below) and the administrator login of a
+  provisioning run (`server.login`, below). Widget action
   parameters, dataset arguments and `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands,
   schedules, notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+- **Secrets in provisioning (`server.login`).** `POST /api/servers/provision` and `server_provision` accept
+  `admin_password_secret` (a handle `secret:<name>` or a bare name) instead of `admin_password`; exactly one of the
+  two is required. Bosun resolves the handle for the host being provisioned, uses the value in memory only for the
+  SSH login, and never puts it in the response, job log, audit details or a stored record. The audit entry records
+  the secret's name and length only, and every use is a normal `secret.use` with sink `server.login`. Because a host
+  that is not a Bosun server yet has no server id, `server.login` has two exceptions: an API key may use a server-less
+  secret, and a server-limited secret is accepted for a new host when the caller holds `secrets.use` on that secret's
+  server. That is the lab flow: the agent creates `lab/<inst>/admin` on the VM host and shares it with the lab group,
+  then the controller provisions the new VM. When re-provisioning an existing server id, the secret's server must
+  still be that server, or the secret must be server-less. The provisioning route's own authorization still runs
+  first (it is Full access only), and the creator, group, expiry, `max_uses` and rate-limit rules are unchanged.
 - **Instance labels reach the audit log.** A widget action run (`POST /api/servers/{serverId}/widget-actions/{type}/{id}`
   and the matching tool) and `POST /api/servers/provision` (or `server_provision`) take an optional `instance_id`: when
   it is valid, their audit entries carry it in `details`, and `audit_logs_list` with `instance_id` returns exactly those

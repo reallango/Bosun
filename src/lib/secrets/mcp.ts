@@ -38,7 +38,7 @@ export function secretTools(): CatalogTool[] {
       description: 'Create a secret and get a handle (secret:<name>) that approved tools can use without the value ever appearing in this conversation. '
         + 'The value is generated with crypto.randomInt and always contains upper case, lower case and a digit (and a symbol unless charset is "alnum"). '
         + 'The value is never returned; use the handle as the "secret" argument of display_type. '
-        + 'By default only the principal that created it may use it. An API key must pass server_id: a secret an API key can use is always limited to one server. '
+        + 'By default only the principal that created it may use it. An API key must pass server_id for every sink except server_provision (server.login), which may use a server-less secret or a server-limited secret for a new host when the caller can use secrets on that secret\'s server; a secret an API key can use elsewhere is always limited to one server. '
         + 'Pass use_group to share it with one permission group instead: every member of the group may use it, on the same terms as the creator, and needs server_id. '
         + 'An API key can share a secret only with a group it belongs to. '
         + 'Pass instance to label it with a test-lab instance id: the label never changes who may use the secret, and secret_delete_instance removes every secret of one instance in a single call.',

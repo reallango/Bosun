@@ -28,13 +28,15 @@ import {
 /**
  * The fixed sink allowlist. Adding one is a deliberate security decision: the sink's output must not be readable
  * back by the caller. A console can be read back by whoever controls it, but the value is already inside that VM;
- * a command, file, URL or stack env can be read back by the AI itself, so those are refused.
+ * a command, file, URL or stack env can be read back by the AI itself, so those are refused. `server.login` keeps
+ * the value in memory for the provisioning SSH login only: it never reaches a response, job log, audit detail or
+ * stored record, so the caller cannot read it back.
  */
-export const SECRET_SINKS = Object.freeze(['display.type', 'terminal.send'] as const);
+export const SECRET_SINKS = Object.freeze(['display.type', 'terminal.send', 'server.login'] as const);
 export type SecretSink = (typeof SECRET_SINKS)[number];
 
 /** Sinks every new secret may use. */
-export const DEFAULT_SECRET_SINKS: readonly SecretSink[] = Object.freeze(['display.type'] as SecretSink[]);
+export const DEFAULT_SECRET_SINKS: readonly SecretSink[] = Object.freeze(['display.type', 'server.login'] as SecretSink[]);
 
 /**
  * Sinks that are off until a person grants them for a limited time. A shell session can read a typed value back
@@ -975,14 +977,24 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
       return deny(record, options, principal, 'principal', 'Only the principal that created this secret may use it.');
     }
   }
-  if (principal.type === 'api_key' && !record.serverId) {
+  if (principal.type === 'api_key' && !record.serverId && options.sink !== 'server.login') {
+    // `server.login` is the one deliberate exception: provisioning targets a host that is not a Bosun server yet,
+    // so there is no serverId to scope the secret to. The provisioning route already restricts who may call it
+    // (Full access only) before resolving the handle, and the creator/group/expiry/max_uses/rate-limit rules below
+    // still apply. A server-limited secret is accepted for a new host only when the caller holds `secrets.use` on
+    // that secret's server (checked below), and for an existing target only when it is that same server.
     return deny(record, options, principal, 'server_required', 'An API key can only use a secret that is limited to a server.');
   }
-  if (record.serverId && record.serverId !== (options.serverId ?? null)) {
+  // A new host has no server id, so a server-limited secret can only be authorised against its own server. The
+  // permission check below runs with `record.serverId`, which is exactly that check for `server.login`. For every
+  // other sink, and for an existing target, the secret's server must still be the target (or the secret server-less).
+  const newHostLogin = options.sink === 'server.login' && options.serverId == null;
+  if (record.serverId && record.serverId !== (options.serverId ?? null) && !newHostLogin) {
     return deny(record, options, principal, 'server', 'This secret can only be used on its own server.');
   }
   if (!(await hasPermission(options.principal, 'secrets.use', record.serverId ?? undefined))) {
-    return deny(record, options, principal, 'permission', 'Not permitted: requires the "Generate and use secrets" permission.');
+    const where = newHostLogin && record.serverId ? " on the secret's server" : '';
+    return deny(record, options, principal, 'permission', `Not permitted: requires the "Generate and use secrets" permission${where}.`);
   }
   if (record.maxUses !== null && record.useCount >= record.maxUses) {
     return deny(record, options, principal, 'max_uses', 'This secret has reached its maximum number of uses.');
@@ -1003,7 +1015,7 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
   await recordUseEvent(record.id, options, principal, 'success');
   await logAudit({
     userId: principal.id, serverId: options.serverId ?? undefined, action: AuditActions.SECRET_USE, status: 'success',
-    details: auditDetails({ name: record.name, sink: options.sink, server_id: options.serverId ?? null, target: options.target ?? null, principal, ...instanceDetail(record.instanceId) }),
+    details: auditDetails({ name: record.name, sink: options.sink, server_id: options.serverId ?? null, target: options.target ?? null, principal, length: value.length, ...instanceDetail(record.instanceId) }),
     ...(options.ip ? { ipAddress: options.ip } : {}),
   });
   await notifyUse(record, options, principal);

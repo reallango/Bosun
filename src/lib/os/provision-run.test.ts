@@ -52,6 +52,11 @@ function flatten(command: unknown): string {
 vi.mock('@/lib/auth/middleware', () => ({
   requireAuth: async () => ({ userId: 'u1', username: 'admin', role: 'admin' }),
   requireRole: () => null,
+  clientIp: () => '127.0.0.1',
+}));
+vi.mock('@/lib/secrets/store', () => ({
+  SecretError: class SecretError extends Error {},
+  resolveSecretRef: async () => { throw new Error('resolveSecretRef must not be called for a plaintext password'); },
 }));
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'x'.repeat(32) }));
 vi.mock('@/lib/crypto/keys', () => ({ encrypt: (value: string) => `enc:${value}` }));

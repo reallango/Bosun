@@ -1,13 +1,14 @@
 // src/app/api/servers/provision/route.ts
 import { getMasterKey } from '@/lib/secrets';
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth, requireRole } from '@/lib/auth/middleware';
+import { requireAuth, requireRole, clientIp } from '@/lib/auth/middleware';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { encrypt } from '@/lib/crypto/keys';
 import { generateSSHKeyPair } from '@/lib/ssh/keygen';
 import { keyBody, parseCandidates, type KeyCandidate } from '@/lib/ssh/key-cleanup';
 import { DEFAULT_SHELL_ACCOUNT, SHELL_ACCOUNT_RE } from '@/lib/ssh/shell-account';
 import { sshExec, sshExecWithKey, pinnedHostKey, stripSudo, type SshAuth } from '@/lib/ssh/admin-exec';
+import { provisionLoginSource, resolveProvisionLogin } from '@/lib/ssh/provision-login';
 import { DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_RE } from '@/lib/ssh/service-account';
 import crypto from 'crypto';
 import { getWebAdapter, type ProvisionAdapter } from '@/lib/os/web';
@@ -137,7 +138,7 @@ async function legacyProvision(request: NextRequest) {
             service_account = DEFAULT_SERVICE_ACCOUNT,
             shell_account = DEFAULT_SHELL_ACCOUNT,
         } = body;
-        const { admin_username, admin_password, replace_keys = true, create_shell_account = true } = body;
+        const { admin_username, replace_keys = true, create_shell_account = true } = body;
         const platformCheck = validatePlatformInput(platform);
         if (!platformCheck.ok) return NextResponse.json({
             error: { message: platformCheck.message, code: 'VALIDATION_ERROR' },
@@ -176,9 +177,16 @@ async function legacyProvision(request: NextRequest) {
         // legacy generators below would create an account that cannot log in and would not survive a reboot.
         if (await provisioningModeFor(platform) === 'package') return provisionFromPackages(request, body);
 
-        if (!hostname || !admin_username || !admin_password) {
+        if (!hostname || !admin_username) {
             return NextResponse.json({
-                error: { message: 'hostname, admin_username, and admin_password required', code: 'VALIDATION_ERROR' },
+                error: { message: 'hostname and admin_username required', code: 'VALIDATION_ERROR' },
+            }, { status: 400 });
+        }
+
+        const source = provisionLoginSource(body);
+        if (!source.ok) {
+            return NextResponse.json({
+                error: { message: source.message, code: 'VALIDATION_ERROR' },
             }, { status: 400 });
         }
 
@@ -193,6 +201,16 @@ async function legacyProvision(request: NextRequest) {
                 error: { message: 'shell_account must be a lowercase unix account name (1-20 characters: letters, digits, dash, underscore) different from the service account', code: 'VALIDATION_ERROR' },
             }, { status: 400 });
         }
+
+        // Resolve the login after every other request check, so a malformed request never counts a secret use.
+        const login = await resolveProvisionLogin({
+            source: source.source, hostname, serverId: targetServerId, principal: auth, ip: clientIp(request) ?? undefined,
+        });
+        if (!login.ok) {
+            return NextResponse.json({ error: { message: login.message, code: login.code } }, { status: login.status });
+        }
+        const admin_password = login.login.password;
+        const adminPasswordSecret = login.login.secret;
 
         const provision = getWebAdapter(platform).provision;
         // A host Bosun already knows is held to its pinned host key; a new one is pinned by the first
@@ -430,7 +448,7 @@ async function legacyProvision(request: NextRequest) {
         // Log to audit
         await rqlite.execute(
             'INSERT INTO audit_log (id, user_id, action, category, details, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-            [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ ...instanceDetail(instanceId), steps, service_account, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null }), now]
+            [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ ...instanceDetail(instanceId), steps, service_account, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null, admin_password_secret: adminPasswordSecret }), now]
         );
 
         return NextResponse.json({
