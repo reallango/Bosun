@@ -114,7 +114,11 @@ cmd=sleep
 cmd=300"
 ownrun container_create BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
 out=$(ownrun own_scan)
+DESC='scan prints one JSON document with no [step] lines'; check test "$(printf '%s' "$out" | grep -c '^\[step\]')" = 0
+DESC='scan output starts with JSON'; case "$out" in '{'*) ok "$DESC" ;; *) bad "$DESC" ;; esac
+DESC='scan output has no <no value>'; case "$out" in *'<no value>'*) bad "$DESC" ;; *) ok "$DESC" ;; esac
 DESC='scan reports the owned object'; check contains "$out" "$P-scan"
+DESC='scan reports the owner label'; check contains "$out" "\"owner\":\"$OWN\""
 DESC='scan reports the forged object as tampered'; check contains "$out" '"tampered":true'
 
 settings="name=$P-clean

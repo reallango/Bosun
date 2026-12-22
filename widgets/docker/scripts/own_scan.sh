@@ -34,10 +34,9 @@ risky_of() { # privileged net pid ipc userns cap dev vfrom links bind sec
   printf false
 }
 
-echo '[step] Reading containers'
 $D ps -a --format '{{.ID}}' 2>/dev/null | while IFS= read -r id; do
   [ -n "$id" ] || continue
-  fmt='{{.Id}}{{"\u001f"}}{{.Name}}{{"\u001f"}}{{.Config.Image}}{{"\u001f"}}{{.Image}}{{"\u001f"}}{{.HostConfig.Privileged}}{{"\u001f"}}{{.HostConfig.NetworkMode}}{{"\u001f"}}{{.HostConfig.PidMode}}{{"\u001f"}}{{.HostConfig.IpcMode}}{{"\u001f"}}{{.HostConfig.UsernsMode}}{{"\u001f"}}{{if .HostConfig.CapAdd}}1{{else}}0{{end}}{{"\u001f"}}{{if .HostConfig.Devices}}1{{else}}0{{end}}{{"\u001f"}}{{if .HostConfig.VolumesFrom}}1{{else}}0{{end}}{{"\u001f"}}{{if .HostConfig.Links}}1{{else}}0{{end}}{{"\u001f"}}{{if .Mounts}}{{range .Mounts}}{{if eq .Type "bind"}}B{{end}}{{end}}{{end}}{{"\u001f"}}{{range .HostConfig.SecurityOpt}}{{.}};{{end}}{{"\u001f"}}{{index .Config.Labels "com.docker.compose.project"}}'
+  fmt='{{.Id}}{{"\u001f"}}{{.Name}}{{"\u001f"}}{{.Config.Image}}{{"\u001f"}}{{.Image}}{{"\u001f"}}{{.HostConfig.Privileged}}{{"\u001f"}}{{.HostConfig.NetworkMode}}{{"\u001f"}}{{.HostConfig.PidMode}}{{"\u001f"}}{{.HostConfig.IpcMode}}{{"\u001f"}}{{.HostConfig.UsernsMode}}{{"\u001f"}}{{if .HostConfig.CapAdd}}1{{else}}0{{end}}{{"\u001f"}}{{if .HostConfig.Devices}}1{{else}}0{{end}}{{"\u001f"}}{{if .HostConfig.VolumesFrom}}1{{else}}0{{end}}{{"\u001f"}}{{if .HostConfig.Links}}1{{else}}0{{end}}{{"\u001f"}}{{if .Mounts}}{{range .Mounts}}{{if eq .Type "bind"}}B{{end}}{{end}}{{end}}{{"\u001f"}}{{range .HostConfig.SecurityOpt}}{{.}};{{end}}{{"\u001f"}}{{with index .Config.Labels "com.docker.compose.project"}}{{.}}{{end}}'
   line=$($D inspect --type container --format "$fmt" "$id" 2>/dev/null) || continue
   IFS="$SEP" read -r cid cname cimage cimgid cpriv cnet cpid cipc cuser ccap cdev cvfrom clinks cbind csec cstack <<EOS
 $line
@@ -61,10 +60,9 @@ EOS
   printf 'C\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "$cid" "$cname" "$cimage" "$cpriv" "$r" "$clid" "$cowner" "$cinst" "$cstack" "$cimgown" "$ctamper"
 done > "$tmp/bosun-own-containers.$$"
 
-echo '[step] Reading networks'
 $D network ls --format '{{.ID}}' 2>/dev/null | while IFS= read -r id; do
   [ -n "$id" ] || continue
-  fmt='{{.Id}}{{"\u001f"}}{{.Name}}{{"\u001f"}}{{index .Labels "com.docker.compose.project"}}'
+  fmt='{{.Id}}{{"\u001f"}}{{.Name}}{{"\u001f"}}{{with index .Labels "com.docker.compose.project"}}{{.}}{{end}}'
   line=$($D network inspect --type network --format "$fmt" "$id" 2>/dev/null) || continue
   IFS="$SEP" read -r nid nname nstack <<EOS
 $line
@@ -78,10 +76,9 @@ EOS
   printf 'N\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "$nid" "$nname" "$nlid" "$nowner" "$ninst" "$nstack" "$ntamper"
 done > "$tmp/bosun-own-networks.$$"
 
-echo '[step] Reading volumes'
 $D volume ls --format '{{.Name}}' 2>/dev/null | while IFS= read -r name; do
   [ -n "$name" ] || continue
-  fmt='{{.Name}}{{"\u001f"}}{{index .Labels "com.docker.compose.project"}}'
+  fmt='{{.Name}}{{"\u001f"}}{{with index .Labels "com.docker.compose.project"}}{{.}}{{end}}'
   line=$($D volume inspect --type volume --format "$fmt" "$name" 2>/dev/null) || continue
   IFS="$SEP" read -r vname vstack <<EOS
 $line

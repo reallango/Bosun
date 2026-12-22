@@ -802,7 +802,8 @@
                   "true",
                   "false"
                 ],
-                "default": "false"
+                "default": "false",
+                "maxLength": 20
               },
               "image": {
                 "type": "string",
@@ -895,7 +896,8 @@
                   "true",
                   "false"
                 ],
-                "default": "false"
+                "default": "false",
+                "maxLength": 20
               }
             },
             "include": {

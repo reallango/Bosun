@@ -2337,7 +2337,10 @@
             "variants": [
               {
                 "script": "own_cleanup",
-                "args": {}
+                "args": {
+                  "instance": "param.instance",
+                  "dry_run": "param.dry_run"
+                }
               }
             ],
             "job": true,
@@ -4614,6 +4617,15 @@
               "insecure": {
                 "type": "boolean",
                 "default": false
+              },
+              "allow_risky": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "true",
+                  "false"
+                ],
+                "default": "false"
               }
             }
           },
@@ -5030,7 +5042,22 @@
                 "scripts/lib/own.sh"
               ]
             },
-            "params": {}
+            "params": {
+              "instance": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+                "maxLength": 64
+              },
+              "dry_run": {
+                "type": "string",
+                "values": [
+                  "true",
+                  "false"
+                ],
+                "maxLength": 20,
+                "default": "false"
+              }
+            }
           },
           "own_dismiss": {
             "as": "service",

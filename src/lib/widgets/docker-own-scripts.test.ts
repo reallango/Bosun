@@ -18,6 +18,8 @@ case "$fmt" in
   *'range $k'*)
     [ -d "$d" ] || exit 0
     for f in "$d"/*; do [ -f "$f" ] && basename "$f"; done ;;
+  *'bosun.own.stack'*)
+    [ -f "$d/bosun.own.stack" ] && cat "$d/bosun.own.stack" ;;
   *)
     s=""; o=""; i=""
     [ -f "$d/bosun.own.id" ] && s=$(cat "$d/bosun.own.id")
@@ -139,12 +141,13 @@ const fake = (body: string) => fs.writeFileSync(path.join(bin, 'docker'), `#!/bi
 const calls = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
 const run = (file: string, params: Record<string, string> = {}, env: Record<string, string> = {}) => {
   const inv = buildScriptInvocation('linux', script(file), params);
-  return parseScriptOutput(spawnSync('sh', ['-c', inv.command], {
+  const stdout = spawnSync('sh', ['-c', inv.command], {
     input: inv.stdin, encoding: 'utf8', env: {
       ...process.env, PATH: `${bin}:${process.env.PATH}`, LOG: log,
       LABELQ: path.join(bin, 'labelq'), LABELSDIR: labelsDir(), IMGDIR: imageLabelsDir(), ...env,
     },
-  }).stdout);
+  }).stdout;
+  return { ...parseScriptOutput(stdout), stdout };
 };
 
 const ID = 'a'.repeat(64);
@@ -402,19 +405,28 @@ esac`);
       writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=inst1\n`);
       writeLabels(`bosun.own.id=${'2'.repeat(32)}\nbosun.own.owner=${OTHER}\n`, path.join(bin, 'labels-net.d'));
       writeLabels('', path.join(bin, 'labels-vol.d'));
-      fake(`case "$*" in
-  'ps -a --format {{.ID}}'*) printf 'c1\n' ;;
-  'ps'|'ps '*) exit 0 ;;
-  'network ls --format {{.ID}}'*) echo n1 ;;
-  'volume ls --format {{.Name}}'*) echo v1 ;;
-  'inspect --type container --format {{.Image}}'*) echo image1 ;;
-  'inspect --type container --format {{.Id}}'*) printf 'c1${sep}/web${sep}nginx:1${sep}image1${sep}false${sep}bridge${sep}${sep}${sep}${sep}0${sep}0${sep}0${sep}0${sep}${sep}${sep}proj\n' ;;
-  'network inspect --type network --format {{.Id}}'*) printf 'n1${sep}net1${sep}proj\n' ;;
-  'volume inspect --type volume --format {{.Name}}'*) printf 'v1${sep}proj\n' ;;
-  *Labels*)
-    fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
-    case "$*" in image\\ inspect*) ldir="$IMGDIR" ;; *n1) ldir="${path.join(bin, 'labels-net.d')}" ;; *v1) ldir="${path.join(bin, 'labels-vol.d')}" ;; *) ldir="$LABELSDIR" ;; esac
-    "$LABELQ" "$ldir" "$fmt" ;;
+      fake(`case "$1" in
+  ps)
+    case "$*" in *'--format {{.ID}}'*) printf 'c1\n' ;; esac
+    exit 0 ;;
+  network)
+    if [ "$2" = inspect ]; then printf 'n1${sep}net1${sep}proj\n'; else echo n1; fi
+    exit 0 ;;
+  volume)
+    if [ "$2" = inspect ]; then printf 'v1${sep}proj\n'; else echo v1; fi
+    exit 0 ;;
+  image) exit 0 ;;
+  inspect)
+    case "$*" in
+      *'--type container --format {{.Image}}'*) echo image1 ;;
+      *'--type container --format {{.Id}}'*) printf 'c1${sep}/web${sep}nginx:1${sep}image1${sep}false${sep}bridge${sep}${sep}${sep}${sep}0${sep}0${sep}0${sep}0${sep}${sep}${sep}proj\n' ;;
+      *'--type network --format {{.Id}}'*) printf 'n1${sep}net1${sep}proj\n' ;;
+      *'--type volume --format {{.Name}}'*) printf 'v1${sep}proj\n' ;;
+      *Labels*)
+        fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
+        case "$*" in *n1) ldir="${path.join(bin, 'labels-net.d')}" ;; *v1) ldir="${path.join(bin, 'labels-vol.d')}" ;; *) ldir="$LABELSDIR" ;; esac
+        "$LABELQ" "$ldir" "$fmt" ;;
+    esac ;;
   *) exit 0 ;;
 esac`);
       const r = run('own_scan.sh');
@@ -425,6 +437,34 @@ esac`);
         expect.objectContaining({ kind: 'network', name: 'net1', label_id: '2'.repeat(32), owner: OTHER, stack: 'proj', tampered: false }),
         expect.objectContaining({ kind: 'volume', name: 'v1', label_id: '', owner: '', stack: 'proj', tampered: false }),
       ]));
+    });
+
+    it.skipIf(!hasSh)('prints one JSON document and an empty stack for an object without a compose project', () => {
+      const sep = '\\037';
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\n`);
+      fake(`case "$1" in
+  ps)
+    case "$*" in *'--format {{.ID}}'*) printf 'c1\n' ;; esac
+    exit 0 ;;
+  network|volume) exit 0 ;;
+  image) exit 0 ;;
+  inspect)
+    case "$*" in
+      *'inspect --type container --format {{.Image}}'*) echo image1 ;;
+      *'inspect --type container --format {{.Id}}'*) printf 'c1${sep}/web${sep}nginx:1${sep}image1${sep}false${sep}bridge${sep}${sep}${sep}${sep}0${sep}0${sep}0${sep}0${sep}${sep}${sep}\n' ;;
+      *Labels*)
+        fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
+        "$LABELQ" "$LABELSDIR" "$fmt" ;;
+    esac ;;
+  *) exit 0 ;;
+esac`);
+      const r = run('own_scan.sh');
+      expect(r.error).toBeNull();
+      expect(r.stdout).not.toMatch(/^\[step\]/m);
+      expect(r.stdout).not.toContain('<no value>');
+      expect(r.stdout.trim().startsWith('{')).toBe(true);
+      const parsed = JSON.parse(r.stdout.trim()) as { objects: Array<Record<string, unknown>> };
+      expect(parsed.objects[0]).toMatchObject({ kind: 'container', name: 'web', stack: '', owner: OWN });
     });
 
     it.skipIf(!hasSh)('reports a newline, CR, tab, over-long or duplicate-key label as tampered for every kind', () => {
