@@ -88,12 +88,12 @@ so_config_checks() { # project, config json
         else if (skey == "networks" && ind == 8 && line ~ /^        "/) print "NETREF " svc " " key(line)
         else if (skey == "volumes" && ind == 8 && line ~ /^        "/) {
           s = item(line); sub(/:.*/, "", s)
-          if (s ~ /^\//) print "VIOLATION service " svc ": host path " s
+          if (s != "" && s !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) print "VIOLATION service " svc ": host path " s
           if (s ~ /docker\.sock/) print "VIOLATION service " svc ": the Docker socket"
         }
         else if (skey == "volumes" && ind == 10) {
           if (key(line) == "type" && val(line) == "bind") print "VIOLATION service " svc ": bind mount"
-          if (key(line) == "source") { s = val(line); if (s ~ /^\//) print "VIOLATION service " svc ": host path " s; if (s ~ /docker\.sock/) print "VIOLATION service " svc ": the Docker socket" }
+          if (key(line) == "source") { s = val(line); if (s != "" && s !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) print "VIOLATION service " svc ": host path " s; if (s ~ /docker\.sock/) print "VIOLATION service " svc ": the Docker socket" }
         }
         else if (skey == "sysctls" && ind == 8 && line ~ /^        "/) { k = key(line); if (!(k in sysok)) print "VIOLATION service " svc ": sysctl " k }
         else if (skey == "deploy" && ind == 8 && line ~ /^        "/) {

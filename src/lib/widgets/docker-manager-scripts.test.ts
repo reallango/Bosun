@@ -991,6 +991,7 @@ esac`;
       ['security_opt', ownCfg(S('      "security_opt": [\n        "apparmor=unconfined"\n      ]')), /needs elevated container options|not allowed under docker\.own/],
       ['bind mount', ownCfg(S('      "volumes": [\n        {\n          "type": "bind",\n          "source": "/etc",\n          "target": "/x"\n        }\n      ]')), /bind mount|host path/],
       ['docker socket', ownCfg(S('      "volumes": [\n        {\n          "type": "bind",\n          "source": "/var/run/docker.sock",\n          "target": "/s"\n        }\n      ]')), /Docker socket|host path/],
+      ['relative bind', ownCfg(S('      "volumes": [\n        "./data:/x"\n      ]')), /host path/],
       ['build', ownCfg(S('      "build": {\n        "context": "."\n      }')), /build|not allowed under docker\.own/],
       ['env_file', ownCfg(S('      "env_file": [\n        "x.env"\n      ]')), /env_file|not allowed under docker\.own/],
       ['profiles', ownCfg(S('      "profiles": [\n        "dev"\n      ]')), /profiles|not allowed under docker\.own/],
