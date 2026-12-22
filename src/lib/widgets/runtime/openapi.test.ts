@@ -34,6 +34,7 @@ describe('buildOpenApi', () => {
   it('documents secrets as handles: no value in create, reveal browser-only', () => {
     const create = doc.paths['/api/secrets'].post;
     expect(create['x-bosun-permission']).toBe('secrets.use');
+    expect(create.description).toMatch(/API key that supplies `value` needs the `secrets\.import` permission/);
     expect(create.responses['201'].description).toMatch(/never the value/);
     expect(create.requestBody.content['application/json'].schema.properties.expires_in_hours)
       .toMatchObject({ type: 'integer', minimum: 1, maximum: 8760 });
