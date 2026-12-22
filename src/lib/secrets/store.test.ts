@@ -320,14 +320,50 @@ describe('the server.login sink', () => {
     await expect(resolveSecretRef('login/key', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: apiKey }))
       .rejects.toMatchObject({ status: 403 });
     expect(db.uses.at(-1)?.reason).toBe('server_required');
+    await expect(resolveSecretRef('login/key', { sink: 'display.type', serverId: null, target: 'new-host.test', principal: apiKey }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('server_required');
   });
 
-  it('accepts a server-limited secret only for that same server', async () => {
+  it('lets a server-limited secret provision a new host when the caller can use secrets on that server', async () => {
     await make('login/one', 'Zq7!login-value', { serverId: 'srv-1' });
+    permission.mockClear();
+    await expect(resolveSecretRef('login/one', login(null))).resolves.toMatchObject({ value: 'Zq7!login-value' });
+    expect(permission).toHaveBeenCalledWith(user, 'secrets.use', 'srv-1');
     await expect(resolveSecretRef('login/one', login('srv-1'))).resolves.toMatchObject({ value: 'Zq7!login-value' });
-    await expect(resolveSecretRef('login/one', login(null))).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('lets a group-shared, server-limited secret provision a new host for a member with secrets.use on that server', async () => {
+    db.groups.push({ id: 'lab-agents', name: 'lab-agents' });
+    db.keyGroups.push({ api_key_id: 'key-1', group_id: 'lab-agents' });
+    db.userGroups.push({ user_id: 'user-2', group_id: 'lab-agents' });
+    await createSecret({
+      principal: apiKey, name: 'lab/inst/admin', value: 'Zq7!login-value', serverId: 'srv-1', useGroup: 'lab-agents',
+    });
+    permission.mockClear();
+    await expect(resolveSecretRef('lab/inst/admin', login(null, otherUser))).resolves.toMatchObject({ value: 'Zq7!login-value' });
+    expect(permission).toHaveBeenCalledWith(otherUser, 'secrets.use', 'srv-1');
+    const entry = auditCalls(AuditActions.SECRET_USE).at(-1);
+    expect(entry?.details).toContain('server.login');
+    expect(entry?.details).not.toContain('Zq7!login-value');
+  });
+
+  it('refuses a server-limited secret for a new host when the caller lacks secrets.use on its server', async () => {
+    await createSecret({ principal: otherUser, name: 'login/no-perm', value: 'Zq7!login-value', serverId: 'srv-1' });
+    permission.mockImplementation(async (_p, perm, serverId) => perm === 'secrets.manage'
+      || (perm === 'secrets.use' && serverId !== 'srv-1'));
+    const err = await resolveSecretRef('login/no-perm', login(null, otherUser)).catch(e => e);
+    expect(err).toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('permission');
+    expect(err.message).toContain('Generate and use secrets');
+  });
+
+  it('still refuses a secret limited to another server when provisioning an existing server', async () => {
+    await make('login/other-server', 'Zq7!login-value', { serverId: 'srv-1' });
+    const err = await resolveSecretRef('login/other-server', login('srv-2')).catch(e => e);
+    expect(err).toMatchObject({ status: 403 });
     expect(db.uses.at(-1)?.reason).toBe('server');
-    await expect(resolveSecretRef('login/one', login('srv-2'))).rejects.toMatchObject({ status: 403 });
+    expect(err.message).toContain('own server');
   });
 
   it('fails closed for another creator', async () => {

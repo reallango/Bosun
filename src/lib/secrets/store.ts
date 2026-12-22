@@ -887,14 +887,20 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
     // `server.login` is the one deliberate exception: provisioning targets a host that is not a Bosun server yet,
     // so there is no serverId to scope the secret to. The provisioning route already restricts who may call it
     // (Full access only) before resolving the handle, and the creator/group/expiry/max_uses/rate-limit rules below
-    // still apply. A server-limited secret is still accepted only for provisioning that same server.
+    // still apply. A server-limited secret is accepted for a new host only when the caller holds `secrets.use` on
+    // that secret's server (checked below), and for an existing target only when it is that same server.
     return deny(record, options, principal, 'server_required', 'An API key can only use a secret that is limited to a server.');
   }
-  if (record.serverId && record.serverId !== (options.serverId ?? null)) {
+  // A new host has no server id, so a server-limited secret can only be authorised against its own server. The
+  // permission check below runs with `record.serverId`, which is exactly that check for `server.login`. For every
+  // other sink, and for an existing target, the secret's server must still be the target (or the secret server-less).
+  const newHostLogin = options.sink === 'server.login' && options.serverId == null;
+  if (record.serverId && record.serverId !== (options.serverId ?? null) && !newHostLogin) {
     return deny(record, options, principal, 'server', 'This secret can only be used on its own server.');
   }
   if (!(await hasPermission(options.principal, 'secrets.use', record.serverId ?? undefined))) {
-    return deny(record, options, principal, 'permission', 'Not permitted: requires the "Generate and use secrets" permission.');
+    const where = newHostLogin && record.serverId ? " on the secret's server" : '';
+    return deny(record, options, principal, 'permission', `Not permitted: requires the "Generate and use secrets" permission${where}.`);
   }
   if (record.maxUses !== null && record.useCount >= record.maxUses) {
     return deny(record, options, principal, 'max_uses', 'This secret has reached its maximum number of uses.');

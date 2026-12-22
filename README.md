@@ -686,11 +686,13 @@ Tools:
   `admin_password_secret` (a handle `secret:<name>` or a bare name) instead of `admin_password`; exactly one of the
   two is required. Bosun resolves the handle for the host being provisioned, uses the value in memory only for the
   SSH login, and never puts it in the response, job log, audit details or a stored record. The audit entry records
-  the secret's name and length only, and every use is a normal `secret.use` with sink `server.login`. A host that is
-  not a Bosun server yet has no server id, so a server-less secret may be used here by an API key even though every
-  other sink requires a server-limited secret; the provisioning route's own authorization still runs first (it is
-  Full access only), and the creator, group, expiry, `max_uses` and rate-limit rules are unchanged. A server-limited
-  secret is still accepted only when re-provisioning that same server id.
+  the secret's name and length only, and every use is a normal `secret.use` with sink `server.login`. Because a host
+  that is not a Bosun server yet has no server id, `server.login` has two exceptions: an API key may use a server-less
+  secret, and a server-limited secret is accepted for a new host when the caller holds `secrets.use` on that secret's
+  server. That is the lab flow: the agent creates `lab/<inst>/admin` on the VM host and shares it with the lab group,
+  then the controller provisions the new VM. When re-provisioning an existing server id, the secret's server must
+  still be that server, or the secret must be server-less. The provisioning route's own authorization still runs
+  first (it is Full access only), and the creator, group, expiry, `max_uses` and rate-limit rules are unchanged.
 - **Secrets in terminal sessions (`terminal.send`).** `terminal_send` takes `secret` (a handle) instead of `input`, plus
   optional `submit` (default true, presses Enter). It is off for every secret until a signed-in person with
   `secrets.manage` allows it for 1..24 hours (**Settings → Secrets → terminal icon**, or `PATCH /api/secrets/{name}` with
