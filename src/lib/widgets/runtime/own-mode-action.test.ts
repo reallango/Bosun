@@ -52,13 +52,13 @@ describe('own mode reads the caller from auth, never from params', () => {
     await runWidgetAction(auth, 'srv1', loaded, action, body, { ownMode: true });
     expect(state.jobs).toHaveLength(1);
     expect(state.jobs[0].extraEnv).toEqual({
-      BOSUN_PRINCIPAL_ID: 'apikey:key-1', BOSUN_OWN_INSTANCE: 'inst1', BOSUN_OWN_PRINCIPAL: 'apikey:key-1',
+      BOSUN_PRINCIPAL_ID: 'apikey:key-1', BOSUN_PRINCIPAL_NAME: 'bot', BOSUN_OWN_INSTANCE: 'inst1', BOSUN_OWN_PRINCIPAL: 'apikey:key-1',
     });
   });
 
   it('stamps without own mode, and never sets the own guard', async () => {
     await runWidgetAction(auth, 'srv1', loaded, action, body, {});
-    expect(state.jobs[0].extraEnv).toEqual({ BOSUN_PRINCIPAL_ID: 'apikey:key-1', BOSUN_OWN_INSTANCE: 'inst1' });
+    expect(state.jobs[0].extraEnv).toEqual({ BOSUN_PRINCIPAL_ID: 'apikey:key-1', BOSUN_PRINCIPAL_NAME: 'bot', BOSUN_OWN_INSTANCE: 'inst1' });
   });
 
   it('writes own_mode into the audit entry only for an own-mode run', async () => {

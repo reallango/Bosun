@@ -4396,7 +4396,8 @@
               "linux": [
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
-                "scripts/lib/identity.sh"
+                "scripts/lib/identity.sh",
+                "scripts/lib/own.sh"
               ]
             },
             "params": {
