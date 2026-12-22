@@ -4,7 +4,7 @@ import path from 'path';
 
 const manifest = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'widgets/docker/manifest.json'), 'utf8')) as {
   permissions: Array<Record<string, unknown>>;
-  widgets: Array<{ spec: Record<string, any> }>;
+  widgets: Array<{ spec: Record<string, any>; config_schema?: Array<Record<string, any>> }>;
 };
 const spec = manifest.widgets[0].spec;
 const actions = spec.actions as Array<Record<string, any>>;
@@ -39,6 +39,23 @@ describe('the Docker package own permission', () => {
   it('gives volume and network removal a target so a narrow grant can name the object', () => {
     expect(actions.find((a) => a.id === 'volume_remove')!.target).toEqual({ kind: 'volume', param: 'name' });
     expect(actions.find((a) => a.id === 'network_remove')!.target).toEqual({ kind: 'network', param: 'name' });
+  });
+
+  it('offers the admin re-attach confirm and dismiss actions', () => {
+    const restore = actions.find((a) => a.id === 'own_restore')!;
+    expect(restore).toMatchObject({ permission: 'docker.manage', kind: 'screen', screen: 'edit' });
+    expect(restore.when).toEqual({ field: 'suggestion', exists: true });
+    const dismiss = actions.find((a) => a.id === 'own_dismiss')!;
+    expect(dismiss).toMatchObject({ permission: 'docker.manage', kind: 'script', dismiss: { rowParam: 'id' } });
+    expect(dismiss.params.id).toMatchObject({ type: 'string', pattern: '^[0-9a-f]{32}$' });
+    const recreate = actions.find((a) => a.id === 'recreate')!;
+    expect(recreate.params.restore_id).toMatchObject({ type: 'string', pattern: '^$|^[0-9a-f]{32}$' });
+  });
+
+  it('exposes the opt-in orphan policy and grace period as widget settings', () => {
+    const schema = manifest.widgets[0].config_schema!;
+    expect(schema.find((f) => f.key === 'orphan_policy')).toMatchObject({ type: 'select', options: ['off', 'report', 'remove'], default: 'off' });
+    expect(schema.find((f) => f.key === 'grace_hours')).toMatchObject({ type: 'number', default: 24 });
   });
 
   it('declares the ownership scan and serves the report from core', () => {

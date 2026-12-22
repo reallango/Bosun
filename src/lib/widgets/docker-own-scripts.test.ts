@@ -204,6 +204,17 @@ describe('own mode in the Docker scripts', () => {
       }
     });
 
+    it.skipIf(!hasSh)('refuses an image that carries bosun.own.* labels', () => {
+      fake(`case "$*" in
+  ps*) exit 0 ;;
+  *Config.Labels*) printf 'bosun.own.id=${'1'.repeat(32)}\n' ;;
+  *) exit 0 ;;
+esac`);
+      const r = create(base);
+      expect(r.error).toContain('carries bosun.own.* labels');
+      expect(calls().some((c) => c.startsWith('create '))).toBe(false);
+    });
+
     it.skipIf(!hasSh)('refuses a risky container even when allow_risky is true', () => {
       inspecting('');
       const r = create(`${base}privileged=true\n`, ownEnv, 'true');

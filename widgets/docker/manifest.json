@@ -9439,7 +9439,28 @@
       "supports": [
         "linux"
       ],
-      "version": "1.16.0"
+      "version": "1.16.0",
+      "config_schema": [
+        {
+          "key": "orphan_policy",
+          "label": "Orphan cleanup",
+          "type": "select",
+          "options": [
+            "off",
+            "report",
+            "remove"
+          ],
+          "default": "off",
+          "description": "Objects whose owner principal no longer exists. off does nothing; report lists them in Ownership; remove deletes them after grace_hours. Never removes a privileged or risky container."
+        },
+        {
+          "key": "grace_hours",
+          "label": "Orphan grace hours",
+          "type": "number",
+          "default": 24,
+          "description": "How long an owner must be gone before report/remove acts. Default 24 hours."
+        }
+      ]
     }
   ],
   "secrets": [
