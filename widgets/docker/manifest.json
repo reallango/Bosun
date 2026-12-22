@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.15.0",
+  "version": "1.16.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 31
+    "api": 34
   },
   "permissions": [
     {
@@ -129,6 +129,15 @@
       "defaultLevel": "admin",
       "risk": "high",
       "scope": "server"
+    },
+    {
+      "id": "docker.own",
+      "label": "Create and manage only its own Docker resources",
+      "description": "Create containers, pull images and create, change and delete ONLY the containers, networks and volumes this caller created (marked with Bosun's own labels). Refuses privileged or risky objects and never implies docker.privileged, which stays a separate permission.",
+      "group": "Docker",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
     }
   ],
   "widgets": [
@@ -197,7 +206,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/identity_audit.sh"
+                "scripts/lib/identity_audit.sh",
+                "scripts/lib/own.sh"
               ]
             }
           },
@@ -365,7 +375,8 @@
               "linux": [
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
-                "scripts/lib/identity.sh"
+                "scripts/lib/identity.sh",
+                "scripts/lib/own.sh"
               ]
             }
           },
@@ -400,7 +411,8 @@
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
                 "scripts/lib/identity.sh",
-                "scripts/lib/identity_audit.sh"
+                "scripts/lib/identity_audit.sh",
+                "scripts/lib/own.sh"
               ]
             }
           },
@@ -426,7 +438,8 @@
               "linux": [
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
-                "scripts/lib/identity_audit.sh"
+                "scripts/lib/identity_audit.sh",
+                "scripts/lib/own.sh"
               ]
             }
           },
@@ -452,7 +465,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/unraid.sh"
+                "scripts/lib/unraid.sh",
+                "scripts/lib/own.sh"
               ]
             }
           },
@@ -526,6 +540,11 @@
                 "maxLength": 41,
                 "default": "local"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
             }
           },
           "volume_remove": {
@@ -538,6 +557,11 @@
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
                 "maxLength": 128
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
             }
           },
           "volume_prune": {
@@ -574,6 +598,11 @@
                 "maxLength": 60,
                 "default": "-"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
             }
           },
           "network_remove": {
@@ -586,6 +615,11 @@
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
                 "maxLength": 128
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
             }
           },
           "network_prune": {
@@ -1188,6 +1222,49 @@
               }
             },
             "linux": "scripts/identity_examples.sh"
+          },
+          "own_scan": {
+            "as": "shell",
+            "timeoutSec": 120,
+            "linux": "scripts/own_scan.sh",
+            "params": {}
+          },
+          "own_report": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "linux": "scripts/own_report.sh",
+            "params": {
+              "status": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:@-]{1,128}$",
+                "default": "-"
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:@-]{1,128}$",
+                "default": "-"
+              },
+              "instance": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:@-]{1,128}$",
+                "default": "-"
+              }
+            }
+          },
+          "own_cleanup": {
+            "label": "Clean up an instance",
+            "description": "Remove the objects labelled with one instance id",
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
+            },
+            "linux": "scripts/own_cleanup.sh",
+            "as": "shell",
+            "timeoutSec": 300
           }
         },
         "data": {
@@ -1271,7 +1348,7 @@
                   "alternatives": [
                     {
                       "label": "Updates available",
-                      "value": "—",
+                      "value": "\u2014",
                       "tone": "warning",
                       "sub": "check incomplete",
                       "when": {
@@ -1291,7 +1368,7 @@
                     },
                     {
                       "label": "Updates available",
-                      "value": "—",
+                      "value": "\u2014",
                       "sub": "not checked yet",
                       "emphasis": "muted"
                     }
@@ -1329,8 +1406,8 @@
                     },
                     {
                       "label": "Errors",
-                      "value": "—",
-                      "sub": "checking…",
+                      "value": "\u2014",
+                      "sub": "checking\u2026",
                       "emphasis": "muted"
                     }
                   ]
@@ -1397,7 +1474,7 @@
                     },
                     {
                       "label": "Health",
-                      "value": "—",
+                      "value": "\u2014",
                       "sub": "no health checks",
                       "emphasis": "muted"
                     }
@@ -1497,7 +1574,7 @@
                     }
                   },
                   "title": "{name}",
-                  "subtitle": "{image} · {status}",
+                  "subtitle": "{image} \u00b7 {status}",
                   "icon": "{icon}",
                   "link": {
                     "url": "{webui}",
@@ -1562,7 +1639,7 @@
                 "equals": "running"
               },
               "label": "{name}",
-              "detail": "{image} · {status}",
+              "detail": "{image} \u00b7 {status}",
               "empty": "No running containers"
             }
           ]
@@ -1657,7 +1734,10 @@
                   "op": "literal:restart"
                 }
               }
-            ]
+            ],
+            "own": {
+              "permission": "docker.own"
+            }
           },
           {
             "id": "stop",
@@ -1694,7 +1774,10 @@
                   "op": "literal:stop"
                 }
               }
-            ]
+            ],
+            "own": {
+              "permission": "docker.own"
+            }
           },
           {
             "id": "start",
@@ -1726,7 +1809,10 @@
                   "op": "literal:start"
                 }
               }
-            ]
+            ],
+            "own": {
+              "permission": "docker.own"
+            }
           },
           {
             "id": "edit",
@@ -1788,7 +1874,11 @@
               }
             ],
             "after": "refresh",
-            "job": true
+            "job": true,
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "create_privileged",
@@ -1863,7 +1953,11 @@
               "text": "The container is stopped and replaced by a new one with these settings. Its volumes are kept. If the new container cannot start, the old one is put back.",
               "destructive": false
             },
-            "job": true
+            "job": true,
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "recreate_privileged",
@@ -1992,7 +2086,11 @@
             "invalidates": [
               "image_updates",
               "image_updates_summary"
-            ]
+            ],
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "container_update_backup",
@@ -2168,7 +2266,10 @@
               "destructive": true,
               "requireText": "{name}"
             },
-            "job": true
+            "job": true,
+            "own": {
+              "permission": "docker.own"
+            }
           },
           {
             "id": "image_pull",
@@ -2196,7 +2297,10 @@
             ],
             "icon": "download",
             "job": true,
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            }
           },
           {
             "id": "image_remove",
@@ -2293,7 +2397,11 @@
                 "script": "volume_create"
               }
             ],
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "volume_remove",
@@ -2321,7 +2429,14 @@
               "destructive": true,
               "requireText": "{name}"
             },
-            "job": true
+            "job": true,
+            "own": {
+              "permission": "docker.own"
+            },
+            "target": {
+              "kind": "volume",
+              "param": "name"
+            }
           },
           {
             "id": "volume_prune",
@@ -2376,7 +2491,11 @@
                 "script": "network_create"
               }
             ],
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "network_remove",
@@ -2402,7 +2521,48 @@
               "title": "Remove network {name}?",
               "destructive": true
             },
-            "job": true
+            "job": true,
+            "own": {
+              "permission": "docker.own"
+            },
+            "target": {
+              "kind": "network",
+              "param": "name"
+            }
+          },
+          {
+            "id": "own_cleanup",
+            "label": "Clean up an instance",
+            "permission": "docker.delete",
+            "own": {
+              "permission": "docker.own"
+            },
+            "kind": "script",
+            "params": {
+              "instance": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+                "maxLength": 64
+              },
+              "dry_run": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "icon": "trash-2",
+            "after": "refresh",
+            "confirm": {
+              "title": "Remove every object of instance {instance}?",
+              "text": "Containers, then networks, then unused volumes labelled with this instance are removed. In own mode only the objects you own are touched.",
+              "destructive": true,
+              "requireText": "{instance}"
+            },
+            "job": true,
+            "variants": [
+              {
+                "script": "own_cleanup"
+              }
+            ]
           },
           {
             "id": "network_prune",
@@ -3418,7 +3578,7 @@
           },
           {
             "id": "backup_dialog",
-            "label": "Back up…",
+            "label": "Back up\u2026",
             "permission": "docker.backup",
             "kind": "screen",
             "screen": "backup_target",
@@ -3866,6 +4026,12 @@
               "kind": "container",
               "param": "name"
             }
+          },
+          "own_report": {
+            "script": "own_report",
+            "cacheSec": 0,
+            "permission": "docker.view",
+            "runtime": "ownership"
           }
         },
         "screens": {
@@ -4041,7 +4207,7 @@
                       "args": {
                         "ref": "values.image"
                       },
-                      "busy": "Looking at the image…"
+                      "busy": "Looking at the image\u2026"
                     },
                     "tab": "basics"
                   },
@@ -4050,7 +4216,7 @@
                     "label": "Published ports",
                     "input": "rows",
                     "value": "datasets.cur.settings.port",
-                    "help": "Host port → container port, and /udp for UDP. “Publish all exposed ports” picks a free host port for each port of the image.",
+                    "help": "Host port \u2192 container port, and /udp for UDP. \u201cPublish all exposed ports\u201d picks a free host port for each port of the image.",
                     "columns": [
                       {
                         "name": "host_port",
@@ -4061,7 +4227,7 @@
                       },
                       {
                         "name": "container_port",
-                        "label": "→ Container port",
+                        "label": "\u2192 Container port",
                         "input": "number",
                         "placeholder": "80",
                         "validate": "port"
@@ -4193,7 +4359,7 @@
                           "path": "datasets.volumes",
                           "value": "name"
                         },
-                        "custom": "New volume…"
+                        "custom": "New volume\u2026"
                       },
                       {
                         "name": "target",
@@ -4907,7 +5073,7 @@
                       "args": {
                         "input": "values.import_text"
                       },
-                      "busy": "Converting…"
+                      "busy": "Converting\u2026"
                     },
                     "tab": "basics"
                   },
@@ -5012,7 +5178,7 @@
                       "args": {
                         "ref": "values.image"
                       },
-                      "busy": "Looking at the image…"
+                      "busy": "Looking at the image\u2026"
                     },
                     "tab": "basics"
                   },
@@ -5020,7 +5186,7 @@
                     "name": "port",
                     "label": "Published ports",
                     "input": "rows",
-                    "help": "Host port → container port, and /udp for UDP. “Publish all exposed ports” picks a free host port for each port of the image.",
+                    "help": "Host port \u2192 container port, and /udp for UDP. \u201cPublish all exposed ports\u201d picks a free host port for each port of the image.",
                     "columns": [
                       {
                         "name": "host_port",
@@ -5031,7 +5197,7 @@
                       },
                       {
                         "name": "container_port",
-                        "label": "→ Container port",
+                        "label": "\u2192 Container port",
                         "input": "number",
                         "placeholder": "80",
                         "validate": "port"
@@ -5157,7 +5323,7 @@
                           "path": "datasets.volumes",
                           "value": "name"
                         },
-                        "custom": "New volume…"
+                        "custom": "New volume\u2026"
                       },
                       {
                         "name": "target",
@@ -5831,7 +5997,7 @@
                       "equals": "git"
                     },
                     "placeholder": "main",
-                    "custom": "Custom…",
+                    "custom": "Custom\u2026",
                     "remote": {
                       "dataset": "git_branches",
                       "args": {
@@ -5851,7 +6017,7 @@
                       "equals": "git"
                     },
                     "placeholder": "docker-compose.yml",
-                    "custom": "Custom…",
+                    "custom": "Custom\u2026",
                     "remote": {
                       "dataset": "git_files",
                       "args": {
@@ -6216,7 +6382,7 @@
                       "equals": "git"
                     },
                     "placeholder": "main",
-                    "custom": "Custom…",
+                    "custom": "Custom\u2026",
                     "remote": {
                       "dataset": "git_branches",
                       "args": {
@@ -6237,7 +6403,7 @@
                       "equals": "git"
                     },
                     "placeholder": "docker-compose.yml",
-                    "custom": "Custom…",
+                    "custom": "Custom\u2026",
                     "remote": {
                       "dataset": "git_files",
                       "args": {
@@ -6501,7 +6667,7 @@
                   "equals": "running"
                 },
                 "label": "{name}",
-                "detail": "{image} · {status}",
+                "detail": "{image} \u00b7 {status}",
                 "empty": "No running containers"
               }
             ]
@@ -6537,6 +6703,10 @@
               },
               "backups": {
                 "dataset": "backups",
+                "args": {}
+              },
+              "own_report": {
+                "dataset": "own_report",
                 "args": {}
               }
             },
@@ -7001,7 +7171,7 @@
                           "equals": "running"
                         },
                         "label": "{name}",
-                        "detail": "{image} · {status}",
+                        "detail": "{image} \u00b7 {status}",
                         "empty": "No running containers"
                       }
                     ]
@@ -7698,6 +7868,126 @@
                               "title": "Snapshot",
                               "value": "{short}",
                               "format": "text"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "ownership",
+                    "label": "Ownership",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Rows are a report from a periodic label scan, not a permission: docker.own is allowed by the label on the object itself. A re-attach suggestion is only a hint; an admin confirms it by recreating that container with the missing bosun.own.* labels."
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.own_report",
+                        "view": {
+                          "type": "table",
+                          "empty": "No objects recorded yet",
+                          "summary": [
+                            {
+                              "label": "objects"
+                            },
+                            {
+                              "label": "unowned",
+                              "where": {
+                                "field": "status",
+                                "equals": "unowned"
+                              }
+                            },
+                            {
+                              "label": "conflict",
+                              "where": {
+                                "field": "status",
+                                "equals": "conflict"
+                              }
+                            },
+                            {
+                              "label": "tampered",
+                              "where": {
+                                "field": "status",
+                                "equals": "tampered"
+                              }
+                            }
+                          ],
+                          "filter": {
+                            "fields": [
+                              "name",
+                              "owner",
+                              "owner_name",
+                              "instance",
+                              "status"
+                            ],
+                            "placeholder": "Filter"
+                          },
+                          "columns": [
+                            {
+                              "title": "Kind",
+                              "value": "{kind}",
+                              "format": "badge"
+                            },
+                            {
+                              "title": "Name",
+                              "value": "{name}",
+                              "format": "text",
+                              "sort": "name"
+                            },
+                            {
+                              "title": "Status",
+                              "value": "{status}",
+                              "format": "badge",
+                              "tones": {
+                                "active": "success",
+                                "unowned": "warning",
+                                "missing": "warning",
+                                "conflict": "danger",
+                                "tampered": "danger"
+                              }
+                            },
+                            {
+                              "title": "Owner",
+                              "value": "{owner_name}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Instance",
+                              "value": "{instance}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            },
+                            {
+                              "title": "Image",
+                              "value": "{image}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            },
+                            {
+                              "title": "Stack",
+                              "value": "{stack}",
+                              "format": "text",
+                              "hideBelow": "lg"
+                            },
+                            {
+                              "title": "Risky",
+                              "value": "{risky}",
+                              "format": "badge"
+                            },
+                            {
+                              "title": "Note",
+                              "value": "{note}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            },
+                            {
+                              "title": "Re-attach candidate",
+                              "value": "{suggestion.candidate}",
+                              "format": "text",
+                              "hideBelow": "md"
                             }
                           ]
                         }
@@ -8721,7 +9011,7 @@
                 "equals": true
               },
               "title": "{count} image update(s) on {server}",
-              "message": "The schedule {schedule} found {count} container(s) on {server} whose registry has a newer image for the same tag. See Docker → Manage → Containers.",
+              "message": "The schedule {schedule} found {count} container(s) on {server} whose registry has a newer image for the same tag. See Docker \u2192 Manage \u2192 Containers.",
               "severity": "info"
             }
           },
@@ -8927,12 +9217,16 @@
           },
           "runtime": "registry",
           "cacheSec": 300
+        },
+        "ownership": {
+          "scan": "own_scan",
+          "intervalSec": 300
         }
       },
       "supports": [
         "linux"
       ],
-      "version": "1.15.1"
+      "version": "1.16.0"
     }
   ],
   "secrets": [

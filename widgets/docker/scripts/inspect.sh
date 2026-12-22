@@ -228,6 +228,7 @@ while IFS= read -r line; do
             bosun.identity.mode) ID_MODE=$_iv ;;
             bosun.identity.preset) ID_PRESET=$_iv ;;
           esac ;;
+        '"bosun.own.'*) ;;   # re-attached by container_recreate from the old object; never echoed into the edit form
         *) case "$I_LABEL" in *"$nl$rest$nl"*) ;; *) LABELS=$(j "$LABELS" "$rest") ;; esac ;;
       esac ;;
     PORT)

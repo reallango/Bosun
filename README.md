@@ -444,6 +444,14 @@ exactly as described above when no group is involved.
   actions about the whole host (pull an image, prune, create a volume) need the permission for the
   whole server. Example: give an AI agent's API key *Docker: manage* limited to the stack
   `test-ai` on one server, and it can deploy, update and restart that stack and nothing else.
+- **Docker: own resources.** `docker.own` lets an agent or API key create containers, networks and
+  volumes and manage only the ones it created itself: every object Bosun creates carries `bosun.own.id`,
+  `bosun.own.owner` and `bosun.own.instance` labels, and a host script re-reads them before it acts. It
+  never touches another caller's or a pre-existing object, refuses privileged and risky objects, and
+  never implies `docker.privileged`, `docker.manage` or `docker.delete`, which stay separate. The
+  **Manage → Ownership** tab reports every object, including unowned ones, with suggestions to re-attach a
+  container that lost its labels (an admin confirms by recreating it). See
+  [docs/docker-own-resources.md](docs/docker-own-resources.md).
 - **Expiry.** Any grant can have an end time; after it, the grant no longer counts (and it is
   deleted a week later).
 - **Provisioning and adding servers.** *Provision and add servers* (`servers.provision`) is the one

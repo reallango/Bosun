@@ -638,6 +638,17 @@ describe('inspect (dataset)', () => {
     expect(run('inspect.sh', { name: '../x' }).status).toBe(1);
   });
 
+  it.skipIf(!hasSh)('never echoes the bosun.own.* labels into the edit form', () => {
+    fakeInspect(containerFacts + '\n' + [
+      `LABEL "bosun.own.id=${'1'.repeat(32)}"`, 'LABEL "bosun.own.owner=user:1"', 'LABEL "bosun.own.instance=inst1"',
+    ].join('\n'));
+    const r = run('inspect.sh', { name: 'web' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain('bosun.own.');
+    const j = JSON.parse(r.stdout);
+    expect(j.settings.label).toEqual(['mine=1']);
+  });
+
   it.skipIf(!hasSh)('what inspect shows is accepted by container_recreate as it is (the round trip), risky parts need the permission', () => {
     fakeInspect();
     const j = JSON.parse(run('inspect.sh', { name: 'web' }).stdout);
@@ -3809,7 +3820,7 @@ case "$*" in
   'inspect --format {{.Name}} '*) echo /${NAME} ;;
   *'RestartPolicy.Name'*) echo "\${FAKE_POLICY:-unless-stopped}" ;;
   *'.Config.Image'*) printf 'nginx:1\\nbridge\\nfalse\\nsha256:img\\n' ;;
-  *'PortBindings'*) printf 'P|80/tcp|8080\\nM|/data|rw|/mnt/user/appdata/web\\nE|TZ=Europe/Berlin\\n${id}E|PATH=/usr/bin\\nL|net.unraid.docker.managed|dockerman\\nL|net.unraid.docker.webui|http://[IP]:[PORT:80]/\\nL|net.unraid.docker.icon|http://x/i.png\\nL|org.example.note|a & b\\nL|maintainer|someone\\n' ;;
+  *'PortBindings'*) printf 'P|80/tcp|8080\\nM|/data|rw|/mnt/user/appdata/web\\nE|TZ=Europe/Berlin\\n${id}E|PATH=/usr/bin\\nL|net.unraid.docker.managed|dockerman\\nL|net.unraid.docker.webui|http://[IP]:[PORT:80]/\\nL|net.unraid.docker.icon|http://x/i.png\\nL|org.example.note|a & b\\nL|maintainer|someone\\nL|bosun.own.id|11111111111111111111111111111111\\nL|bosun.own.owner|user:1\\nL|bosun.own.instance|inst1\\n' ;;
   'image inspect --format {{range .Config.Env}}'*) printf 'E|PATH=/usr/bin\\nL|maintainer|someone\\n' ;;
   'image inspect --format {{range .RepoDigests}}'*) echo 'nginx@sha256:abc123' ;;
 esac
@@ -4084,6 +4095,10 @@ esac`;
     expect(xml).not.toContain('maintainer');
     expect(xml).not.toContain('net.unraid.docker.managed');
     expect(xml).toContain('>a &amp; b</Config>');
+    // Every bosun.* label becomes a hidden Label row, so Unraid's own recreate keeps bosun.own.* on the container.
+    for (const [name, value] of [['bosun.own.id', '1'.repeat(32)], ['bosun.own.owner', 'user:1'], ['bosun.own.instance', 'inst1']]) {
+      expect(xml).toContain(`<Config Name="${name}" Target="${name}" Default="" Mode="" Description="" Type="Label" Display="advanced-hide" Required="false" Mask="false">${value}</Config>`);
+    }
   });
 
   it.skipIf(!hasSh)('adds the environment Unraid puts into its own containers, unless the settings name it', () => {

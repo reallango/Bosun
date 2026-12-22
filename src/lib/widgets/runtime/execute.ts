@@ -219,7 +219,7 @@ export async function loadScriptText(packageId: string, script: ScriptSpec, plat
  * against the script's declaration and reach the script as data (environment variables), never as part of its text.
  * `ext.credentials` are the BOSUN_CRED_* values already resolved for this one script (see prepareScriptAction).
  */
-export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: string, args: unknown, ext: RunExtras & { jobId?: string; credentials?: ResolvedCredentials; secrets?: Record<string, string> } = {}): Promise<ScriptResult> {
+export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: string, args: unknown, ext: RunExtras & { jobId?: string; credentials?: ResolvedCredentials; secrets?: Record<string, string>; extraEnv?: Record<string, string> } = {}): Promise<ScriptResult> {
   const script = loaded.spec.scripts?.[scriptId];
   if (!script) throw new RuntimeError(`The package has no script "${scriptId}"`, 404, 'SCRIPT_NOT_FOUND');
   const server = await loadServer(serverId);
@@ -227,7 +227,7 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   const values = validateParamValues(script.params, args, server.platform);
   const secrets = { ...(script.secrets?.length ? await getPackageSecrets(loaded.packageId, script.secrets) : {}), ...(ext.secrets ?? {}) };
   const stdinParams = Object.entries(script.params).filter(([, p]) => p.type === 'text').map(([n]) => n);
-  const inv = buildScriptInvocation(server.platform, text, values, { jobId: ext.jobId, secrets, credentials: ext.credentials?.env, stdinParams, account: script.as, maxOutput: ext.maxOutput });
+  const inv = buildScriptInvocation(server.platform, text, values, { jobId: ext.jobId, secrets, credentials: ext.credentials?.env, stdinParams, account: script.as, maxOutput: ext.maxOutput, extraEnv: ext.extraEnv });
   // Whatever a script prints, a secret or credential it was given never leaves it (live output included).
   const secretValues = [...Object.values(secrets), ...(ext.credentials?.secrets ?? [])].filter(v => v.length >= 4);
   const scrub = (s: string) => secretValues.reduce((acc, v) => acc.split(v).join('***'), s);
@@ -296,6 +296,11 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
   const script = ds ? loaded.spec.scripts?.[ds.script] : undefined;
   if (!ds || !script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
   const values = await resolveDatasetArgs(serverId, loaded, datasetId, rawArgs);
+  // A core ownership report: read Bosun's own rows for this server, no host script runs (level 34).
+  if (ds.runtime === 'ownership') {
+    const { loadOwnedObjects } = await import('@/lib/widgets/ownership/report');
+    return { data: await loadOwnedObjects(serverId, values as Record<string, unknown>), collectedAt: new Date().toISOString() };
+  }
   const key = `${serverId}|${loaded.type}|${datasetId}|${JSON.stringify(values)}`;
   const hit = opts.fresh ? undefined : getCachedDataset(key);
   if (ds.cacheSec > 0 && hit && Date.now() - hit.at < ds.cacheSec * 1000) return { data: hit.value, collectedAt: new Date(hit.at).toISOString() };

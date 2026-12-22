@@ -7,6 +7,7 @@ case "$name" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) fail 'invalid container name
 [ "${#name}" -le 128 ] || fail 'invalid container name'
 D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
+own_guard_container "$name"
 set -- rm -f
 [ "$BOSUN_PARAM_volumes" = true ] && set -- "$@" -v
 set -- "$@" "$name"

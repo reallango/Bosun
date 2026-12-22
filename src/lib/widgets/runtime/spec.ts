@@ -208,6 +208,15 @@ export interface ActionSpec extends ActionCommandAliases {
   post?: PostSpec;
   /** The parameter that names the stack or container this action acts on (grants limited to one are checked against it). */
   target?: ResourceTarget;
+  /**
+   * Level 34: the action may run in "own" mode. A caller that does not hold `permission` but does hold
+   * `own.permission` runs it with `BOSUN_OWN_PRINCIPAL` set to the caller's own id; the package's scripts then restrict
+   * it to the objects that carry the caller's own labels (see `docs/docker-own-resources.md`). The label prefix and the
+   * identity format are core concepts, not Docker ones.
+   */
+  own?: { permission: string };
+  /** Level 34: pass the caller's id and instance label to this script for stamping, even when it does not run in own mode. */
+  stamp?: boolean;
 }
 
 /** The action-level post step (level 32). */
@@ -325,6 +334,19 @@ export interface WidgetSpec {
   schedules?: ScheduleSpec[];
   /** Version 2: a URL check and the container actions that keep the container running only while it answers. */
   reachability?: ReachabilitySpec;
+  /** Level 34: a read-only scan script the poller runs so core can report which objects a package owns (see ownership). */
+  ownership?: OwnershipSpec;
+}
+
+/**
+ * Level 34: the generic ownership scan a package offers. `scan` is a script without parameters that prints
+ * `{ "objects": [ { kind, name, docker_id, label_id?, owner?, instance?, image?, stack?, privileged?, risky? } ] }`.
+ * Core reconciles it into `owned_objects`; the table is a report and never authorizes anything (the package's own host
+ * scripts re-read the label before they act).
+ */
+export interface OwnershipSpec {
+  scan: string;
+  intervalSec?: number;
 }
 
 
@@ -642,7 +664,7 @@ function actionParams(raw: Obj, where: string): Validated<Record<string, ParamSp
 }
 
 /** The parts every kind of action shares: when it is offered, its confirmation, what it shows afterwards. */
-function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates' | 'followUp'>> {
+function actionTail(raw: Obj, where: string, ownPerms?: ReadonlySet<string>): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates' | 'followUp' | 'own' | 'stamp'>> {
   let when: Cond | undefined;
   if (raw.when !== undefined) {
     const c = cond(raw.when, `${where} "when"`);
@@ -678,7 +700,20 @@ function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' 
     if (raw.job === true) return fail(`${where}: "followUp" needs a synchronous action (no "job": true)`);
     followUp = raw.followUp;
   }
-  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}), ...(followUp ? { followUp } : {}) } };
+  let own: ActionSpec['own'];
+  if (raw.own !== undefined) {
+    if (!isObj(raw.own) || typeof raw.own.permission !== 'string') return fail(`${where}: "own" must be { "permission": <a permission this package declares> }`);
+    for (const k of Object.keys(raw.own)) if (k !== 'permission') return fail(`${where}: "own" only knows "permission"`);
+    if (ownPerms && !ownPerms.has(raw.own.permission)) return fail(`${where}: "own.permission" must be a permission this package declares`);
+    if (raw.own.permission === raw.permission) return fail(`${where}: "own.permission" must differ from the action's own permission`);
+    own = { permission: raw.own.permission };
+  }
+  let stamp: boolean | undefined;
+  if (raw.stamp !== undefined) {
+    if (typeof raw.stamp !== 'boolean') return fail(`${where}: "stamp" must be true or false`);
+    if (raw.stamp) stamp = true;
+  }
+  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}), ...(followUp ? { followUp } : {}), ...(own ? { own } : {}), ...(stamp ? { stamp } : {}) } };
 }
 
 /** The parameters core fills for a post script; the package may not map them from settings. */
@@ -751,7 +786,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       || raw.screen !== undefined || (isObj(raw.params) && Object.keys(raw.params).length > 0)) {
       return fail(`${where}: a power action runs Bosun's built-in ${power}: it has no command, variants, parameters or screen`);
     }
-    const ptail = actionTail(raw, where);
+    const ptail = actionTail(raw, where, ownPerms);
     if (!ptail.ok) return ptail;
     return {
       ok: true,
@@ -834,7 +869,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (raw.post !== undefined) return fail(`${where}: a registry action runs in Bosun and has no post step`);
     const sparams = actionParams(raw, where);
     if (!sparams.ok) return sparams;
-    const stail = actionTail(raw, where);
+    const stail = actionTail(raw, where, ownPerms);
     if (!stail.ok) return stail;
     const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!starget.ok) return fail(starget.error);
@@ -883,7 +918,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     }
     const sparams = actionParams(raw, where);
     if (!sparams.ok) return sparams;
-    const stail = actionTail(raw, where);
+    const stail = actionTail(raw, where, ownPerms);
     if (!stail.ok) return stail;
     const dtarget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!dtarget.ok) return fail(dtarget.error);
@@ -945,7 +980,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     }
     const streamCsp = raw.stream.csp === undefined ? undefined : text(raw.stream.csp, 300);
     if (streamCsp === null || (streamCsp !== undefined && /[\r\n]/.test(streamCsp))) return fail(`${where}: "stream.csp" must be short text`);
-    const stail = actionTail(raw, where);
+    const stail = actionTail(raw, where, ownPerms);
     if (!stail.ok) return stail;
     const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!starget.ok) return fail(starget.error);
@@ -978,7 +1013,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (!sparams.ok) return sparams;
     const variants = validateVariants(raw.variants, where, v2.scripts, sparams.value, credentialKinds);
     if (!variants.ok) return variants;
-    const stail = actionTail(raw, where);
+    const stail = actionTail(raw, where, ownPerms);
     if (!stail.ok) return stail;
     if (raw.job !== undefined && typeof raw.job !== 'boolean') return fail(`${where}: "job" must be true or false`);
     if (raw.stores !== undefined && raw.stores !== 'data' && raw.stores !== 'config') return fail(`${where}: "stores" must be "data", "config" or left out`);
@@ -1026,7 +1061,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
   if (!command.ok) return command;
   const timeoutSec = intIn(raw.timeoutSec, 1, 300, 30);
   if (timeoutSec === null) return fail(`${where}: timeoutSec must be 1-300`);
-  const tail = actionTail(raw, where);
+  const tail = actionTail(raw, where, ownPerms);
   if (!tail.ok) return tail;
   const ctarget = validateTarget(raw.target, where, Object.keys(params.value));
   if (!ctarget.ok) return fail(ctarget.error);
@@ -1472,6 +1507,16 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     ? fail('"reachability" needs spec version 2')
     : validateReachability(raw.reachability, actions, datasets.value, screens.value, scripts.value);
   if (!reachability.ok) return reachability;
+  let ownership: OwnershipSpec | undefined;
+  if (raw.ownership !== undefined) {
+    if (!v2on) return fail('"ownership" needs spec version 2');
+    if (!isObj(raw.ownership)) return fail('"ownership" must be an object');
+    if (typeof raw.ownership.scan !== 'string' || !(raw.ownership.scan in scripts.value)) return fail('ownership.scan must name one of the package scripts');
+    if (Object.keys(scripts.value[raw.ownership.scan].params).length) return fail('ownership.scan must be a script without parameters');
+    const intervalSec = raw.ownership.intervalSec === undefined ? undefined : intIn(raw.ownership.intervalSec, 30, 86400, 300);
+    if (intervalSec === null) return fail('ownership.intervalSec must be 30-86400');
+    ownership = { scan: raw.ownership.scan, ...(intervalSec !== undefined ? { intervalSec } : {}) };
+  }
   let metrics: MetricSpec[] | undefined;
   if (raw.metrics !== undefined) {
     const m = validateMetrics(raw.metrics, packageId);
@@ -1492,6 +1537,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
       ...(setup ? { setup } : {}),
       ...(schedules.value.length ? { schedules: schedules.value } : {}),
       ...(reachability.value ? { reachability: reachability.value } : {}),
+      ...(ownership ? { ownership } : {}),
     },
   };
 }

@@ -22,6 +22,9 @@ $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'
 errf=$(mktemp) || fail 'cannot create a temporary file'
 tmp=$(mktemp -d) || fail 'cannot create a temporary folder'
 trap 'rm -f "$errf"; rm -rf "$tmp"' EXIT
+# Own mode: update only the caller's own, non-risky container. The exported settings keep the bosun.own.* labels, so the
+# replacement stays owned by the same principal.
+own_guard_container "$name"
 
 # The repository of an image reference (no tag, no digest), to recognise Bosun's own image.
 repo_of() { r=${1%%@*}; case "${r##*/}" in *:*) r=${r%:*} ;; esac; printf '%s' "$r"; }

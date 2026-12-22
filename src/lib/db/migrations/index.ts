@@ -1333,6 +1333,36 @@ const V47_SERVER_CREATED_BY: string[] = [
     `ALTER TABLE servers ADD COLUMN created_by TEXT`,
 ];
 
+// ---- Version 48: the ownership report (label scan) ----
+// Rows about Docker containers, networks and volumes that carry Bosun's own labels, and the unowned ones seen beside
+// them. The table is for REPORTING, HISTORY and CLEANUP only: an authorization decision always re-reads the label on the
+// Docker object (see widgets/docker/scripts/lib/own.sh). A re-attach suggestion stored here changes nothing by itself;
+// an admin confirms it. The name is generic (`owned_objects`) so core carries no Docker-specific table.
+const V48_OWNED_OBJECTS: string[] = [
+    `CREATE TABLE IF NOT EXISTS owned_objects (
+        id TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT,
+        owner TEXT,
+        owner_name TEXT,
+        instance TEXT,
+        status TEXT NOT NULL,
+        image TEXT,
+        stack TEXT,
+        privileged INTEGER NOT NULL DEFAULT 0,
+        risky INTEGER NOT NULL DEFAULT 0,
+        docker_id TEXT,
+        first_seen DATETIME,
+        last_seen DATETIME,
+        missing_scans INTEGER NOT NULL DEFAULT 0,
+        note TEXT,
+        suggestion TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_owned_objects_server_status ON owned_objects(server_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_owned_objects_instance ON owned_objects(instance)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1389,6 +1419,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 45, name: 'secret_instance', statements: V45_SECRET_INSTANCE },
     { version: 46, name: 'secret_standing_grants', statements: V46_SECRET_STANDING_GRANTS },
     { version: 47, name: 'server_created_by', statements: V47_SERVER_CREATED_BY },
+    { version: 48, name: 'owned_objects', statements: V48_OWNED_OBJECTS },
 ];
 
 /** The schema version this build expects. */
@@ -1439,6 +1470,7 @@ export const CORE_TABLES: string[] = [
     'registry_digests',
     'secrets',
     'secret_uses',
+    'owned_objects',
     'secret_standing_grants',
     'notification_deliveries',
     'phone_links',

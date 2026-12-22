@@ -1373,6 +1373,9 @@
             },
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
             "target": {
               "kind": "container",
               "param": "name"
@@ -1414,6 +1417,9 @@
             },
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
             "target": {
               "kind": "container",
               "param": "name"
@@ -1450,6 +1456,9 @@
             },
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
             "target": {
               "kind": "container",
               "param": "name"
@@ -1543,7 +1552,11 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "create_privileged",
@@ -1623,6 +1636,10 @@
             },
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true,
             "target": {
               "kind": "container",
               "param": "name"
@@ -1762,6 +1779,10 @@
               "image_updates",
               "image_updates_summary"
             ],
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true,
             "target": {
               "kind": "container",
               "param": "name"
@@ -1948,6 +1969,9 @@
             },
             "result": "toast",
             "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
             "target": {
               "kind": "container",
               "param": "name"
@@ -1984,7 +2008,10 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            }
           },
           {
             "id": "image_remove",
@@ -2098,7 +2125,11 @@
               }
             ],
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "volume_remove",
@@ -2131,7 +2162,14 @@
               "requireText": "{name}"
             },
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
+            "target": {
+              "kind": "volume",
+              "param": "name"
+            }
           },
           {
             "id": "volume_prune",
@@ -2196,7 +2234,11 @@
               }
             ],
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "network_remove",
@@ -2227,7 +2269,53 @@
               "destructive": true
             },
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            },
+            "target": {
+              "kind": "network",
+              "param": "name"
+            }
+          },
+          {
+            "id": "own_cleanup",
+            "label": "Clean up an instance",
+            "icon": "trash-2",
+            "permission": "docker.delete",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "instance": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+              },
+              "dry_run": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "own_cleanup",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "confirm": {
+              "title": "Remove every object of instance {instance}?",
+              "text": "Containers, then networks, then unused volumes labelled with this instance are removed. In own mode only the objects you own are touched.",
+              "destructive": true,
+              "requireText": "{instance}"
+            },
+            "result": "toast",
+            "after": "refresh",
+            "own": {
+              "permission": "docker.own"
+            }
           },
           {
             "id": "network_prune",
@@ -3719,7 +3807,8 @@
             "linux": "scripts/control.sh",
             "include": {
               "linux": [
-                "scripts/lib/identity_audit.sh"
+                "scripts/lib/identity_audit.sh",
+                "scripts/lib/own.sh"
               ]
             },
             "params": {
@@ -3886,7 +3975,8 @@
               "linux": [
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
-                "scripts/lib/identity.sh"
+                "scripts/lib/identity.sh",
+                "scripts/lib/own.sh"
               ]
             },
             "params": {
@@ -3916,7 +4006,8 @@
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
                 "scripts/lib/identity.sh",
-                "scripts/lib/identity_audit.sh"
+                "scripts/lib/identity_audit.sh",
+                "scripts/lib/own.sh"
               ]
             },
             "params": {
@@ -3950,7 +4041,8 @@
               "linux": [
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
-                "scripts/lib/identity_audit.sh"
+                "scripts/lib/identity_audit.sh",
+                "scripts/lib/own.sh"
               ]
             },
             "params": {
@@ -3974,7 +4066,8 @@
             "linux": "scripts/container_remove.sh",
             "include": {
               "linux": [
-                "scripts/lib/unraid.sh"
+                "scripts/lib/unraid.sh",
+                "scripts/lib/own.sh"
               ]
             },
             "params": {
@@ -4052,6 +4145,11 @@
             "as": "service",
             "timeoutSec": 60,
             "linux": "scripts/volume_create.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
+            },
             "params": {
               "name": {
                 "type": "string",
@@ -4070,6 +4168,11 @@
             "as": "service",
             "timeoutSec": 60,
             "linux": "scripts/volume_remove.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
+            },
             "params": {
               "name": {
                 "type": "string",
@@ -4088,6 +4191,11 @@
             "as": "service",
             "timeoutSec": 60,
             "linux": "scripts/network_create.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
+            },
             "params": {
               "name": {
                 "type": "string",
@@ -4118,6 +4226,11 @@
             "as": "service",
             "timeoutSec": 60,
             "linux": "scripts/network_remove.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
+            },
             "params": {
               "name": {
                 "type": "string",
@@ -4726,6 +4839,48 @@
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
               }
             }
+          },
+          "own_scan": {
+            "as": "shell",
+            "timeoutSec": 120,
+            "linux": "scripts/own_scan.sh",
+            "params": {}
+          },
+          "own_report": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "linux": "scripts/own_report.sh",
+            "params": {
+              "status": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:@-]{1,128}$",
+                "default": "-"
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:@-]{1,128}$",
+                "default": "-"
+              },
+              "instance": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:@-]{1,128}$",
+                "default": "-"
+              }
+            }
+          },
+          "own_cleanup": {
+            "as": "shell",
+            "timeoutSec": 300,
+            "linux": "scripts/own_cleanup.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
+            },
+            "params": {}
           }
         },
         "state": {
@@ -4949,6 +5104,12 @@
               "kind": "container",
               "param": "name"
             }
+          },
+          "own_report": {
+            "script": "own_report",
+            "cacheSec": 0,
+            "permission": "docker.view",
+            "runtime": "ownership"
           }
         },
         "screens": {
@@ -7635,6 +7796,10 @@
               "backups": {
                 "dataset": "backups",
                 "args": {}
+              },
+              "own_report": {
+                "dataset": "own_report",
+                "args": {}
               }
             },
             "blocks": [
@@ -8801,6 +8966,127 @@
                         "path": "datasets.backups.rows"
                       }
                     ]
+                  },
+                  {
+                    "id": "ownership",
+                    "label": "Ownership",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Rows are a report from a periodic label scan, not a permission: docker.own is allowed by the label on the object itself. A re-attach suggestion is only a hint; an admin confirms it by recreating that container with the missing bosun.own.* labels."
+                      },
+                      {
+                        "type": "view",
+                        "view": {
+                          "type": "table",
+                          "empty": "No objects recorded yet",
+                          "summary": [
+                            {
+                              "label": "objects"
+                            },
+                            {
+                              "label": "unowned",
+                              "where": {
+                                "field": "status",
+                                "equals": "unowned"
+                              }
+                            },
+                            {
+                              "label": "conflict",
+                              "where": {
+                                "field": "status",
+                                "equals": "conflict"
+                              }
+                            },
+                            {
+                              "label": "tampered",
+                              "where": {
+                                "field": "status",
+                                "equals": "tampered"
+                              }
+                            }
+                          ],
+                          "filter": {
+                            "fields": [
+                              "name",
+                              "owner",
+                              "owner_name",
+                              "instance",
+                              "status"
+                            ],
+                            "placeholder": "Filter"
+                          },
+                          "columns": [
+                            {
+                              "title": "Kind",
+                              "value": "{kind}",
+                              "format": "badge"
+                            },
+                            {
+                              "title": "Name",
+                              "value": "{name}",
+                              "format": "text",
+                              "sort": "name"
+                            },
+                            {
+                              "title": "Status",
+                              "value": "{status}",
+                              "format": "badge",
+                              "tones": {
+                                "active": "success",
+                                "unowned": "warning",
+                                "missing": "warning",
+                                "conflict": "danger",
+                                "tampered": "danger"
+                              }
+                            },
+                            {
+                              "title": "Owner",
+                              "value": "{owner_name}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Instance",
+                              "value": "{instance}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            },
+                            {
+                              "title": "Image",
+                              "value": "{image}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            },
+                            {
+                              "title": "Stack",
+                              "value": "{stack}",
+                              "format": "text",
+                              "hideBelow": "lg"
+                            },
+                            {
+                              "title": "Risky",
+                              "value": "{risky}",
+                              "format": "badge"
+                            },
+                            {
+                              "title": "Note",
+                              "value": "{note}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            },
+                            {
+                              "title": "Re-attach candidate",
+                              "value": "{suggestion.candidate}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            }
+                          ],
+                          "rowActions": []
+                        },
+                        "path": "datasets.own_report"
+                      }
+                    ]
                   }
                 ]
               }
@@ -9940,6 +10226,10 @@
           },
           "checkParam": "container",
           "controlParam": "name"
+        },
+        "ownership": {
+          "scan": "own_scan",
+          "intervalSec": 300
         }
       }
     }

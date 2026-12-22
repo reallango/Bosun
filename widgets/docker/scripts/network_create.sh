@@ -25,6 +25,8 @@ set -- network create
 [ -z "$driver" ] || set -- "$@" --driver "$driver"
 [ -z "$subnet" ] || set -- "$@" --subnet "$subnet"
 [ -z "$gateway" ] || set -- "$@" --gateway "$gateway"
+own_stamp_args || { [ -z "${BOSUN_OWN_PRINCIPAL-}" ] || fail 'the caller identity is missing'; }
+[ -z "$OWN_ARGS" ] || set -- "$@" $OWN_ARGS
 set -- "$@" "$name"
 echo 'PROGRESS 0/1'
 if ! out=$($D "$@" 2>&1); then fail "$(printf '%s\n' "$out" | tr -d '\r' | sed '/^$/d' | tail -n 1 | cut -c1-300)"; fi

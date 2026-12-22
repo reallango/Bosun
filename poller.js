@@ -42,6 +42,8 @@ const ntfy = require('./src/lib/notifications/ntfy');
 const mailer = require('./src/lib/collect/mailer');
 const packages = require('./src/lib/collect/packages');
 const packageState = require('./src/lib/collect/package-state');
+const ownershipScan = require('./src/lib/widgets/ownership/scan');
+const { reconcile: reconcileOwnership } = require('./src/lib/widgets/ownership/reconcile');
 const registryRun = require('./src/lib/collect/registry-run');
 const { extractMetrics, shapeData } = require('./src/lib/widgets/runtime/data');
 
@@ -176,6 +178,21 @@ function notificationStatement(n) {
       n.kind, n.link || null, n.dedupeKey || null, n.audience || null, n.data ? JSON.stringify(n.data) : null,
     ],
   };
+}
+
+/** The display name of a principal id (`apikey:<id>` or a user id), for the ownership report's owner_name column. */
+async function ownerNameMap(owners) {
+  const map = {};
+  for (const id of new Set(owners)) {
+    if (String(id).startsWith('apikey:')) {
+      const rows = await query('SELECT name FROM api_keys WHERE id = ?', [String(id).slice(7)]);
+      if (rows.length) map[id] = rows[0].name;
+    } else {
+      const rows = await query('SELECT username, display_name FROM users WHERE id = ?', [id]);
+      if (rows.length) map[id] = rows[0].display_name || rows[0].username;
+    }
+  }
+  return map;
 }
 
 /** rqlite wrappers for the shared registry budget (registry-run.js expects {values} and rows_affected). */
@@ -378,6 +395,7 @@ class HostAgent {
     this.pkgList = packages.collectorsFrom(rows);
     this.pkgProbes = packageState.stateProbesFrom(rows);
     this.pkgTrackers = packages.snapshotTrackersFrom(rows);
+    this.pkgOwnership = ownershipScan.scannersFrom(rows);
     this.pkgListAt = now;
     return this.pkgList;
   }
@@ -447,6 +465,46 @@ class HostAgent {
    * `pkg:<type>` ({ok, data} or {ok:false, error}). In the background on the open connection: it never delays
    * or fails the regular poll or the host's online status.
    */
+  /**
+   * One ownership scan per package type that declares `spec.ownership`, on its interval. The result is reconciled with the
+   * `owned_objects` rows for this server. A scan and its guard are separate: the label on the object is what a host script
+   * checks, and a row written here (or a suggestion) never changes an authorization decision.
+   */
+  async collectOwnership(client, force, now) {
+    const scanners = this.pkgOwnership || [];
+    if (!scanners.length) return;
+    this.ownLast = this.ownLast || {};
+    for (const s of scanners) {
+      if (!ownershipScan.isDue(s, this.ownLast[s.type], now, force)) continue;
+      this.ownLast[s.type] = now;
+      const exec = async (command, opts) => this.execOn(client, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
+      const result = await ownershipScan.runScan(s, this.platform, exec);
+      if (!result.ok) { warn(`${this.row.name}: ${s.type} ownership scan: ${result.error}`); continue; }
+      try { await this.storeOwnership(result.objects, now); } catch (err) { warn(`${this.row.name}: ${s.type} ownership reconcile: ${err.message}`); }
+    }
+  }
+
+  async storeOwnership(objects, now) {
+    const rows = await query('SELECT * FROM owned_objects WHERE server_id = ?', [this.id]);
+    const out = reconcileOwnership({ rows, objects, now, serverId: this.id });
+    const names = await ownerNameMap(out.rows.map(r => r.owner).filter(Boolean));
+    const statements = [];
+    for (const r of out.rows) {
+      const ownerName = r.owner ? (names[r.owner] || null) : null;
+      statements.push({
+        sql: `INSERT INTO owned_objects (id, server_id, kind, name, owner, owner_name, instance, status, image, stack, privileged, risky, docker_id, first_seen, last_seen, missing_scans, note, suggestion)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET server_id = excluded.server_id, kind = excluded.kind, name = excluded.name, owner = excluded.owner,
+                owner_name = excluded.owner_name, instance = excluded.instance, status = excluded.status, image = excluded.image, stack = excluded.stack,
+                privileged = excluded.privileged, risky = excluded.risky, docker_id = excluded.docker_id, last_seen = excluded.last_seen,
+                missing_scans = excluded.missing_scans, note = excluded.note, suggestion = excluded.suggestion`,
+        params: [r.id, r.server_id, r.kind, r.name, r.owner, ownerName, r.instance, r.status, r.image, r.stack, r.privileged, r.risky, r.docker_id, r.first_seen, r.last_seen, r.missing_scans, r.note, r.suggestion],
+      });
+    }
+    for (const id of out.removed) statements.push({ sql: 'DELETE FROM owned_objects WHERE id = ? AND server_id = ?', params: [id, this.id] });
+    for (let i = 0; i < statements.length; i += 200) await executeBatch(statements.slice(i, i + 200));
+  }
+
   collectPackages(client, force) {
     if (this.pkgRunning) {
       // A forced request (a refresh or a restart) must not be lost because a collection was already running.
@@ -561,6 +619,8 @@ class HostAgent {
         const tracked = extractMetrics(t.metrics, shapeData(t, parsed));
         if (Object.keys(tracked).length) await executeBatch(store.metricStatements(this.id, tracked, Date.now()));
       }
+      // Ownership scans of the packages that declare one (`spec.ownership`). The leader only, like the rest of this.
+      await this.collectOwnership(client, force, now);
     })()
       .catch(err => warn(`${this.row.name}: package widget collection failed: ${err.message}`))
       .finally(() => {

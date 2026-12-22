@@ -60,6 +60,9 @@ case "$HOME" in /*) ;; *) fail 'HOME is not set' ;; esac
 
 if [ "$source" = editor ]; then
   case "$BOSUN_PARAM_yaml" in *[![:space:]]*) ;; *) fail 'the compose file is empty' ;; esac
+  # The bosun.own.* labels are Bosun's; a compose service label with that prefix could impersonate another caller.
+  case "$BOSUN_PARAM_yaml" in *bosun.own.*) fail 'the bosun.own.* label prefix is reserved for Bosun' ;; esac
+  case "${BOSUN_PARAM_override-}" in *bosun.own.*) fail 'the bosun.own.* label prefix is reserved for Bosun' ;; esac
 else
   case "$repo" in https://*) ;; *) fail 'repo: use an https:// address' ;; esac
   rr=${repo#https://}
