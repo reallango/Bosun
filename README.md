@@ -658,6 +658,9 @@ Tools:
 - **Secret handles.** `secret_generate(name, server_id?, use_group?, length?, charset?, max_uses?, notify_on_use?, expires_in_hours?)`
   creates an encrypted secret and returns only `{ handle: "secret:<name>", name, length }`; the value is never in a
   request, response or log. `secret_list` returns names, policy and expiry state. `secret_delete` needs `confirm: true`.
+  No MCP tool accepts a value: `POST /api/secrets` may store a value supplied by the caller, but an API key needs
+  `secrets.import` for the secret's scope as well as `secrets.use` (a signed-in user needs only `secrets.use`), and
+  every imported value is audited as `secret.create` with `imported: true`.
   `secret_generate` (and `POST /api/secrets`) also takes `instance`: a test-lab instance id of 1..64 lower-case letters,
   digits, dot, underscore or dash. It is a label only and never changes who may use the secret. `secret_list` and
   `GET /api/secrets?instance=<id>` list only that label, and `secret_delete_instance` (or

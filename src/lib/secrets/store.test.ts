@@ -61,7 +61,7 @@ beforeEach(() => {
   db.userGroups.length = 0;
   db.keyGroups.length = 0;
   vi.clearAllMocks();
-  permission.mockImplementation(async (p, perm) => p.role === 'admin' || (perm === 'secrets.use' || perm === 'secrets.manage'));
+  permission.mockImplementation(async (p, perm) => p.role === 'admin' || ['secrets.use', 'secrets.manage', 'secrets.import'].includes(perm));
   query.mockImplementation(async (sql: string, params?: unknown[]): Promise<any> => {
     const p = params ?? [];
     if (sql.includes('FROM servers WHERE id = ?')) {
@@ -273,6 +273,53 @@ describe('creator binding and API-key use', () => {
     const denial = auditCalls(AuditActions.SECRET_USE_DENIED)[0];
     expect(denial.details).toContain('server');
     expect(denial.details).not.toContain('Zq7!scoped-value');
+  });
+});
+
+describe('importing a value with secrets.import', () => {
+  it('refuses a value from an API key with only secrets.use, while generating still works', async () => {
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await expect(createSecret({ principal: apiKey, name: 'api/import/denied', value: 'Zq7!import-value', serverId: 'srv-1' }))
+      .rejects.toMatchObject({ status: 403, message: expect.stringContaining('Import secret values') });
+    expect(db.secrets).toHaveLength(0);
+
+    const meta = await createSecret({ principal: apiKey, name: 'api/import/generated', serverId: 'srv-1' });
+    expect(meta.length).toBeGreaterThan(0);
+    expect(db.secrets.map(r => r.name)).toEqual(['api/import/generated']);
+  });
+
+  it('accepts a value for the allowed server and refuses another server', async () => {
+    permission.mockImplementation(async (_p, perm, server) =>
+      perm === 'secrets.use' || (perm === 'secrets.import' && server === 'srv-1'));
+    await expect(createSecret({ principal: apiKey, name: 'api/import/ok', value: 'Zq7!import-value', serverId: 'srv-1' }))
+      .resolves.toMatchObject({ name: 'api/import/ok' });
+    await expect(createSecret({ principal: apiKey, name: 'api/import/other', value: 'Zq7!import-value', serverId: 'srv-2' }))
+      .rejects.toMatchObject({ status: 403, message: expect.stringContaining('Import secret values') });
+    expect(db.secrets.map(r => r.name)).toEqual(['api/import/ok']);
+  });
+
+  it('needs secrets.import for all servers when the secret has no server', async () => {
+    permission.mockImplementation(async (_p, perm, server) =>
+      perm === 'secrets.use' || (perm === 'secrets.import' && !server));
+    await expect(createSecret({ principal: apiKey, name: 'api/import/global', value: 'Zq7!import-value' }))
+      .resolves.toMatchObject({ name: 'api/import/global' });
+  });
+
+  it('leaves a signed-in user unchanged: only secrets.use is needed', async () => {
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await expect(createSecret({ principal: otherUser, name: 'user/import', value: 'Zq7!import-value', serverId: 'srv-1' }))
+      .resolves.toMatchObject({ name: 'user/import' });
+  });
+
+  it('audits an imported value with imported: true and a generated one without it', async () => {
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use' || perm === 'secrets.import');
+    await createSecret({ principal: apiKey, name: 'api/import/audit', value: 'Zq7!import-value', serverId: 'srv-1' });
+    const imported = auditCalls(AuditActions.SECRET_CREATE)[0];
+    expect(imported.details).toContain('"imported":true');
+    expect(imported.details).not.toContain('Zq7!import-value');
+
+    await createSecret({ principal: apiKey, name: 'api/import/audit-gen', serverId: 'srv-1' });
+    expect(auditCalls(AuditActions.SECRET_GENERATE)[0].details).not.toContain('imported');
   });
 });
 

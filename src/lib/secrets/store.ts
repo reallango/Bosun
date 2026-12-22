@@ -380,7 +380,9 @@ async function requireGroupSharePermission(groupId: string, principal: TokenPayl
 
 async function requireSecretPermission(principal: TokenPayload, permission: string, serverId: string | null): Promise<void> {
   if (!(await hasPermission(principal, permission, serverId ?? undefined))) {
-    const label = permission === 'secrets.manage' ? 'Manage and reveal secrets' : 'Generate and use secrets';
+    const label = permission === 'secrets.manage' ? 'Manage and reveal secrets'
+      : permission === 'secrets.import' ? 'Import secret values'
+        : 'Generate and use secrets';
     throw new SecretError(`Not permitted: requires the "${label}" permission${serverId ? ' on this server' : ' for all servers'}`, 403, 'FORBIDDEN');
   }
 }
@@ -649,6 +651,9 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   await requireSecretPermission(options.principal, 'secrets.use', serverId);
 
   const generated = options.value === undefined || options.value === null;
+  if (!generated && principal.type === 'api_key') {
+    await requireSecretPermission(options.principal, 'secrets.import', serverId);
+  }
   const value = generated
     ? generateSecretValue(checkSecretLength(options.length), checkSecretCharset(options.charset))
     : checkManualSecretValue(options.value);
@@ -670,7 +675,10 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   await logAudit({
     userId: principal.id, serverId: serverId ?? undefined,
     action: generated ? AuditActions.SECRET_GENERATE : AuditActions.SECRET_CREATE, status: 'success',
-    details: auditDetails({ name, server_id: serverId, use_by: policy.useBy, use_group_id: policy.groupId, length: value.length, expires_at: isoTimestamp(expiresAt), ...instanceDetail(instanceId) }),
+    details: auditDetails({
+      name, server_id: serverId, use_by: policy.useBy, use_group_id: policy.groupId, length: value.length,
+      expires_at: isoTimestamp(expiresAt), ...(generated ? {} : { imported: true }), ...instanceDetail(instanceId),
+    }),
     ...(options.ip ? { ipAddress: options.ip } : {}),
   });
   const record = await fetchSecret(name);
