@@ -397,6 +397,15 @@ esac`);
       const r = run('stack_deploy.sh', { name: 'test', source: 'editor', yaml }, {});
       expect(r.error).toContain('bosun.own.* label prefix is reserved');
     });
+
+    for (const key of ['env_file', 'build', 'profiles', 'label_file', 'extends', 'include', 'configs', 'secrets']) {
+      it.skipIf(!hasSh)(`rejects ${key} in the raw compose text under docker.own`, () => {
+        fake('case "$*" in ps*) exit 0 ;; *) exit 0 ;; esac');
+        const yaml = `services:\n  web:\n    image: nginx:1\n    ${key}: x\n`;
+        const r = run('stack_deploy.sh', { name: 'test', source: 'editor', yaml }, ownEnv);
+        expect(r.error).toContain(`the compose file uses ${key}`);
+      });
+    }
   });
 
   describe('the ownership scan', () => {

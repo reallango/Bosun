@@ -9,6 +9,16 @@ so_compose() {
   $D compose version >/dev/null 2>&1 || own_fail 'Docker Compose (the docker compose plugin) is not installed on this host, so stacks are not available under docker.own'
 }
 
+# Checks on the file the caller supplied. Resolved config output cannot show keys Compose consumes and drops (env_file,
+# profiles, extends, include) or host-file-backed configs/secrets, so reject them in the text as well.
+so_raw_checks() {
+  _sry=${BOSUN_PARAM_yaml-}
+  for _srk in env_file build profiles label_file extends include configs secrets; do
+    printf '%s\n' "$_sry" | grep -Eq "(^|[[:space:]{,])[\"']?$_srk[\"']?[[:space:]]*:" || continue
+    own_fail "This stack is not allowed under docker.own: the compose file uses $_srk"
+  done
+}
+
 # The Docker ids of the project's objects (compose labels every object it creates with the project name).
 so_project_ids() { # kind, project
   case "$1" in

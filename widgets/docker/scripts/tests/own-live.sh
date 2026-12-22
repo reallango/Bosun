@@ -133,6 +133,12 @@ out=$(run own_cleanup BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN
 DESC='cleanup removes the owned container'; check contains "$out" 'removed 1'
 
 if $D compose version >/dev/null 2>&1; then
+  badyaml="services:
+  web:
+    image: busybox:latest
+    build: ."
+  out=$(ownrun stack_deploy BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_source=editor BOSUN_PARAM_yaml="$badyaml" BOSUN_PARAM_env='' BOSUN_PARAM_repo=- BOSUN_PARAM_branch=- BOSUN_PARAM_file=- BOSUN_PARAM_pull=false BOSUN_PARAM_allow_risky=false BOSUN_PARAM_override='' BOSUN_PARAM_identity='')
+  DESC='own stack rejects build in raw YAML'; check contains "$out" 'the compose file uses build'
   yaml="services:
   web:
     image: busybox:latest

@@ -61,6 +61,7 @@ if own_mode; then
   [ "$source" = editor ] || own_fail 'Only a compose file supplied as text is available under docker.own; use docker.manage for git sources'
   [ -z "${BOSUN_PARAM_override-}" ] || own_fail 'The override lines are not available under docker.own'
   [ -z "${BOSUN_PARAM_identity-}" ] || own_fail 'The identity lines are not available under docker.own'
+  so_raw_checks
 fi
 
 if [ "$source" = editor ]; then
