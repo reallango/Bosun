@@ -21,19 +21,22 @@ describe('the Docker package own permission', () => {
     const own = actions.filter((a) => a.own && !a.own.unavailable).map((a) => a.id).sort();
     expect(own).toEqual([
       'container_update', 'create', 'image_pull', 'network_create', 'network_remove', 'own_cleanup', 'recreate',
-      'remove', 'restart', 'start', 'stop', 'volume_create', 'volume_remove',
+      'remove', 'restart', 'stack_deploy', 'stack_remove', 'stack_restart', 'stack_start', 'stack_stop',
+      'start', 'stop', 'volume_create', 'volume_remove',
     ]);
     for (const a of actions.filter((a) => a.own && !a.own.unavailable)) expect(a.own.permission).toBe('docker.own');
   });
 
-  it('never offers own mode on privileged variants, prune or stack actions', () => {
+  it('never offers own mode on privileged variants, prune or the stack actions it does not enable', () => {
     for (const a of actions) {
       if (a.id.includes('privileged') || a.id.includes('prune')) expect(a.own).toBeUndefined();
-      // A stack action explains that docker.own cannot run it; it never turns docker.own into a stack grant.
-      if (a.id.startsWith('stack_')) {
-        if (a.own) expect(a.own.unavailable).toMatch(/docker\.own/);
-      }
     }
+    const enabled = new Set(['stack_deploy', 'stack_start', 'stack_stop', 'stack_restart', 'stack_remove']);
+    for (const a of actions.filter((x) => x.id.startsWith('stack_'))) {
+      if (enabled.has(a.id)) expect(a.own).toEqual({ permission: 'docker.own' });
+      else expect(a.own).toBeUndefined();
+    }
+    expect(actions.find((a) => a.id === 'stack_deploy')!.stamp).toBe(true);
   });
 
   it('gives volume and network removal a target so a narrow grant can name the object', () => {

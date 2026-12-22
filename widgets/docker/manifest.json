@@ -765,7 +765,8 @@
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
                 "scripts/lib/identity.sh",
-                "scripts/lib/own.sh"
+                "scripts/lib/own.sh",
+                "scripts/lib/stackown.sh"
               ]
             }
           },
@@ -846,7 +847,9 @@
               "linux": [
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
-                "scripts/lib/identity.sh"
+                "scripts/lib/identity.sh",
+                "scripts/lib/own.sh",
+                "scripts/lib/stackown.sh"
               ]
             }
           },
@@ -928,7 +931,9 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/unraid.sh"
+                "scripts/lib/unraid.sh",
+                "scripts/lib/own.sh",
+                "scripts/lib/stackown.sh"
               ]
             }
           },
@@ -2804,9 +2809,9 @@
             "job": true,
             "after": "refresh",
             "own": {
-              "permission": "docker.own",
-              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
-            }
+              "permission": "docker.own"
+            },
+            "stamp": true
           },
           {
             "id": "stack_deploy_privileged",
@@ -3143,8 +3148,7 @@
             "job": true,
             "after": "refresh",
             "own": {
-              "permission": "docker.own",
-              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+              "permission": "docker.own"
             }
           },
           {
@@ -3180,8 +3184,7 @@
               "destructive": false
             },
             "own": {
-              "permission": "docker.own",
-              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+              "permission": "docker.own"
             }
           },
           {
@@ -3217,8 +3220,7 @@
               "destructive": false
             },
             "own": {
-              "permission": "docker.own",
-              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+              "permission": "docker.own"
             }
           },
           {
@@ -3657,8 +3659,7 @@
             },
             "job": true,
             "own": {
-              "permission": "docker.own",
-              "unavailable": "Stacks are not available under docker.own; use docker.manage for stacks, or manage standalone containers with docker.own."
+              "permission": "docker.own"
             }
           },
           {

@@ -33,6 +33,7 @@ vi.mock('@/lib/widgets/runtime/execute', () => ({
 vi.mock('@/lib/secrets/store', () => ({ resolveSecretRef: () => null, SecretError: class extends Error {} }));
 
 import { runWidgetAction } from './run-action';
+import { resolveActionAccess } from './own-mode';
 
 const action = {
   id: 'create', label: 'Create', permission: 'docker.manage', kind: 'script', script: 'container_create', job: true,
@@ -44,6 +45,15 @@ const loaded = {
 } as never;
 const body = { params: { name: 'web', principal: 'attacker', owner: 'attacker' }, instance_id: 'inst1' } as never;
 const auth = { userId: 'apikey:key-1', authType: 'api_key', role: 'operator', username: 'bot' } as never;
+
+describe('the REST route and the MCP tool share one own-mode decision', () => {
+  const check = async (permission: string) => (permission === 'docker.own' ? null : { denied: permission });
+  it('runs an enabled stack action in own mode for a docker.own caller, and refuses one it does not enable', async () => {
+    expect(await resolveActionAccess({ permission: 'docker.manage', own: { permission: 'docker.own' } }, check)).toEqual({ ok: true, ownMode: true });
+    expect(await resolveActionAccess({ permission: 'docker.manage' }, check)).toMatchObject({ ok: false });
+    expect(await resolveActionAccess({ permission: 'docker.privileged' }, check)).toMatchObject({ ok: false });
+  });
+});
 
 describe('own mode reads the caller from auth, never from params', () => {
   beforeEach(() => { state.jobs.length = 0; state.audits.length = 0; });

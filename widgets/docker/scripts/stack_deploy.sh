@@ -57,6 +57,11 @@ case "$name" in ''|[!a-z0-9]*|*[!a-z0-9_-]*) fail 'invalid stack name (lower-cas
 [ "${#name}" -le 63 ] || fail 'invalid stack name (at most 63 characters)'
 case "$source" in editor|git) ;; *) fail 'the source must be editor or git' ;; esac
 case "$HOME" in /*) ;; *) fail 'HOME is not set' ;; esac
+if own_mode; then
+  [ "$source" = editor ] || own_fail 'Only a compose file supplied as text is available under docker.own; use docker.manage for git sources'
+  [ -z "${BOSUN_PARAM_override-}" ] || own_fail 'The override lines are not available under docker.own'
+  [ -z "${BOSUN_PARAM_identity-}" ] || own_fail 'The identity lines are not available under docker.own'
+fi
 
 if [ "$source" = editor ]; then
   case "$BOSUN_PARAM_yaml" in *[![:space:]]*) ;; *) fail 'the compose file is empty' ;; esac
@@ -462,31 +467,6 @@ fi
 if [ -n "$OVRYAML" ] || [ -n "$IDYAML" ]; then
   OVRYAML=$(merge_services "$OVRYAML" "$IDYAML")
 fi
-# Bosun's ownership labels go in their own compose file, applied after the user's override: a user label can never
-# replace them, and the same file is used by stack_action for every later start/restart/recreate. A direct script run
-# without a caller identity (a test) writes none.
-if [ -n "${BOSUN_PRINCIPAL_ID-}" ]; then
-  own_identity_ok || fail 'the caller identity is missing'
-  _lsvc=$(OF=''; LF=''; dc config --services 2>/dev/null | tr -d '\r')
-  [ -n "$_lsvc" ] || fail 'the ownership labels could not be read from the compose file'
-  if [ -n "$_lsvc" ]; then
-    LF="$DIR/bosun.own.yaml.new"
-    _lbl=$(mktemp) || fail 'cannot create a temporary file'
-    {
-      echo 'services:'
-      for _s in $_lsvc; do
-        echo "  \"$_s\":"
-        echo '    labels:'
-        echo "      bosun.own.id: \"$(own_new_id)\""
-        echo "      bosun.own.owner: \"$BOSUN_PRINCIPAL_ID\""
-        [ -z "${BOSUN_OWN_INSTANCE-}" ] || echo "      bosun.own.instance: \"$BOSUN_OWN_INSTANCE\""
-      done
-    } > "$_lbl"
-    ufl_write "$LF" < "$_lbl" || { rm -f "$_lbl"; die 'cannot write the ownership label file'; }
-    rm -f "$_lbl"
-  fi
-fi
-
 if [ -n "$OVRYAML" ]; then
   # A network named by an override that the compose file does not declare is attached as an external network
   # (it must already exist on the host, for example a shared `ainet`). Networks the file declares are left alone.
@@ -636,6 +616,40 @@ $found
 EOF
 if [ -n "$RISKY" ] && [ "$BOSUN_PARAM_allow_risky" != true ]; then
   die "needs elevated container options ($RISKY)"
+fi
+# ---- ownership labels and own-mode checks ----
+if [ -n "${BOSUN_PRINCIPAL_ID-}" ]; then
+  own_identity_ok || fail 'the caller identity is missing'
+  if own_mode; then
+    # A project with that name that already exists must be entirely the caller's; a foreign object gets the standard refusal.
+    so_project_guard "$name" 1
+    # Validate the RESOLVED configuration (anchors, interpolation and extends resolved) against the own-mode allow-list.
+    so_config_checks "$name" "$cfg"
+    LF="$DIR/bosun.own.yaml.new"
+    so_deploy_prepare "$name" "$cfg" "$LF"
+  else
+    _lsvc=$(OF=''; LF=''; dc config --services 2>/dev/null | tr -d '\r')
+    [ -n "$_lsvc" ] || fail 'the ownership labels could not be read from the compose file'
+    LF="$DIR/bosun.own.yaml.new"
+    _lbl=$(mktemp) || fail 'cannot create a temporary file'
+    {
+      echo 'services:'
+      for _s in $_lsvc; do
+        echo "  \"$_s\":"
+        echo '    labels:'
+        echo "      bosun.own.id: \"$(own_new_id)\""
+        echo "      bosun.own.owner: \"$BOSUN_PRINCIPAL_ID\""
+        [ -z "${BOSUN_OWN_INSTANCE-}" ] || echo "      bosun.own.instance: \"$BOSUN_OWN_INSTANCE\""
+      done
+    } > "$_lbl"
+    ufl_write "$LF" < "$_lbl" || { rm -f "$_lbl"; die 'cannot write the ownership label file'; }
+    rm -f "$_lbl"
+  fi
+  # An image that carries bosun.own.* labels is refused for every principal (own mode or full permission). Pull a missing
+  # image first, so a tag that only exists remotely is checked before compose uses it.
+  for _img in $(OF=''; LF=''; dc config --images 2>/dev/null | tr -d '\r'); do
+    [ -z "$_img" ] || so_image_check "$_img"
+  done
 fi
 echo 'PROGRESS 3/5'
 echo '[step] Storing the stack files'

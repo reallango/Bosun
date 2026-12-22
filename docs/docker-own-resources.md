@@ -121,8 +121,23 @@ risky container. `dry_run` reports what would go without changing anything.
 ## Limits
 
 - **No host bind mounts** in own mode. Use a named volume.
-- **Stacks are full-permission only.** Validating a whole compose file (every service, every reference)
-  under own mode was not built here, so own mode does not offer stack actions.
+- **Stacks are limited.** A `docker.own` caller can deploy a single compose file supplied as text and
+  start, stop, restart or remove a stack that is entirely its own; git sources, updates, image retags,
+  backups, detach and every privileged variant stay full-permission only. Own mode validates the
+  **resolved** configuration (`docker compose config --format json`, so anchors, interpolation and
+  `extends` are expanded) against an allow-list: no privileged mode, host or shared namespaces,
+  `cap_add`, devices, weakening security options, `volumes_from`, links, bind mounts or the Docker
+  socket, `build`, `env_file`, `include`, `extends` with a file, `configs`/`secrets` from host files,
+  profiles, `tmpfs`, unsafe `sysctls` or host-affecting `deploy` keys; unknown top-level or service keys
+  are refused rather than ignored. Every service must use an image without `bosun.own.*` labels. Named
+  volumes and networks may be project-created (Bosun labels them) or external only when the caller
+  already owns them. A stack name that is an existing project not owned by the caller is refused with
+  the same message as any other unowned object. Hosts without the compose plugin get a clear error.
+  The authority remains the per-object labels: a start, stop, restart or remove proceeds only when
+  every container, network and volume of the project is validly labelled for the caller, and a mixed
+  or foreign project is refused. `stack_remove` removes only that project and passes `--volumes` only
+  when the caller asks and the volumes are its own. The `stacks` and `stack_get` data reads keep their
+  existing `docker.view`/`docker.manage` permissions; this release does not add an own-mode data read.
 - **Images are shared.** Own mode can pull an image but not remove or prune one.
 - **Privileged is separate.** `docker.own` never implies `docker.privileged`, and a privileged or risky
   object is refused even when the caller owns it.

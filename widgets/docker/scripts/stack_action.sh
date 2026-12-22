@@ -70,6 +70,13 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 $D compose version >/dev/null 2>&1 || fail 'Docker Compose (the docker compose plugin) is not installed on this host'
 [ "$UNRAID_FLASH" != 1 ] || D='sudo -n docker'
+if own_mode; then
+  case "$op" in
+    start|stop|restart) ;;
+    *) own_fail 'Only start, stop and restart are available on a stack under docker.own; use docker.manage for other stack operations' ;;
+  esac
+  so_project_guard "$name" 0
+fi
 DIR="$SDIR/$name"
 meta_get() { ufl cat "$DIR/bosun.meta" 2>/dev/null | while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done; }
 CF=''; PD=''; EF=''
