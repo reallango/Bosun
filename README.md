@@ -658,6 +658,18 @@ Tools:
 - **Secret handles.** `secret_generate(name, server_id?, use_group?, length?, charset?, max_uses?, notify_on_use?, expires_in_hours?)`
   creates an encrypted secret and returns only `{ handle: "secret:<name>", name, length }`; the value is never in a
   request, response or log. `secret_list` returns names, policy and expiry state. `secret_delete` needs `confirm: true`.
+  No MCP tool accepts a value: `POST /api/secrets` may store a value supplied by the caller, but an API key needs
+  `secrets.import` for the secret's scope as well as `secrets.use` (a signed-in user needs only `secrets.use`), and
+  every imported value is audited as `secret.create` with `imported: true`.
+  `secret_generate` (and `POST /api/secrets`) also takes `instance`: a test-lab instance id of 1..64 lower-case letters,
+  digits, dot, underscore or dash. It is a label only and never changes who may use the secret. `secret_list` and
+  `GET /api/secrets?instance=<id>` list only that label, and `secret_delete_instance` (or
+  `DELETE /api/secrets?instance=<id>` with `confirm: true`) deletes every secret of one instance in a single call: the
+  usual delete rule applies per secret, the ones the caller may not delete are kept, and the answer is counts only, never
+  a name the caller may not see. `instance` is required for the bulk delete, so it never deletes every secret. Secret
+  audit entries (`secret.create/generate/use/use_denied/update/delete/expire`) carry `instance_id` in their details, and
+  `GET /api/audit-logs?instance_id=<id>` (`instance` still works, and so does the audit page's instance filter) finds
+  one instance's entries.
   The principal that created a secret can delete or change it with `secrets.use` for its scope, and `secrets.manage`
   can do either to anyone's. `secret_update` (or `PATCH /api/secrets/{name}`) takes `expires_in_hours` (1..8760) to
   set a new expiry from now, or `null` to remove it; both are audited as `secret.update`. `expires_in_hours` on
@@ -672,14 +684,31 @@ Tools:
   argument (pass exactly one of `text` and `secret`): Bosun resolves it
   server-side and types it, auditing `display.input` as
   `typed secret <name> (<n> characters)`. The tool result never contains the value or its characters, and a driver
-  error is reduced to "the secret could not be typed". By default only the creator may use a secret; an API key must
+  error is reduced to "the secret could not be typed". By default only the creator may use a secret; for every sink
+  except `server.login`, an API key must
   pass `server_id`, and a secret a person creates under **Settings → Secrets** is usable by an API key only after
   they tick *Allow AI/API-key use* and pick that server, or share it with a group the key belongs to. Every use is audited (`secret.use`), capped (5/minute,
   30/hour, plus optional `max_uses`) and can notify the creator; refused uses are audited as `secret.use_denied`, and
-  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`) and
-  answering a password prompt in an MCP terminal session (`terminal.send`, below). Widget action
+  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`),
+  answering a password prompt in an MCP terminal session (`terminal.send`, below) and the administrator login of a
+  provisioning run (`server.login`, below). Widget action
   parameters, dataset arguments and `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands,
   schedules, notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+- **Secrets in provisioning (`server.login`).** `POST /api/servers/provision` and `server_provision` accept
+  `admin_password_secret` (a handle `secret:<name>` or a bare name) instead of `admin_password`; exactly one of the
+  two is required. Bosun resolves the handle for the host being provisioned, uses the value in memory only for the
+  SSH login, and never puts it in the response, job log, audit details or a stored record. The audit entry records
+  the secret's name and length only, and every use is a normal `secret.use` with sink `server.login`. Because a host
+  that is not a Bosun server yet has no server id, `server.login` has two exceptions: an API key may use a server-less
+  secret, and a server-limited secret is accepted for a new host when the caller holds `secrets.use` on that secret's
+  server. That is the lab flow: the agent creates `lab/<inst>/admin` on the VM host and shares it with the lab group,
+  then the controller provisions the new VM. When re-provisioning an existing server id, the secret's server must
+  still be that server, or the secret must be server-less. The provisioning route's own authorization still runs
+  first (it is Full access only), and the creator, group, expiry, `max_uses` and rate-limit rules are unchanged.
+- **Instance labels reach the audit log.** A widget action run (`POST /api/servers/{serverId}/widget-actions/{type}/{id}`
+  and the matching tool) and `POST /api/servers/provision` (or `server_provision`) take an optional `instance_id`: when
+  it is valid, their audit entries carry it in `details`, and `audit_logs_list` with `instance_id` returns exactly those
+  entries. It is a label only, it changes no permission, and a malformed one is refused with 400.
 - **Secrets in terminal sessions (`terminal.send`).** `terminal_send` takes `secret` (a handle) instead of `input`, plus
   optional `submit` (default true, presses Enter). It is off for every secret until a signed-in person with
   `secrets.manage` allows it for 1..24 hours (**Settings → Secrets → terminal icon**, or `PATCH /api/secrets/{name}` with

@@ -26,6 +26,7 @@ interface Secret {
   sink_grants?: Array<{ sink: string; expires_at: string }>;
   use_by: 'creator' | 'any_with_permission' | 'group';
   use_group: { id: string; name: string | null } | null;
+  instance: string | null;
   max_uses: number | null;
   use_count: number;
   notify_on_use: boolean;
@@ -103,6 +104,7 @@ function NewSecretDialog({ open, onOpenChange, servers, groups, onCreated }: {
   const [description, setDescription] = useState('');
   const [serverId, setServerId] = useState('');
   const [useGroup, setUseGroup] = useState('');
+  const [instance, setInstance] = useState('');
   const [mode, setMode] = useState<'generate' | 'manual'>('generate');
   const [value, setValue] = useState('');
   const [length, setLength] = useState('20');
@@ -116,7 +118,7 @@ function NewSecretDialog({ open, onOpenChange, servers, groups, onCreated }: {
 
   useEffect(() => {
     if (!open) return;
-    setName(''); setDescription(''); setServerId(''); setUseGroup(''); setMode('generate'); setValue('');
+    setName(''); setDescription(''); setServerId(''); setUseGroup(''); setInstance(''); setMode('generate'); setValue('');
     setLength('20'); setCharset('alnum_symbols'); setAllowApiUse(false); setMaxUses(''); setExpiresInHours('');
     setNotifyOnUse(false); setError(null);
   }, [open]);
@@ -141,6 +143,7 @@ function NewSecretDialog({ open, onOpenChange, servers, groups, onCreated }: {
         name: name.trim(),
         description: description.trim() || undefined,
         server_id: serverId || undefined,
+        instance: instance.trim() || undefined,
         use_by: allowApiUse && !useGroup ? 'any_with_permission' : 'creator',
         use_group: useGroup || undefined,
         notify_on_use: notifyOnUse,
@@ -184,6 +187,14 @@ function NewSecretDialog({ open, onOpenChange, servers, groups, onCreated }: {
                 <option value="">Any server</option>
                 {servers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="secret-instance">Instance (optional)</Label>
+              <Input id="secret-instance" value={instance} onChange={e => setInstance(e.target.value)} placeholder="lab-a"
+                pattern="[a-z0-9][a-z0-9._-]{0,63}" title="Lower-case letters, digits, dot, underscore or dash; 1 to 64 characters" autoComplete="off" />
+              <p className="text-xs text-muted-foreground">
+                Label the secret with a test-lab instance id. It never changes who may use it; it lets that instance delete all of its secrets in one call.
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="secret-group">Share with a group (optional)</Label>
@@ -556,7 +567,14 @@ export default function SecretsPage() {
                   <li key={s.name} className="flex items-start gap-3 py-3">
                     <KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="truncate font-mono text-sm">{s.name}</div>
+                      <div className="flex items-center gap-2">
+                        <div className="truncate font-mono text-sm">{s.name}</div>
+                        {s.instance && (
+                          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground" title={`Instance ${s.instance}`}>
+                            {s.instance}
+                          </span>
+                        )}
+                      </div>
                       {s.description && <div className="text-xs text-muted-foreground">{s.description}</div>}
                       <div className="text-xs text-muted-foreground">
                         {s.server_id ? servers.find(x => x.id === s.server_id)?.name ?? s.server_id : 'Any server'}
@@ -604,7 +622,14 @@ export default function SecretsPage() {
                     {secrets.map(s => (
                       <TableRow key={s.name}>
                         <TableCell className="whitespace-normal">
-                          <div className="truncate font-mono text-xs" title={s.name}>{s.name}</div>
+                          <div className="flex items-center gap-2">
+                            <div className="truncate font-mono text-xs" title={s.name}>{s.name}</div>
+                            {s.instance && (
+                              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground" title={`Instance ${s.instance}`}>
+                                {s.instance}
+                              </span>
+                            )}
+                          </div>
                           {s.description && <div className="truncate text-xs text-muted-foreground">{s.description}</div>}
                           <div className="truncate text-xs text-muted-foreground">{s.created_by?.name ?? '—'} · {when(s.created_at)}</div>
                         </TableCell>

@@ -17,6 +17,7 @@ import { getMasterKey } from '@/lib/secrets';
 import { hasPermission } from '@/lib/permissions/authorize';
 import { membershipOf } from '@/lib/permissions/effective';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
+import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 import { notify } from '@/lib/notifications/store';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import {
@@ -39,6 +40,13 @@ export const SECRET_RATE_PER_HOUR = 30;
 export const SECRET_DENIAL_ALERT_AFTER = 3;
 export const SECRET_DENIAL_WINDOW_MS = 10 * 60_000;
 
+/**
+ * The `instance` label: a test-lab instance id that groups the secrets one throwaway set of VMs created. It is a label
+ * only and never changes who may use a secret. The same id labels that instance's audit entries.
+ */
+export const SECRET_INSTANCE_PATTERN = INSTANCE_ID_PATTERN;
+const INSTANCE_RE = new RegExp(SECRET_INSTANCE_PATTERN);
+
 export type SecretStoredUseBy = 'creator' | 'any_with_permission';
 /** What the API reports. A group-shared row stores `creator` but is reported as `group`. */
 export type SecretUseBy = SecretStoredUseBy | 'group';
@@ -60,6 +68,8 @@ export interface SecretRecord {
   useBy: SecretStoredUseBy;
   /** The one permission group this secret is shared with, or null for creator-only/any-with-permission. */
   useGroupId: string | null;
+  /** The instance label, or null for a secret that belongs to no instance. */
+  instanceId: string | null;
   maxUses: number | null;
   useCount: number;
   notifyOnUse: boolean;
@@ -80,6 +90,8 @@ export interface SecretMeta {
   use_by: SecretUseBy;
   /** The group this secret is shared with; `name` is null once the group is gone. */
   use_group: { id: string; name: string | null } | null;
+  /** The test-lab instance label, or null. It is a label only and never affects who may use the secret. */
+  instance: string | null;
   max_uses: number | null;
   use_count: number;
   notify_on_use: boolean;
@@ -143,10 +155,20 @@ export interface CreateSecretOptions {
   notifyOnUse?: unknown;
   /** Optional lifetime in hours (1..8760). Omit for a secret that does not expire. */
   expiresInHours?: unknown;
+  /** Optional instance label (`^[a-z0-9][a-z0-9._-]{0,63}$`). A label only: it never changes who may use the secret. */
+  instance?: unknown;
+}
+
+/** The result of deleting every secret of one instance. Counts only: never a name the caller may not see. */
+export interface SecretInstanceDeleteResult {
+  instance: string;
+  deleted: number;
+  /** Secrets of that instance the caller may not delete; they are left untouched. */
+  skipped: number;
 }
 
 const SELECT_COLUMNS = `id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, use_group_id,
-  max_uses, use_count, notify_on_use, expires_at, created_at, updated_at, last_used_at`;
+  instance_id, max_uses, use_count, notify_on_use, expires_at, created_at, updated_at, last_used_at`;
 
 function masterKey(): string {
   const key = getMasterKey() as string | null | undefined;
@@ -193,6 +215,7 @@ function rowToRecord(row: Record<string, unknown>): SecretRecord {
     allowedSinks: parseSinks(row.allowed_sinks),
     useBy: row.use_by === 'any_with_permission' ? 'any_with_permission' : 'creator',
     useGroupId: row.use_group_id === null || row.use_group_id === undefined ? null : String(row.use_group_id),
+    instanceId: row.instance_id === null || row.instance_id === undefined ? null : String(row.instance_id),
     maxUses: row.max_uses === null || row.max_uses === undefined ? null : Number(row.max_uses),
     useCount: Number(row.use_count ?? 0),
     notifyOnUse: Number(row.notify_on_use ?? 0) === 1,
@@ -240,6 +263,7 @@ async function metaOf(record: SecretRecord, length: number | null, groupName?: s
     sink_grants: activeSinkGrants(record.allowedSinks),
     use_by: useGroup ? 'group' : record.useBy,
     use_group: useGroup,
+    instance: record.instanceId,
     max_uses: record.maxUses,
     use_count: record.useCount,
     notify_on_use: record.notifyOnUse,
@@ -308,13 +332,20 @@ async function requireGroupSharePermission(groupId: string, principal: TokenPayl
 
 async function requireSecretPermission(principal: TokenPayload, permission: string, serverId: string | null): Promise<void> {
   if (!(await hasPermission(principal, permission, serverId ?? undefined))) {
-    const label = permission === 'secrets.manage' ? 'Manage and reveal secrets' : 'Generate and use secrets';
+    const label = permission === 'secrets.manage' ? 'Manage and reveal secrets'
+      : permission === 'secrets.import' ? 'Import secret values'
+        : 'Generate and use secrets';
     throw new SecretError(`Not permitted: requires the "${label}" permission${serverId ? ' on this server' : ' for all servers'}`, 403, 'FORBIDDEN');
   }
 }
 
 function auditDetails(data: Record<string, unknown>): string {
   return JSON.stringify(data).slice(0, 500);
+}
+
+/** Only a labelled secret carries `instance_id` in its audit details; the name and length stay the only other facts. */
+function instanceDetail(instanceId: string | null): Record<string, unknown> {
+  return instanceId ? { instance_id: instanceId } : {};
 }
 
 async function recordUseEvent(
@@ -332,10 +363,12 @@ async function recordUseEvent(
   );
 }
 
-async function auditUseDenied(name: string, options: SecretUseOptions, principal: SecretPrincipal, reason: string): Promise<void> {
+async function auditUseDenied(
+  name: string, options: SecretUseOptions, principal: SecretPrincipal, reason: string, instanceId: string | null = null,
+): Promise<void> {
   await logAudit({
     userId: principal.id, serverId: options.serverId ?? undefined, action: AuditActions.SECRET_USE_DENIED, status: 'failure',
-    details: auditDetails({ name, sink: options.sink, reason, principal, target: options.target ?? null }),
+    details: auditDetails({ name, sink: options.sink, reason, principal, target: options.target ?? null, ...instanceDetail(instanceId) }),
     ...(options.ip ? { ipAddress: options.ip } : {}),
   });
 }
@@ -363,7 +396,7 @@ async function maybeAlertRepeatedDenials(record: SecretRecord): Promise<void> {
 
 async function deny(record: SecretRecord, options: SecretUseOptions, principal: SecretPrincipal, reason: string, message: string, status = 403): Promise<never> {
   try { await recordUseEvent(record.id, options, principal, 'denied', reason); } catch { /* the denial still stands */ }
-  await auditUseDenied(record.name, options, principal, reason);
+  await auditUseDenied(record.name, options, principal, reason, record.instanceId);
   await maybeAlertRepeatedDenials(record);
   throw new SecretError(message, status, 'SECRET_USE_DENIED');
 }
@@ -405,6 +438,15 @@ function descriptionOf(value: unknown): string | null {
 function serverIdOf(value: unknown): string | null {
   if (value === undefined || value === null || value === '') return null;
   if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(value)) throw new SecretError('server_id must be a server id');
+  return value;
+}
+
+/** The instance label: 1..64 characters of lower-case letters, digits, dot, underscore or dash. Omitted means none. */
+function instanceOf(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || !INSTANCE_RE.test(value)) {
+    throw new SecretError('instance must be 1 to 64 characters: lower-case letters, digits, dot, underscore or dash, starting with a letter or digit');
+  }
   return value;
 }
 
@@ -511,7 +553,7 @@ async function purgeExpiredSecrets(): Promise<void> {
   try {
     const cutoff = sqlTimestamp(Date.now() - SECRET_EXPIRY_GRACE_MS);
     const rows = rowsToObjects(await rqlite.query(
-      'SELECT id, name, server_id, created_by, value_enc, expires_at FROM secrets WHERE expires_at IS NOT NULL AND expires_at <= ?',
+      'SELECT id, name, server_id, created_by, value_enc, expires_at, instance_id FROM secrets WHERE expires_at IS NOT NULL AND expires_at <= ?',
       [cutoff],
     ));
     for (const row of rows) {
@@ -530,6 +572,7 @@ async function purgeExpiredSecrets(): Promise<void> {
           expires_at: isoTimestamp(String(row.expires_at)),
           created_by: parseCreatedBy(row.created_by),
           grace_days: SECRET_EXPIRY_GRACE_DAYS,
+          ...instanceDetail(row.instance_id === null || row.instance_id === undefined ? null : String(row.instance_id)),
         }),
       });
     }
@@ -547,6 +590,7 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   const policy = await parseUsePolicy(options.useBy, options.useGroup, options.principal, serverId);
   const maxUses = maxUsesOf(options.maxUses);
   const notifyOnUse = options.notifyOnUse === true;
+  const instanceId = instanceOf(options.instance);
   const expiresInHours = expiresInHoursOf(options.expiresInHours);
   const expiresAt = expiresInHours === null ? null : sqlTimestamp(Date.now() + expiresInHours * 3_600_000);
   if (policy.useBy === 'any_with_permission' && !serverId) {
@@ -559,6 +603,9 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   await requireSecretPermission(options.principal, 'secrets.use', serverId);
 
   const generated = options.value === undefined || options.value === null;
+  if (!generated && principal.type === 'api_key') {
+    await requireSecretPermission(options.principal, 'secrets.import', serverId);
+  }
   const value = generated
     ? generateSecretValue(checkSecretLength(options.length), checkSecretCharset(options.charset))
     : checkManualSecretValue(options.value);
@@ -566,10 +613,10 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   const id = crypto.randomUUID();
   try {
     await rqlite.execute(
-      `INSERT INTO secrets (id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at, use_group_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      `INSERT INTO secrets (id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at, use_group_id, instance_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
       [id, name, encrypt(value, masterKey()), description, serverId, JSON.stringify(principal),
-        JSON.stringify([...DEFAULT_SECRET_SINKS]), policy.useBy, maxUses, notifyOnUse ? 1 : 0, expiresAt, policy.groupId],
+        JSON.stringify([...DEFAULT_SECRET_SINKS]), policy.useBy, maxUses, notifyOnUse ? 1 : 0, expiresAt, policy.groupId, instanceId],
     );
   } catch (err) {
     if (/unique|constraint/i.test(err instanceof Error ? err.message : String(err))) {
@@ -580,21 +627,27 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   await logAudit({
     userId: principal.id, serverId: serverId ?? undefined,
     action: generated ? AuditActions.SECRET_GENERATE : AuditActions.SECRET_CREATE, status: 'success',
-    details: auditDetails({ name, server_id: serverId, use_by: policy.useBy, use_group_id: policy.groupId, length: value.length, expires_at: isoTimestamp(expiresAt) }),
+    details: auditDetails({
+      name, server_id: serverId, use_by: policy.useBy, use_group_id: policy.groupId, length: value.length,
+      expires_at: isoTimestamp(expiresAt), ...(generated ? {} : { imported: true }), ...instanceDetail(instanceId),
+    }),
     ...(options.ip ? { ipAddress: options.ip } : {}),
   });
   const record = await fetchSecret(name);
   return metaOf(record ?? {
     id, name, valueEnc: '', description, serverId, createdBy: principal, allowedSinks: [...DEFAULT_SECRET_SINKS],
-    useBy: policy.useBy, useGroupId: policy.groupId, maxUses, useCount: 0, notifyOnUse, expiresAt,
+    useBy: policy.useBy, useGroupId: policy.groupId, instanceId, maxUses, useCount: 0, notifyOnUse, expiresAt,
     createdAt: '', updatedAt: '', lastUsedAt: null,
   }, value.length);
 }
 
 /** Names and policy of the secrets this principal may see. Never the values. */
-export async function listSecrets(principal: TokenPayload): Promise<SecretMeta[]> {
+export async function listSecrets(principal: TokenPayload, options: { instance?: unknown } = {}): Promise<SecretMeta[]> {
   await purgeExpiredSecrets();
-  const rows = rowsToObjects(await rqlite.query(`SELECT ${SELECT_COLUMNS} FROM secrets ORDER BY name COLLATE NOCASE`));
+  const instance = instanceOf(options.instance);
+  const rows = rowsToObjects(instance
+    ? await rqlite.query(`SELECT ${SELECT_COLUMNS} FROM secrets WHERE instance_id = ? ORDER BY name COLLATE NOCASE`, [instance])
+    : await rqlite.query(`SELECT ${SELECT_COLUMNS} FROM secrets ORDER BY name COLLATE NOCASE`));
   const names = await groupNames(rows.map(row => String(row.use_group_id ?? '')).filter(Boolean));
   const out: SecretMeta[] = [];
   for (const row of rows) {
@@ -673,10 +726,49 @@ export async function deleteSecret(name: unknown, principal: TokenPayload, ip?: 
   await rqlite.execute('DELETE FROM secrets WHERE id = ?', [record.id]);
   await logAudit({
     userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_DELETE, status: 'success',
-    details: auditDetails({ name: record.name, length, principal: caller, deleted_as: deletedAs }),
+    details: auditDetails({ name: record.name, length, principal: caller, deleted_as: deletedAs, ...instanceDetail(record.instanceId) }),
     ...(ip ? { ipAddress: ip } : {}),
   });
   return metaOf(record, length);
+}
+
+/**
+ * Delete every secret labelled with one instance: a test-lab teardown calls this once instead of listing the secrets
+ * and deleting them one by one. The existing delete rule applies per secret (its creator with `secrets.use` for its
+ * scope, or anyone with `secrets.manage`); a secret the caller may not delete is left in place and only counted. The
+ * answer carries counts, never the name of a secret the caller may not see, and every deletion is audited on its own
+ * with `instance_id` in the details. The instance is required: this never deletes every secret.
+ */
+export async function deleteSecretsByInstance(
+  instance: unknown, principal: TokenPayload, ip?: string,
+): Promise<SecretInstanceDeleteResult> {
+  const label = instanceOf(instance);
+  if (!label) throw new SecretError('instance is required: deleting every secret at once is not allowed', 400, 'INVALID_PARAMS');
+  const caller = principalInfo(principal);
+  const rows = rowsToObjects(await rqlite.query(`SELECT ${SELECT_COLUMNS} FROM secrets WHERE instance_id = ?`, [label]));
+  const result: SecretInstanceDeleteResult = { instance: label, deleted: 0, skipped: 0 };
+  for (const row of rows) {
+    const record = rowToRecord(row);
+    const asCreator = samePrincipal(record.createdBy, caller)
+      && await hasPermission(principal, 'secrets.use', record.serverId ?? undefined);
+    const asManager = asCreator ? false : await hasPermission(principal, 'secrets.manage', record.serverId ?? undefined);
+    if (!asCreator && !asManager) {
+      result.skipped += 1;
+      continue;
+    }
+    const length = lengthOf(record.valueEnc);
+    const removed = await rqlite.execute('DELETE FROM secrets WHERE id = ?', [record.id]);
+    if (Number(removed.rows_affected ?? 0) === 0) continue; // another caller deleted it first; nothing to audit
+    result.deleted += 1;
+    await logAudit({
+      userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_DELETE, status: 'success',
+      details: auditDetails({
+        name: record.name, length, principal: caller, deleted_as: asCreator ? 'creator' : 'manager', instance_id: label,
+      }),
+      ...(ip ? { ipAddress: ip } : {}),
+    });
+  }
+  return result;
 }
 
 /**
@@ -703,6 +795,7 @@ export async function updateSecretExpiry(name: unknown, expiresInHours: unknown,
     userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_UPDATE, status: 'success',
     details: auditDetails({
       name: record.name, old_expires_at: isoTimestamp(record.expiresAt), new_expires_at: isoTimestamp(newExpiresAt), principal: caller, as: updatedAs,
+      ...instanceDetail(record.instanceId),
     }),
     ...(ip ? { ipAddress: ip } : {}),
   });
@@ -745,6 +838,7 @@ export async function setSecretGroupShare(
     userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_UPDATE, status: 'success',
     details: auditDetails({
       name: record.name, old_use_group_id: record.useGroupId, new_use_group_id: groupId, principal: caller, as: changedAs,
+      ...instanceDetail(record.instanceId),
     }),
     ...(ip ? { ipAddress: ip } : {}),
   });
@@ -778,7 +872,7 @@ export async function setSecretSinkGrant(
   await rqlite.execute('UPDATE secrets SET allowed_sinks = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [JSON.stringify(next), record.id]);
   await logAudit({
     userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_UPDATE, status: 'success',
-    details: auditDetails({ name: record.name, sink, granted_until: until, revoked: until === null, principal: caller }),
+    details: auditDetails({ name: record.name, sink, granted_until: until, revoked: until === null, principal: caller, ...instanceDetail(record.instanceId) }),
     ...(ip ? { ipAddress: ip } : {}),
   });
   const updated = await fetchSecret(record.name);
@@ -845,14 +939,24 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
       return deny(record, options, principal, 'principal', 'Only the principal that created this secret may use it.');
     }
   }
-  if (principal.type === 'api_key' && !record.serverId) {
+  if (principal.type === 'api_key' && !record.serverId && options.sink !== 'server.login') {
+    // `server.login` is the one deliberate exception: provisioning targets a host that is not a Bosun server yet,
+    // so there is no serverId to scope the secret to. The provisioning route already restricts who may call it
+    // (Full access only) before resolving the handle, and the creator/group/expiry/max_uses/rate-limit rules below
+    // still apply. A server-limited secret is accepted for a new host only when the caller holds `secrets.use` on
+    // that secret's server (checked below), and for an existing target only when it is that same server.
     return deny(record, options, principal, 'server_required', 'An API key can only use a secret that is limited to a server.');
   }
-  if (record.serverId && record.serverId !== (options.serverId ?? null)) {
+  // A new host has no server id, so a server-limited secret can only be authorised against its own server. The
+  // permission check below runs with `record.serverId`, which is exactly that check for `server.login`. For every
+  // other sink, and for an existing target, the secret's server must still be the target (or the secret server-less).
+  const newHostLogin = options.sink === 'server.login' && options.serverId == null;
+  if (record.serverId && record.serverId !== (options.serverId ?? null) && !newHostLogin) {
     return deny(record, options, principal, 'server', 'This secret can only be used on its own server.');
   }
   if (!(await hasPermission(options.principal, 'secrets.use', record.serverId ?? undefined))) {
-    return deny(record, options, principal, 'permission', 'Not permitted: requires the "Generate and use secrets" permission.');
+    const where = newHostLogin && record.serverId ? " on the secret's server" : '';
+    return deny(record, options, principal, 'permission', `Not permitted: requires the "Generate and use secrets" permission${where}.`);
   }
   if (record.maxUses !== null && record.useCount >= record.maxUses) {
     return deny(record, options, principal, 'max_uses', 'This secret has reached its maximum number of uses.');
@@ -875,6 +979,7 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
     userId: principal.id, serverId: options.serverId ?? undefined, action: AuditActions.SECRET_USE, status: 'success',
     details: auditDetails({
       name: record.name, sink: options.sink, server_id: options.serverId ?? null, target: options.target ?? null, principal,
+      length: value.length, ...instanceDetail(record.instanceId),
       ...(viaStandingGrant ? { via_standing_grant: viaStandingGrant } : {}),
     }),
     ...(options.ip ? { ipAddress: options.ip } : {}),

@@ -9,11 +9,12 @@ const apiKey: TokenPayload = { userId: 'apikey:key-1', username: 'key', role: 'o
 
 const meta: SecretMeta = {
   name: 'vm/test/one', description: 'test', server_id: 'srv-1', created_by: { type: 'user', id: 'user-1', name: 'alice' },
-  allowed_sinks: ['display.type'], sink_grants: [], use_by: 'creator', use_group: null, max_uses: null, use_count: 0, notify_on_use: false,
+  allowed_sinks: ['display.type'], sink_grants: [], use_by: 'creator', use_group: null, instance: null, max_uses: null, use_count: 0, notify_on_use: false,
   expires_at: null, expired: false, purge_at: null, created_at: '2026-12-02', updated_at: '2026-12-02', last_used_at: null, length: 20,
 };
 
 const grouped: SecretMeta = { ...meta, use_by: 'group', use_group: { id: 'g-lab', name: 'test-lab' } };
+const labelled: SecretMeta = { ...meta, instance: 'lab-a' };
 const myGroups: MyGroupSharing = {
   groups: [{ id: 'g-lab', name: 'test-lab', description: 'Shared test lab' }],
   secrets: [{ ...grouped, available_via: { id: 'g-lab', name: 'test-lab' }, usable: true }],
@@ -32,6 +33,7 @@ beforeEach(() => {
     listMyGroups: vi.fn(async () => myGroups),
     update: vi.fn(async () => meta),
     remove: vi.fn(async () => meta),
+    removeInstance: vi.fn(async () => ({ instance: 'lab-a', deleted: 2, skipped: 1 })),
     share: vi.fn(async () => grouped),
     listStandingGrants: vi.fn(async () => standing),
   };
@@ -44,10 +46,10 @@ function tool(name: string) {
 }
 
 describe('secret MCP tools', () => {
-  it('exposes generate, list, my groups, change expiry, share with a group, my standing grants and delete', () => {
+  it('exposes generate, list, my groups, change expiry, share with a group, my standing grants, delete and delete an instance', () => {
     expect(secretTools().map(t => t.name)).toEqual([
       'secret_generate', 'secret_list', 'secret_groups', 'secret_update', 'secret_share',
-      'secret_standing_grants_list', 'secret_delete',
+      'secret_standing_grants_list', 'secret_delete', 'secret_delete_instance',
     ]);
   });
 
@@ -238,5 +240,52 @@ describe('secret MCP tools', () => {
   it('has no tool to create or delete a standing grant', () => {
     const names = secretTools().map(t => t.name);
     expect(names.filter(n => n.includes('standing'))).toEqual(['secret_standing_grants_list']);
+  });
+
+  it('passes the instance label through secret_generate and shows it in secret_list', async () => {
+    const generate = tool('secret_generate');
+    expect(generate.inputSchema.properties?.instance).toMatchObject({ type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$', maxLength: 64 });
+    expect(generate.description).toContain('secret_delete_instance');
+    const created = await callSecretTool({ auth: user }, generate, { name: 'vm/test/one', server_id: 'srv-1', instance: 'lab-a' }, deps);
+    expect(created.isError).toBeUndefined();
+    expect(deps.create).toHaveBeenCalledWith(expect.objectContaining({ instance: 'lab-a' }));
+
+    vi.mocked(deps.list).mockResolvedValueOnce([labelled]);
+    const list = await callSecretTool({ auth: user }, tool('secret_list'), {}, deps);
+    expect(deps.list).toHaveBeenCalledWith(user, { instance: undefined });
+    expect(list.content[0].text).toContain('instance lab-a');
+    expect(JSON.stringify(list)).not.toContain('"value"');
+  });
+
+  it('lists only one instance when secret_list gets an instance', async () => {
+    vi.mocked(deps.list).mockResolvedValueOnce([labelled]);
+    const result = await callSecretTool({ auth: user }, tool('secret_list'), { instance: 'lab-a' }, deps);
+    expect(result.isError).toBeUndefined();
+    expect(deps.list).toHaveBeenCalledWith(user, { instance: 'lab-a' });
+    expect(result.structuredContent).toEqual({ secrets: [labelled] });
+  });
+
+  it('requires confirm: true and an instance before deleting an instance', async () => {
+    const noConfirm = await callSecretTool({ auth: user }, tool('secret_delete_instance'), { instance: 'lab-a' }, deps);
+    expect(noConfirm.isError).toBe(true);
+    expect(deps.removeInstance).not.toHaveBeenCalled();
+
+    const noInstance = await callSecretTool({ auth: user }, tool('secret_delete_instance'), { confirm: true }, deps);
+    expect(noInstance.isError).toBe(true);
+    expect(deps.removeInstance).not.toHaveBeenCalled();
+  });
+
+  it('deletes an instance and reports counts only', async () => {
+    const deleteInstance = tool('secret_delete_instance');
+    expect(deleteInstance.title).toBe("Secrets: delete an instance's secrets");
+    expect(deleteInstance.inputSchema.required).toEqual(['instance']);
+    expect(deleteInstance.annotations?.destructiveHint).toBe(true);
+
+    const result = await callSecretTool({ auth: user }, deleteInstance, { instance: 'lab-a', confirm: true }, deps);
+    expect(result.isError).toBeUndefined();
+    expect(deps.removeInstance).toHaveBeenCalledWith('lab-a', user, undefined);
+    expect(result.structuredContent).toEqual({ instance: 'lab-a', deleted: 2, skipped: 1 });
+    expect(result.content[0].text).toContain('Deleted 2 secret(s) labelled lab-a.');
+    expect(result.content[0].text).toContain('1 secret(s) were left in place because you may not delete them.');
   });
 });

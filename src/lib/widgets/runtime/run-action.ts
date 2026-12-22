@@ -6,6 +6,7 @@
 import { NextResponse } from 'next/server';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
+import { instanceDetail, instanceIdProblem } from '@/lib/audit/instance';
 import { ok, fail } from '@/lib/api/response';
 import { runAction, runRegistryAction, runScript, prepareScriptAction, loadInstance, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
@@ -75,7 +76,11 @@ export function followUpOutcome(json: unknown): { success: boolean; message: str
   return { success: body?.data?.success === true, message: typeof message === 'string' ? message : null };
 }
 
-export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
+export interface ActionBody {
+  params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown;
+  /** An optional test-lab instance label, stamped on the audit entries of this run. */
+  instance_id?: unknown;
+}
 
 /** A restart command returns before the host goes down; give it time to come back before the forced poll. */
 const POWER_RESTART_SETTLE_MS = 15_000;
@@ -86,6 +91,9 @@ export async function runWidgetAction(
 ): Promise<NextResponse> {
   const widgetType = loaded.type;
   const actionId = action.id;
+  const instanceProblem = instanceIdProblem(body.instance_id);
+  if (instanceProblem) return fail(instanceProblem, 400, 'INVALID_PARAMS');
+  const instanceStamp = instanceDetail(typeof body.instance_id === 'string' ? body.instance_id : null);
   // A boot action also needs the ordinary read permission of the operation it replaces.
   for (const permission of extraBootPermissions(widgetType, 'action', actionId)) {
     if (!(await hasPermission(auth, permission, serverId))) {
@@ -93,7 +101,7 @@ export async function runWidgetAction(
         ? (body.params as Record<string, unknown>).path as string : undefined;
       await logAudit({
         userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
-        details: JSON.stringify({ widget: widgetType, action: actionId, ...(path ? { path } : {}), error: `requires ${permission}` }).slice(0, 900),
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(path ? { path } : {}), error: `requires ${permission}` }).slice(0, 900),
         ipAddress: opts.ip,
       });
       return fail(`Not permitted: requires the "${permission}" permission`, 403, 'FORBIDDEN');
@@ -121,14 +129,14 @@ export async function runWidgetAction(
         const r = await runRegistryAction(serverId, loaded, action, body.params);
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
-          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, registry: true, message: r.stdout.slice(0, 200) }).slice(0, 900),
+          details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, registry: true, message: r.stdout.slice(0, 200) }).slice(0, 900),
           durationMs: Date.now() - started, ipAddress: ip,
         });
         return ok({ success: r.success, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message: r.stdout });
       } catch (error) {
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
-          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, registry: true, error: String(error).slice(0, 300) }).slice(0, 900),
+          details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, registry: true, error: String(error).slice(0, 300) }).slice(0, 900),
           ipAddress: ip,
         });
         if (error instanceof ParamError) return fail(error.message, 400, 'INVALID_PARAMS');
@@ -143,7 +151,7 @@ export async function runWidgetAction(
       if (!outcome.ok) return outcome.response;
       await logAudit({
         userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'success',
-        details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), power: action.power }).slice(0, 900),
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), power: action.power }).slice(0, 900),
         ipAddress: ip,
       });
       // The host is about to go down: everything the package collectors stored for it is stale, and polling now would
@@ -171,7 +179,7 @@ export async function runWidgetAction(
           const message = r.protocol.error || r.stderr.trim().split('\n').pop() || 'The display script failed';
           await logAudit({
             userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
-            details: JSON.stringify({ widget: widgetType, action: actionId, params: auditParams, error: message.slice(0, 300) }).slice(0, 900),
+            details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, params: auditParams, error: message.slice(0, 300) }).slice(0, 900),
             ipAddress: ip,
           });
           return fail(message, 409, 'DISPLAY_UNAVAILABLE');
@@ -210,7 +218,7 @@ export async function runWidgetAction(
       } catch (error) {
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
-          details: JSON.stringify({ widget: widgetType, action: actionId, params: auditParams, error: String(error).slice(0, 300) }).slice(0, 900),
+          details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, params: auditParams, error: String(error).slice(0, 300) }).slice(0, 900),
           ipAddress: ip,
         });
         if (error instanceof ParamError) return fail(error.message, 400, 'INVALID_PARAMS');
@@ -249,7 +257,7 @@ export async function runWidgetAction(
           const { job } = await startJob({ serverId, loaded, action, prepared, userId: auth.userId, params: (body.params && typeof body.params === 'object' ? body.params : {}) as Record<string, unknown>, instanceId: instance?.id, ip, originEnc, scrub });
           await logAudit({
             userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'success',
-            details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), job: job.id, started: true, params: auditParams }).slice(0, 900), ipAddress: ip,
+            details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), job: job.id, started: true, params: auditParams }).slice(0, 900), ipAddress: ip,
           });
           return ok({ jobId: job.id, status: job.status }, { status: 202 });
         }
@@ -259,7 +267,7 @@ export async function runWidgetAction(
             const message = b.protocol.error || b.stderr.trim().split('\n').pop() || 'The script that must run first failed';
             await logAudit({
               userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
-              details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, before: prepared.before.scriptId, error: message.slice(0, 300) }).slice(0, 900), ipAddress: ip,
+              details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, before: prepared.before.scriptId, error: message.slice(0, 300) }).slice(0, 900), ipAddress: ip,
             });
             return fail(`The action did not run because "${prepared.before.scriptId}" failed: ${message}`, 500, 'BEFORE_FAILED');
           }
@@ -301,7 +309,7 @@ export async function runWidgetAction(
             const retryUntil = Date.now() + Math.max(2, confirmSec - 15) * 1000;
             let outcome = { success: false, message: null as string | null };
             for (;;) {
-              const res = await runWidgetAction(auth, serverId, loaded, target, { params, widgetId: body.widgetId }, { ...opts, followUp: true });
+              const res = await runWidgetAction(auth, serverId, loaded, target, { params, widgetId: body.widgetId, instance_id: body.instance_id }, { ...opts, followUp: true });
               outcome = followUpOutcome(await res.clone().json().catch(() => null));
               const text = outcome.message ?? '';
               // These two are answers, not transient connection failures: retrying cannot change them.
@@ -332,7 +340,7 @@ export async function runWidgetAction(
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: ran && (!saved || saved.ok) ? 'success' : 'failure',
           details: JSON.stringify({
-            widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}),
+            widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}),
             as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200),
             ...(saved?.ok ? { stored: saved.keys } : {}), ...(saved && !saved.ok ? { error: saved.error.slice(0, 300) } : {}),
             ...(post ? { post: post.audit } : {}),
@@ -344,7 +352,7 @@ export async function runWidgetAction(
       } catch (error) {
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
-          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, error: String(error).slice(0, 300) }).slice(0, 900), ipAddress: ip,
+          details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, error: String(error).slice(0, 300) }).slice(0, 900), ipAddress: ip,
         });
         if (error instanceof ParamError) return fail(error.message, 400, 'INVALID_PARAMS');
         throw error;
@@ -355,14 +363,14 @@ export async function runWidgetAction(
       if (r.success) await invalidateActionDatasets(serverId, widgetType, action);
       await logAudit({
         userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
-        details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),
         durationMs: Date.now() - started, ipAddress: ip,
       });
       return ok({ success: r.success, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut });
     } catch (error) {
       await logAudit({
         userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
-        details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, error: String(error).slice(0, 300) }).slice(0, 900), ipAddress: ip,
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...instanceStamp, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, error: String(error).slice(0, 300) }).slice(0, 900), ipAddress: ip,
       });
       if (error instanceof ParamError) return fail(error.message, 400, 'INVALID_PARAMS');
       throw error;
