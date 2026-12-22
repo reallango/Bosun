@@ -23,7 +23,7 @@ trap cleanup EXIT HUP INT TERM
 
 pass=0; failn=0
 ok() { pass=$((pass + 1)); printf 'ok - %s\n' "$1"; }
-bad() { failn=$((failn + 1)); printf 'not ok - %s\n' "$1"; }
+bad() { failn=$((failn + 1)); printf 'not ok - %s\n' "$1"; [ -n "${out-}" ] && printf '  output: %s\n' "$(printf '%s' "$out" | tail -c 300 | tr '\n' '|')"; }
 check() { if "$@"; then ok "$DESC"; else bad "$DESC"; fi; }
 contains() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
 
@@ -51,7 +51,8 @@ $D image inspect busybox:latest >/dev/null 2>&1 || $D pull busybox:latest >/dev/
 
 settings="name=$P-own
 image=busybox:latest
-command=sleep 300"
+cmd=sleep
+cmd=300"
 out=$(ownrun container_create BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false)
 DESC='own create is stamped'; check contains "$out" 'DONE created'
 DESC='owner label is the caller'; check test "$($D inspect --format '{{index .Config.Labels "bosun.own.owner"}}' "$P-own")" = "$OWN"
@@ -72,7 +73,13 @@ for risky in 'privileged=true' 'network=host' 'volume=/etc:/x' 'volume=/var/run/
   out=$(ownrun container_create BOSUN_PARAM_settings="name=$P-risky
 image=busybox:latest
 $risky" BOSUN_PARAM_allow_risky=false)
-  DESC="risky create is refused ($risky)"; check contains "$out" 'Own mode does not act on privileged or risky objects'
+  case "$risky" in
+    volume=*)
+      DESC="risky create is refused ($risky)"
+      case "$out" in *'Own mode does not act on privileged or risky objects'*|*'own mode creates named volumes only (no host bind mounts)'*) ok "$DESC" ;; *) bad "$DESC" ;; esac ;;
+    *)
+      DESC="risky create is refused ($risky)"; check contains "$out" 'Own mode does not act on privileged or risky objects' ;;
+  esac
 done
 
 nl=$(printf '\n')
@@ -92,7 +99,8 @@ DESC='image-baked label is refused in full mode'; check contains "$out" 'carries
 
 settings="name=$P-lookalike
 image=busybox:latest
-command=sleep 300"
+cmd=sleep
+cmd=300"
 ownrun container_create BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
 lid=$($D inspect --format '{{index .Config.Labels "bosun.own.id"}}' "$P-lookalike")
 ownrun container_remove BOSUN_PARAM_name="$P-lookalike" >/dev/null
@@ -102,7 +110,8 @@ DESC='a lookalike planted after deletion is not controllable'; check refuse "$ou
 
 settings="name=$P-scan
 image=busybox:latest
-command=sleep 300"
+cmd=sleep
+cmd=300"
 ownrun container_create BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
 out=$(ownrun own_scan)
 DESC='scan reports the owned object'; check contains "$out" "$P-scan"
@@ -110,7 +119,8 @@ DESC='scan reports the forged object as tampered'; check contains "$out" '"tampe
 
 settings="name=$P-clean
 image=busybox:latest
-command=sleep 300"
+cmd=sleep
+cmd=300"
 run container_create BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestclean BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
 out=$(run own_cleanup BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestclean BOSUN_PARAM_instance=owntestclean BOSUN_PARAM_dry_run=true)
 DESC='cleanup dry run counts without removing'; check contains "$out" 'would remove 1'
@@ -125,6 +135,21 @@ if $D compose version >/dev/null 2>&1; then
     command: [\"sleep\", \"300\"]"
   out=$(ownrun stack_deploy BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_source=editor BOSUN_PARAM_yaml="$yaml" BOSUN_PARAM_env='' BOSUN_PARAM_repo=- BOSUN_PARAM_branch=- BOSUN_PARAM_file=- BOSUN_PARAM_pull=false BOSUN_PARAM_allow_risky=false BOSUN_PARAM_override='' BOSUN_PARAM_identity='')
   DESC='own stack deploy'; check contains "$out" "DONE deployed $P-stack"
+  objs=$($D ps -aq --filter "label=com.docker.compose.project=$P-stack" 2>/dev/null)
+  nets=$($D network ls -q --filter "label=com.docker.compose.project=$P-stack" 2>/dev/null)
+  out="containers: $objs networks: $nets"
+  DESC='own stack objects exist after deploy'; check test -n "$objs"
+  DESC='own stack network exists after deploy'; check test -n "$nets"
+  for c in $objs; do
+    out=$($D inspect --format '{{index .Config.Labels "bosun.own.id"}}|{{index .Config.Labels "bosun.own.owner"}}|{{index .Config.Labels "bosun.own.instance"}}|{{index .Config.Labels "bosun.own.stack"}}' "$c")
+    DESC="own stack container has the ownership labels ($c)"; check contains "$out" "$OWN"
+    DESC="own stack container has the stack label ($c)"; check contains "$out" "$P-stack"
+  done
+  for n in $nets; do
+    out=$($D inspect --format '{{index .Labels "bosun.own.id"}}|{{index .Labels "bosun.own.owner"}}|{{index .Labels "bosun.own.instance"}}|{{index .Labels "bosun.own.stack"}}' "$n")
+    DESC="own stack network has the ownership labels ($n)"; check contains "$out" "$OWN"
+    DESC="own stack network has the stack label ($n)"; check contains "$out" "$P-stack"
+  done
   for op in stop start restart; do
     out=$(ownrun stack_action BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_op="$op")
     DESC="own stack $op"; check contains "$out" "DONE $op: $P-stack"
