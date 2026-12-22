@@ -1,0 +1,143 @@
+#!/bin/sh
+# Live test of the docker.own feature against a real Docker daemon. It needs only a local daemon and a POSIX shell.
+# Every object is prefixed bosun-owntest- and removed by the trap. It refuses to run unless BOSUN_OWN_LIVE_TEST=1.
+set -u
+[ "${BOSUN_OWN_LIVE_TEST-}" = 1 ] || { echo 'set BOSUN_OWN_LIVE_TEST=1 to run the live docker.own test' >&2; exit 2; }
+S=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
+TMP=$(mktemp -d) || exit 1
+P=bosun-owntest
+OWN='apikey:owntest'
+ID=$(printf '0123456789abcdef0123456789abcdef')
+D=docker
+$D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
+$D ps >/dev/null 2>&1 || { echo 'Docker is not available' >&2; exit 1; }
+cleanup() {
+  for c in $($D ps -aq --filter "name=$P-" 2>/dev/null); do $D rm -f "$c" >/dev/null 2>&1; done
+  for n in $($D network ls -q --filter "name=$P-" 2>/dev/null); do $D network rm "$n" >/dev/null 2>&1; done
+  for v in $($D volume ls -q --filter "name=$P-" 2>/dev/null); do $D volume rm "$v" >/dev/null 2>&1; done
+  $D compose -p "$P-stack" down --remove-orphans --volumes >/dev/null 2>&1
+  $D image rm -f "$P-image" >/dev/null 2>&1
+  rm -rf "$TMP"
+}
+trap cleanup EXIT HUP INT TERM
+
+pass=0; failn=0
+ok() { pass=$((pass + 1)); printf 'ok - %s\n' "$1"; }
+bad() { failn=$((failn + 1)); printf 'not ok - %s\n' "$1"; }
+check() { if "$@"; then ok "$DESC"; else bad "$DESC"; fi; }
+contains() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
+
+compose_script() {
+  case "$1" in
+    container_create|container_recreate|container_update) cat "$S/lib/registry_login.sh" "$S/lib/unraid.sh" "$S/lib/identity.sh" "$S/lib/identity_audit.sh" "$S/lib/own.sh" ;;
+    stack_deploy|stack_action) cat "$S/lib/registry_login.sh" "$S/lib/unraid.sh" "$S/lib/identity.sh" "$S/lib/own.sh" "$S/lib/stackown.sh" ;;
+    stack_remove) cat "$S/lib/unraid.sh" "$S/lib/own.sh" "$S/lib/stackown.sh" ;;
+    own_scan|own_cleanup) cat "$S/lib/own.sh" ;;
+    container_remove|network_create|network_remove|volume_create|volume_remove) cat "$S/lib/unraid.sh" "$S/lib/own.sh" ;;
+    *) cat "$S/lib/unraid.sh" "$S/lib/own.sh" ;;
+  esac
+  cat "$S/$1.sh"
+}
+run() { # script, env assignments...
+  n=$1; shift
+  f="$TMP/run-$n.sh"
+  compose_script "$n" > "$f"
+  env "$@" sh "$f"
+}
+ownrun() { n=$1; shift; run "$n" BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntest "$@"; }
+refuse() { contains "$1" 'That object does not exist, or it is not yours to change'; }
+
+$D image inspect busybox:latest >/dev/null 2>&1 || $D pull busybox:latest >/dev/null 2>&1 || { echo 'busybox:latest is not available' >&2; exit 1; }
+
+settings="name=$P-own
+image=busybox:latest
+command=sleep 300"
+out=$(ownrun container_create BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false)
+DESC='own create is stamped'; check contains "$out" 'DONE created'
+DESC='owner label is the caller'; check test "$($D inspect --format '{{index .Config.Labels "bosun.own.owner"}}' "$P-own")" = "$OWN"
+DESC='id label has the Bosun shape'; check test "$($D inspect --format '{{index .Config.Labels "bosun.own.id"}}' "$P-own")" != ''
+out=$(ownrun container_remove BOSUN_PARAM_name="$P-own")
+DESC='own remove removes the caller object'; check contains "$out" 'DONE removed'
+
+$D create --name "$P-unlabelled" busybox:latest true >/dev/null
+out=$(ownrun container_remove BOSUN_PARAM_name="$P-unlabelled")
+DESC='unlabelled object is refused'; check refuse "$out"
+$D create --name "$P-other" --label "bosun.own.id=$ID" --label bosun.own.owner=user:other --label bosun.own.instance=owntest busybox:latest true >/dev/null
+out=$(ownrun container_remove BOSUN_PARAM_name="$P-other")
+DESC='another owner is refused'; check refuse "$out"
+out=$(ownrun container_remove BOSUN_PARAM_name="$P-missing")
+DESC='a missing object is refused'; check refuse "$out"
+
+for risky in 'privileged=true' 'network=host' 'volume=/etc:/x' 'volume=/var/run/docker.sock:/s' 'cap_add=SYS_ADMIN'; do
+  out=$(ownrun container_create BOSUN_PARAM_settings="name=$P-risky
+image=busybox:latest
+$risky" BOSUN_PARAM_allow_risky=false)
+  DESC="risky create is refused ($risky)"; check contains "$out" 'Own mode does not act on privileged or risky objects'
+done
+
+nl=$(printf '\n')
+$D create --name "$P-forged" --label "bosun.own.id=$ID" --label "bosun.own.owner=zzz${nl}bosun.own.owner=$OWN" --label bosun.own.instance=owntest busybox:latest true >/dev/null
+out=$(ownrun container_remove BOSUN_PARAM_name="$P-forged")
+DESC='newline-forged owner is refused'; check refuse "$out"
+
+mkdir -p "$TMP/img"
+printf 'FROM scratch\nLABEL bosun.own.id="%s"\n' "$ID" > "$TMP/img/Dockerfile"
+$D build -q -t "$P-image" "$TMP/img" >/dev/null 2>&1 || bad 'build the image-baked-label image'
+out=$(ownrun container_create BOSUN_PARAM_settings="name=$P-baked
+image=$P-image" BOSUN_PARAM_allow_risky=false)
+DESC='image-baked label is refused in own mode'; check contains "$out" 'carries bosun.own.* labels'
+out=$(run container_create BOSUN_PRINCIPAL_ID=user:1 BOSUN_PARAM_settings="name=$P-baked
+image=$P-image" BOSUN_PARAM_allow_risky=false)
+DESC='image-baked label is refused in full mode'; check contains "$out" 'carries bosun.own.* labels'
+
+settings="name=$P-lookalike
+image=busybox:latest
+command=sleep 300"
+ownrun container_create BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
+lid=$($D inspect --format '{{index .Config.Labels "bosun.own.id"}}' "$P-lookalike")
+ownrun container_remove BOSUN_PARAM_name="$P-lookalike" >/dev/null
+$D create --name "$P-lookalike2" --label "bosun.own.id=$lid" --label bosun.own.owner=user:other --label bosun.own.instance=owntest busybox:latest true >/dev/null
+out=$(ownrun container_remove BOSUN_PARAM_name="$P-lookalike2")
+DESC='a lookalike planted after deletion is not controllable'; check refuse "$out"
+
+settings="name=$P-scan
+image=busybox:latest
+command=sleep 300"
+ownrun container_create BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
+out=$(ownrun own_scan)
+DESC='scan reports the owned object'; check contains "$out" "$P-scan"
+DESC='scan reports the forged object as tampered'; check contains "$out" '"tampered":true'
+
+settings="name=$P-clean
+image=busybox:latest
+command=sleep 300"
+run container_create BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestclean BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
+out=$(ownrun own_cleanup BOSUN_PARAM_instance=owntestclean BOSUN_PARAM_dry_run=true)
+DESC='cleanup dry run counts without removing'; check contains "$out" 'would remove 1'
+DESC='cleanup dry run kept the container'; check test -n "$($D ps -aq --filter name=$P-clean)"
+out=$(ownrun own_cleanup BOSUN_PARAM_instance=owntestclean BOSUN_PARAM_dry_run=false)
+DESC='cleanup removes the owned container'; check contains "$out" 'removed 1'
+
+if $D compose version >/dev/null 2>&1; then
+  yaml="services:
+  web:
+    image: busybox:latest
+    command: [\"sleep\", \"300\"]"
+  out=$(ownrun stack_deploy BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_source=editor BOSUN_PARAM_yaml="$yaml" BOSUN_PARAM_env='' BOSUN_PARAM_repo=- BOSUN_PARAM_branch=- BOSUN_PARAM_file=- BOSUN_PARAM_pull=false BOSUN_PARAM_allow_risky=false BOSUN_PARAM_override='' BOSUN_PARAM_identity='')
+  DESC='own stack deploy'; check contains "$out" "DONE deployed $P-stack"
+  for op in stop start restart; do
+    out=$(ownrun stack_action BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_op="$op")
+    DESC="own stack $op"; check contains "$out" "DONE $op: $P-stack"
+  done
+  $D create --name "$P-stack-foreign" --label "com.docker.compose.project=$P-stack" --label "bosun.own.id=$ID" --label bosun.own.owner=user:other --label bosun.own.instance=owntest busybox:latest true >/dev/null
+  out=$(ownrun stack_action BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_op=start)
+  DESC='a foreign object in the project is refused'; check refuse "$out"
+  $D rm -f "$P-stack-foreign" >/dev/null 2>&1
+  out=$(ownrun stack_remove BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_volumes=false)
+  DESC='own stack remove'; check contains "$out" "DONE removed stack $P-stack"
+else
+  printf 'skip - docker compose is not available\n'
+fi
+
+printf '%s passed, %s failed\n' "$pass" "$failn"
+[ "$failn" = 0 ]

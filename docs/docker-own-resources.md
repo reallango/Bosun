@@ -141,3 +141,20 @@ risky container. `dry_run` reports what would go without changing anything.
 - **Images are shared.** Own mode can pull an image but not remove or prune one.
 - **Privileged is separate.** `docker.own` never implies `docker.privileged`, and a privileged or risky
   object is refused even when the caller owns it.
+
+## Live test
+
+`widgets/docker/scripts/tests/own-live.sh` runs the real host scripts against a local Docker daemon. It needs
+only `sh` and Docker (it pulls `busybox:latest` for the containers), uses throwaway `bosun-owntest-*` names,
+always cleans up with a trap, and refuses to run without `BOSUN_OWN_LIVE_TEST=1`. It covers the stamps, the
+identical refusals for other owners, unlabelled and missing objects, reserved labels, risky creates, a
+newline-forged label, an image baked with a `bosun.own.*` label (own and full mode), a lookalike planted after
+deletion, the scan's `tampered` row, cleanup dry and real runs, and a stack deploy/stop/start/remove with a
+foreign-object refusal (the stack part is skipped when the compose plugin is absent).
+
+```sh
+BOSUN_OWN_LIVE_TEST=1 sh widgets/docker/scripts/tests/own-live.sh
+```
+
+The opt-in wrapper `src/lib/widgets/docker-own-live.test.ts` runs the same script with `npx vitest run
+src/lib/widgets/docker-own-live.test.ts` when `BOSUN_OWN_LIVE_TEST=1`; CI has no Docker daemon, so it skips.
