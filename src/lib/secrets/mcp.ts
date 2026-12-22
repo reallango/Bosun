@@ -7,8 +7,8 @@ import type { TokenPayload } from '@/lib/auth/jwt';
 import type { CatalogTool, ToolResult } from '@/lib/mcp/types';
 import { errorResult, textResult } from '@/lib/mcp/format';
 import {
-  principalInfo, createSecret, listSecrets, listMyGroupSharing, deleteSecret, updateSecretExpiry, setSecretGroupShare,
-  SECRET_DEFAULT_CHARSET,
+  principalInfo, createSecret, listSecrets, listMyGroupSharing, deleteSecret, deleteSecretsByInstance, updateSecretExpiry,
+  setSecretGroupShare, SECRET_DEFAULT_CHARSET, SECRET_INSTANCE_PATTERN,
 } from './store';
 import { SECRET_DEFAULT_LENGTH, SECRET_MAX_LENGTH, SECRET_MIN_LENGTH, SecretError, secretHandle } from './generate';
 
@@ -21,12 +21,13 @@ export interface SecretToolDeps {
   listMyGroups: typeof listMyGroupSharing;
   update: typeof updateSecretExpiry;
   remove: typeof deleteSecret;
+  removeInstance: typeof deleteSecretsByInstance;
   share: typeof setSecretGroupShare;
 }
 
 const defaultDeps: SecretToolDeps = {
   create: createSecret, list: listSecrets, listMyGroups: listMyGroupSharing, update: updateSecretExpiry,
-  remove: deleteSecret, share: setSecretGroupShare,
+  remove: deleteSecret, removeInstance: deleteSecretsByInstance, share: setSecretGroupShare,
 };
 
 export function secretTools(): CatalogTool[] {
@@ -39,13 +40,15 @@ export function secretTools(): CatalogTool[] {
         + 'The value is never returned; use the handle as the "secret" argument of display_type. '
         + 'By default only the principal that created it may use it. An API key must pass server_id for every sink except server_provision (server.login), which may use a server-less secret or a server-limited secret for a new host when the caller can use secrets on that secret\'s server; a secret an API key can use elsewhere is always limited to one server. '
         + 'Pass use_group to share it with one permission group instead: every member of the group may use it, on the same terms as the creator, and needs server_id. '
-        + 'An API key can share a secret only with a group it belongs to.',
+        + 'An API key can share a secret only with a group it belongs to. '
+        + 'Pass instance to label it with a test-lab instance id: the label never changes who may use the secret, and secret_delete_instance removes every secret of one instance in a single call.',
       inputSchema: {
         type: 'object',
         properties: {
           name: { type: 'string', pattern: '^[a-z0-9][a-z0-9._/-]{0,119}$', description: 'Stable name, e.g. vm/test-win11/bosun-test.' },
           server_id: { type: 'string', minLength: 1, maxLength: 128, description: 'Limit the secret to this server. Required for an API key to be able to use it, and to share it with a group.' },
           use_group: { type: 'string', minLength: 1, maxLength: 200, description: 'Share the secret with this permission group (name or id). Implies group sharing and needs server_id. An API key can share only with a group it belongs to.' },
+          instance: { type: 'string', pattern: SECRET_INSTANCE_PATTERN, minLength: 1, maxLength: 64, description: 'Label the secret with a test-lab instance id (lower-case letters, digits, dot, underscore or dash, 1..64). A label only: it never changes who may use the secret.' },
           length: { type: 'integer', minimum: SECRET_MIN_LENGTH, maximum: SECRET_MAX_LENGTH, description: `Value length (default ${SECRET_DEFAULT_LENGTH}).` },
           charset: { type: 'string', enum: ['alnum', 'alnum_symbols'], description: `Characters to draw from (default ${SECRET_DEFAULT_CHARSET}).` },
           description: { type: 'string', maxLength: 500, description: 'What the secret is for.' },
@@ -62,8 +65,15 @@ export function secretTools(): CatalogTool[] {
     {
       kind: 'core', coreName: 'secret_list', name: 'secret_list',
       title: 'Secrets: list',
-      description: 'Names, descriptions, server scope, use policy, expiry state and timestamps of the secrets you may see. Values are never returned.',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: 'Names, descriptions, server scope, use policy, instance label, expiry state and timestamps of the secrets you may see. Values are never returned. '
+        + 'Pass instance to list only the secrets labelled with that test-lab instance id.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          instance: { type: 'string', pattern: SECRET_INSTANCE_PATTERN, minLength: 1, maxLength: 64, description: 'List only the secrets labelled with this instance id.' },
+        },
+        additionalProperties: false,
+      },
       annotations: { readOnlyHint: true, openWorldHint: false },
       routes: ['GET secrets'],
     },
@@ -130,6 +140,25 @@ export function secretTools(): CatalogTool[] {
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
       routes: ['DELETE secrets/[...name]'],
     },
+    {
+      kind: 'core', coreName: 'secret_delete_instance', name: 'secret_delete_instance',
+      title: 'Secrets: delete an instance\'s secrets',
+      description: 'Delete every secret labelled with one test-lab instance id in a single call, for teardown. '
+        + 'The usual rule applies to each secret: you may delete one you created (needs Generate and use secrets), or any secret with Manage and reveal secrets. '
+        + 'A secret you may not delete is left in place and only counted. The answer reports how many were deleted and how many were skipped; it never lists a secret you may not see. '
+        + 'The instance id is required, so this never deletes every secret. Send confirm: true.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          instance: { type: 'string', pattern: SECRET_INSTANCE_PATTERN, minLength: 1, maxLength: 64, description: 'The instance label whose secrets to delete. Required.' },
+          confirm: { type: 'boolean', description: 'Must be true.' },
+        },
+        required: ['instance'],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      routes: ['DELETE secrets'],
+    },
   ];
 }
 
@@ -159,6 +188,7 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
         const meta = await deps.create({
           principal: ctx.auth, ip: ctx.ip, name, serverId,
           useGroup: typeof args.use_group === 'string' && args.use_group.trim() ? args.use_group.trim() : undefined,
+          instance: args.instance,
           length: intArg(args, 'length', SECRET_MIN_LENGTH, SECRET_MAX_LENGTH),
           charset: args.charset === undefined ? undefined : args.charset,
           description: args.description,
@@ -173,7 +203,8 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
         );
       }
       case 'secret_list': {
-        const secrets = await deps.list(ctx.auth);
+        const instance = typeof args.instance === 'string' && args.instance.trim() ? args.instance.trim() : undefined;
+        const secrets = await deps.list(ctx.auth, { instance });
         const lines = secrets.map(s => {
           const where = s.server_id ? `server ${s.server_id}` : 'any server';
           const policy = s.use_by === 'creator' ? 'creator only'
@@ -183,7 +214,8 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
           const expires = !s.expires_at ? '' : s.expired
             ? `, expired ${s.expires_at}, deleted after ${s.purge_at}`
             : `, expires ${s.expires_at}`;
-          return `  ${s.name}  ${where}  ${policy}${cap}${expires}  ${s.length ?? '?'} chars${s.description ? `  ${s.description}` : ''}`;
+          const label = s.instance ? `, instance ${s.instance}` : '';
+          return `  ${s.name}  ${where}  ${policy}${cap}${expires}${label}  ${s.length ?? '?'} chars${s.description ? `  ${s.description}` : ''}`;
         });
         return textResult(lines.length ? lines.join('\n') : 'No secrets you may see.', { secrets });
       }
@@ -243,6 +275,17 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
         if (args.confirm !== true) return errorResult('Confirmation required: send confirm: true to delete the secret.');
         const meta = await deps.remove(requiredString(args, 'name'), ctx.auth, ctx.ip);
         return textResult(`Deleted secret ${meta.name}.`, { deleted: meta.name });
+      }
+      case 'secret_delete_instance': {
+        if (args.confirm !== true) return errorResult('Confirmation required: send confirm: true to delete every secret of the instance.');
+        const result = await deps.removeInstance(requiredString(args, 'instance'), ctx.auth, ctx.ip);
+        const skipped = result.skipped
+          ? ` ${result.skipped} secret(s) were left in place because you may not delete them.`
+          : '';
+        return textResult(
+          `Deleted ${result.deleted} secret(s) labelled ${result.instance}.${skipped}`,
+          { instance: result.instance, deleted: result.deleted, skipped: result.skipped },
+        );
       }
       default:
         return errorResult(`Unknown secret tool: ${tool.name}`);

@@ -7,8 +7,8 @@ import { notify } from '@/lib/notifications/store';
 import { decrypt } from '@/lib/crypto/keys';
 import {
   SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, DEFAULT_SECRET_SINKS, SecretError, setSecretGroupShare, setSecretSinkGrant,
-  createSecret, deleteSecret, isSecretSink, isoTimestamp, listMyGroupSharing, listSecrets, resolveSecretRef, revealSecret,
-  updateSecretExpiry,
+  createSecret, deleteSecret, deleteSecretsByInstance, isSecretSink, isoTimestamp, listMyGroupSharing, listSecrets,
+  resolveSecretRef, revealSecret, updateSecretExpiry,
 } from './store';
 
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'test-master-key-for-secret-store' }));
@@ -32,6 +32,7 @@ const bell = vi.mocked(notify);
 interface Row {
   id: string; name: string; value_enc: string; description: string | null; server_id: string | null;
   created_by: string; allowed_sinks: string; use_by: string; use_group_id: string | null;
+  instance_id?: string | null;
   max_uses: number | null; use_count: number;
   notify_on_use: number; expires_at: string | null; created_at: string; updated_at: string; last_used_at: string | null;
 }
@@ -60,7 +61,7 @@ beforeEach(() => {
   db.userGroups.length = 0;
   db.keyGroups.length = 0;
   vi.clearAllMocks();
-  permission.mockImplementation(async (p, perm) => p.role === 'admin' || (perm === 'secrets.use' || perm === 'secrets.manage'));
+  permission.mockImplementation(async (p, perm) => p.role === 'admin' || ['secrets.use', 'secrets.manage', 'secrets.import'].includes(perm));
   query.mockImplementation(async (sql: string, params?: unknown[]): Promise<any> => {
     const p = params ?? [];
     if (sql.includes('FROM servers WHERE id = ?')) {
@@ -100,6 +101,9 @@ beforeEach(() => {
       const ids = new Set(p.map(String));
       return { rows: [...db.secrets].filter(r => r.use_group_id && ids.has(r.use_group_id)).sort((a, b) => a.name.localeCompare(b.name)) };
     }
+    if (sql.includes('FROM secrets WHERE instance_id = ?')) {
+      return { rows: [...db.secrets].filter(r => r.instance_id === p[0]).sort((a, b) => a.name.localeCompare(b.name)) };
+    }
     if (sql.includes('FROM secrets WHERE name = ?')) {
       return { rows: db.secrets.filter(r => r.name === p[0]) };
     }
@@ -124,7 +128,7 @@ beforeEach(() => {
         id: String(p[0]), name: String(p[1]), value_enc: String(p[2]), description: p[3] as string | null,
         server_id: p[4] as string | null, created_by: String(p[5]), allowed_sinks: String(p[6]), use_by: String(p[7]),
         max_uses: p[8] as number | null, use_count: 0, notify_on_use: Number(p[9]), expires_at: p[10] as string | null,
-        use_group_id: p[11] as string | null,
+        use_group_id: p[11] as string | null, instance_id: (p[12] as string | null) ?? null,
         created_at: '2026-12-02 00:00:00', updated_at: '2026-12-02 00:00:00', last_used_at: null,
       });
       return { rows_affected: 1 };
@@ -269,6 +273,53 @@ describe('creator binding and API-key use', () => {
     const denial = auditCalls(AuditActions.SECRET_USE_DENIED)[0];
     expect(denial.details).toContain('server');
     expect(denial.details).not.toContain('Zq7!scoped-value');
+  });
+});
+
+describe('importing a value with secrets.import', () => {
+  it('refuses a value from an API key with only secrets.use, while generating still works', async () => {
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await expect(createSecret({ principal: apiKey, name: 'api/import/denied', value: 'Zq7!import-value', serverId: 'srv-1' }))
+      .rejects.toMatchObject({ status: 403, message: expect.stringContaining('Import secret values') });
+    expect(db.secrets).toHaveLength(0);
+
+    const meta = await createSecret({ principal: apiKey, name: 'api/import/generated', serverId: 'srv-1' });
+    expect(meta.length).toBeGreaterThan(0);
+    expect(db.secrets.map(r => r.name)).toEqual(['api/import/generated']);
+  });
+
+  it('accepts a value for the allowed server and refuses another server', async () => {
+    permission.mockImplementation(async (_p, perm, server) =>
+      perm === 'secrets.use' || (perm === 'secrets.import' && server === 'srv-1'));
+    await expect(createSecret({ principal: apiKey, name: 'api/import/ok', value: 'Zq7!import-value', serverId: 'srv-1' }))
+      .resolves.toMatchObject({ name: 'api/import/ok' });
+    await expect(createSecret({ principal: apiKey, name: 'api/import/other', value: 'Zq7!import-value', serverId: 'srv-2' }))
+      .rejects.toMatchObject({ status: 403, message: expect.stringContaining('Import secret values') });
+    expect(db.secrets.map(r => r.name)).toEqual(['api/import/ok']);
+  });
+
+  it('needs secrets.import for all servers when the secret has no server', async () => {
+    permission.mockImplementation(async (_p, perm, server) =>
+      perm === 'secrets.use' || (perm === 'secrets.import' && !server));
+    await expect(createSecret({ principal: apiKey, name: 'api/import/global', value: 'Zq7!import-value' }))
+      .resolves.toMatchObject({ name: 'api/import/global' });
+  });
+
+  it('leaves a signed-in user unchanged: only secrets.use is needed', async () => {
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await expect(createSecret({ principal: otherUser, name: 'user/import', value: 'Zq7!import-value', serverId: 'srv-1' }))
+      .resolves.toMatchObject({ name: 'user/import' });
+  });
+
+  it('audits an imported value with imported: true and a generated one without it', async () => {
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use' || perm === 'secrets.import');
+    await createSecret({ principal: apiKey, name: 'api/import/audit', value: 'Zq7!import-value', serverId: 'srv-1' });
+    const imported = auditCalls(AuditActions.SECRET_CREATE)[0];
+    expect(imported.details).toContain('"imported":true');
+    expect(imported.details).not.toContain('Zq7!import-value');
+
+    await createSecret({ principal: apiKey, name: 'api/import/audit-gen', serverId: 'srv-1' });
+    expect(auditCalls(AuditActions.SECRET_GENERATE)[0].details).not.toContain('imported');
   });
 });
 
@@ -607,6 +658,108 @@ describe('permissions and reveal', () => {
     permission.mockImplementation(async (_p, perm) => perm === 'secrets.manage');
     await deleteSecret('managed/own', otherUser);
     expect(auditCalls(AuditActions.SECRET_DELETE)[0].details).toContain('"deleted_as":"manager"');
+  });
+});
+
+describe('instance label', () => {
+  it('stores the label, returns it and never changes the use policy', async () => {
+    const meta = await make('inst/one', 'Zq7!inst-value', { instance: 'lab-a' });
+    expect(meta.instance).toBe('lab-a');
+    expect(meta.use_by).toBe('creator');
+    expect(db.secrets[0].instance_id).toBe('lab-a');
+    const list = await listSecrets(user);
+    expect(list[0].instance).toBe('lab-a');
+    expect(JSON.stringify(list)).not.toContain('Zq7!inst-value');
+  });
+
+  it('leaves a secret without a label unlabelled', async () => {
+    const meta = await make('inst/none');
+    expect(meta.instance).toBeNull();
+    expect(db.secrets[0].instance_id).toBeNull();
+  });
+
+  it('accepts a 64-character label', async () => {
+    const label = 'a'.repeat(64);
+    const meta = await make('inst/long', 'Zq7!long-value', { instance: label });
+    expect(meta.instance).toBe(label);
+  });
+
+  it.each(['Lab-A', '-lab', '.lab', 'lab a', 'lab/a', 'lab:a', 'a'.repeat(65)])('refuses the label %s', async value => {
+    await expect(createSecret({ principal: user, name: 'inst/bad', instance: value })).rejects.toMatchObject({ status: 400 });
+    expect(db.secrets).toHaveLength(0);
+  });
+
+  it('lists only one instance and never names the other', async () => {
+    await make('inst/a1', 'Zq7!a-value', { instance: 'lab-a' });
+    await make('inst/b1', 'Zq7!b-value', { instance: 'lab-b' });
+    const onlyA = await listSecrets(user, { instance: 'lab-a' });
+    expect(onlyA.map(s => s.name)).toEqual(['inst/a1']);
+    expect(JSON.stringify(onlyA)).not.toContain('inst/b1');
+    expect((await listSecrets(user)).map(s => s.name)).toEqual(['inst/a1', 'inst/b1']);
+  });
+
+  it('refuses an invalid filter instead of listing every secret', async () => {
+    await make('inst/x');
+    await expect(listSecrets(user, { instance: 'Not Valid' })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('deletes one instance, counts what it may not delete and leaves other instances alone', async () => {
+    await createSecret({ principal: otherUser, name: 'inst/own', value: 'Zq7!own-value', instance: 'lab-a' });
+    await createSecret({ principal: user, name: 'inst/not-mine', value: 'Zq7!not-mine-value', instance: 'lab-a' });
+    await make('inst/elsewhere', 'Zq7!elsewhere-value', { instance: 'lab-b' });
+    permission.mockImplementation(async (p, perm) => p.role === 'admin' || perm === 'secrets.use');
+
+    const result = await deleteSecretsByInstance('lab-a', otherUser);
+
+    expect(result).toEqual({ instance: 'lab-a', deleted: 1, skipped: 1 });
+    expect(JSON.stringify(result)).not.toContain('inst/not-mine');
+    expect(db.secrets.map(r => r.name)).toEqual(['inst/not-mine', 'inst/elsewhere']);
+    const entries = auditCalls(AuditActions.SECRET_DELETE);
+    expect(entries).toHaveLength(1);
+    expect(JSON.parse(entries[0].details ?? '{}')).toMatchObject({
+      name: 'inst/own', deleted_as: 'creator', instance_id: 'lab-a', length: 'Zq7!own-value'.length,
+    });
+    expect(entries[0].details).not.toContain('Zq7!own-value');
+  });
+
+  it('deletes as a manager when the caller holds secrets.manage', async () => {
+    await createSecret({ principal: otherUser, name: 'inst/managed', value: 'Zq7!managed-value', instance: 'lab-a' });
+    const manager = token('operator', 'user-3', 'session');
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.manage');
+    const result = await deleteSecretsByInstance('lab-a', manager);
+    expect(result).toEqual({ instance: 'lab-a', deleted: 1, skipped: 0 });
+    expect(auditCalls(AuditActions.SECRET_DELETE)[0].details).toContain('"deleted_as":"manager"');
+    expect(db.secrets).toHaveLength(0);
+  });
+
+  it.each([undefined, null, ''])('refuses to delete every secret when the instance is %s', async value => {
+    await make('inst/keep', 'Zq7!keep-value', { instance: 'lab-a' });
+    await expect(deleteSecretsByInstance(value, user)).rejects.toMatchObject({ status: 400 });
+    expect(db.secrets).toHaveLength(1);
+  });
+
+  it('carries instance_id in the create, use, use_denied, update and expire audit entries', async () => {
+    await make('inst/audit', 'Zq7!audit-value', { instance: 'lab-a', serverId: 'srv-1', expiresInHours: 1 });
+    expect(JSON.parse(auditCalls(AuditActions.SECRET_CREATE)[0].details ?? '{}').instance_id).toBe('lab-a');
+
+    await resolveSecretRef('inst/audit', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user });
+    expect(JSON.parse(auditCalls(AuditActions.SECRET_USE)[0].details ?? '{}').instance_id).toBe('lab-a');
+
+    await resolveSecretRef('inst/audit', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: otherUser }).catch(() => undefined);
+    expect(JSON.parse(auditCalls(AuditActions.SECRET_USE_DENIED)[0].details ?? '{}').instance_id).toBe('lab-a');
+
+    await updateSecretExpiry('inst/audit', null, user);
+    expect(JSON.parse(auditCalls(AuditActions.SECRET_UPDATE)[0].details ?? '{}').instance_id).toBe('lab-a');
+
+    db.secrets[0].expires_at = sqlTime(Date.now() - 8 * 86_400_000);
+    await listSecrets(user);
+    expect(JSON.parse(auditCalls(AuditActions.SECRET_EXPIRE)[0].details ?? '{}').instance_id).toBe('lab-a');
+    expect(auditCalls(AuditActions.SECRET_EXPIRE)[0].details).not.toContain('Zq7!audit-value');
+  });
+
+  it('leaves instance_id out of the audit details of an unlabelled secret', async () => {
+    await make('inst/plain', 'Zq7!plain-value');
+    expect(auditCalls(AuditActions.SECRET_CREATE)[0].details).not.toContain('instance_id');
   });
 });
 

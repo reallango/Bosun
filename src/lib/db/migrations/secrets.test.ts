@@ -34,8 +34,8 @@ describe('secrets migration', () => {
   it('is the secrets migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(37);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(44);
-    expect(SCHEMA_VERSION).toBe(44);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(45);
+    expect(SCHEMA_VERSION).toBe(45);
   });
 
   it('adds an optional expiry in V38', () => {
@@ -53,6 +53,16 @@ describe('secrets migration', () => {
     expect(sharingSql).toContain('ALTER TABLE secrets ADD COLUMN use_group_id TEXT');
     expect(sharingSql).toContain('CREATE INDEX IF NOT EXISTS idx_secrets_use_group ON secrets(use_group_id)');
     expect(sharingSql).not.toContain('DROP TABLE');
+  });
+
+  it('adds one optional instance label in V45 without rebuilding the table', () => {
+    const label = MIGRATIONS.find(m => m.name === 'secret_instance');
+    expect(label).toBeDefined();
+    expect(label!.version).toBe(45);
+    const labelSql = label!.statements.join('\n');
+    expect(labelSql).toContain('ALTER TABLE secrets ADD COLUMN instance_id TEXT');
+    expect(labelSql).toContain('CREATE INDEX IF NOT EXISTS idx_secrets_instance ON secrets(instance_id)');
+    expect(labelSql).not.toContain('DROP TABLE');
   });
 
   it('creates the secrets table with encrypted values and a unique name', () => {
@@ -108,6 +118,34 @@ describeIfSqlite('V44 secret_group_sharing migration', () => {
       { name: 'old/one', use_by: 'creator', use_group_id: null },
     ]);
     expect(() => db.exec("UPDATE secrets SET use_by = 'group' WHERE id = 's1'")).toThrow(/CHECK constraint failed/);
+    db.close();
+  });
+});
+
+describeIfSqlite('V45 secret_instance migration', () => {
+  it('adds the column and index to a fresh database', () => {
+    const db = open();
+    applyFrom(db, 1, 45);
+    expect(columns(db, 'secrets')).toContain('instance_id');
+    expect(indexes(db, 'secrets')).toContain('idx_secrets_instance');
+    db.close();
+  });
+
+  it('adds the column to a database migrated from V44 and leaves existing rows unlabelled', () => {
+    const db = open();
+    applyFrom(db, 1, 44);
+    expect(columns(db, 'secrets')).not.toContain('instance_id');
+    db.exec("INSERT INTO servers (id, name, hostname, ssh_user, platform) VALUES ('srv-1', 'one', 'one.test', 'root', 'linux')");
+    db.exec(`INSERT INTO secrets (id, name, value_enc, created_by, use_by)
+      VALUES ('s1', 'old/one', 'enc', '{"type":"user","id":"u1","name":"alice"}', 'creator')`);
+
+    applyFrom(db, 45, 45);
+
+    expect(columns(db, 'secrets')).toContain('instance_id');
+    expect(indexes(db, 'secrets')).toContain('idx_secrets_instance');
+    expect(db.prepare('SELECT name, instance_id FROM secrets').all()).toEqual([{ name: 'old/one', instance_id: null }]);
+    db.exec("UPDATE secrets SET instance_id = 'lab-a' WHERE id = 's1'");
+    expect(db.prepare("SELECT instance_id FROM secrets WHERE name = 'old/one'").get()).toEqual({ instance_id: 'lab-a' });
     db.close();
   });
 });

@@ -23,6 +23,7 @@ import { provisionLoginSource, resolveProvisionLogin } from '@/lib/ssh/provision
 import { parseProvisionKeysInput } from '@/lib/ssh/provision-keys-input';
 import { execScript } from '@/lib/collect/windows';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
+import { instanceDetail, instanceIdProblem } from '@/lib/audit/instance';
 import { findAdapter, getAdapter } from './registry';
 import { readOsFile } from './loader';
 import { unknownPlatformMessage, validatePlatformInput } from './platforms';
@@ -469,6 +470,9 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
 
   try {
     const body = parsedBody ?? await request.json();
+    const instanceProblem = instanceIdProblem(body.instance_id);
+    if (instanceProblem) return fail(instanceProblem, 'VALIDATION_ERROR', 400);
+    const instanceId: string | null = typeof body.instance_id === 'string' ? body.instance_id : null;
     let {
       hostname,
       port = 22,
@@ -707,7 +711,7 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
 
     await rqlite.execute(
       'INSERT INTO audit_log (id, user_id, action, category, details, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ steps, service_account: privilegedAccount, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null, admin_password_secret: adminPasswordSecret }), now],
+      [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ ...instanceDetail(instanceId), steps, service_account: privilegedAccount, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null, admin_password_secret: adminPasswordSecret }), now],
     );
 
     return NextResponse.json({

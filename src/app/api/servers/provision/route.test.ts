@@ -314,3 +314,27 @@ describe('POST /api/servers/provision administrator password from a secret handl
     expect(String(auditCall()?.params?.[4])).toContain('"admin_password_secret":null');
   });
 });
+
+describe('POST /api/servers/provision instance label', () => {
+  const auditEntry = () => h.calls.find(c => c.kind === 'execute' && c.sql?.startsWith('INSERT INTO audit_log'));
+  const auditDetails = () => JSON.parse(String(auditEntry()?.params?.[4]));
+
+  it('stamps the instance id on the audit entry of the run', async () => {
+    const res = await provision(body({ instance_id: 'lab-a' }));
+    expect(res.status).toBe(200);
+    expect(auditDetails()).toMatchObject({ instance_id: 'lab-a', platform: 'windows' });
+  });
+
+  it('adds nothing when no instance id is given', async () => {
+    await provision(body());
+    expect(auditDetails()).not.toHaveProperty('instance_id');
+  });
+
+  it('refuses a malformed instance id before touching the host', async () => {
+    const res = await provision(body({ instance_id: 'Lab A' }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(auditEntry()).toBeUndefined();
+    expect(h.calls.filter(c => c.kind === 'exec' || c.kind === 'execWithKey')).toEqual([]);
+  });
+});

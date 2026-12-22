@@ -5,6 +5,7 @@
  */
 import type { ParamSpec, WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { CATALOG } from '@/lib/permissions/catalog';
+import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 import { targetLabel } from '@/lib/widgets/runtime/resources';
 import { FILES_PERMISSIONS } from '@/lib/transfer/files-package';
 
@@ -88,12 +89,12 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
       },
       post: {
         operationId: 'createSecret', summary: 'Create a secret and get a handle', tags: ['Secrets'],
-        description: 'Generates a value (no `value`) or stores one entered by a person, encrypted with the master key, and returns only `{ handle, name, length }`. A value is never returned by any API-key or MCP path. `use_by: "any_with_permission"` lets other principals (including API keys) use the secret and requires `server_id`; the default `creator` binds it to the caller. Only a signed-in user may set `any_with_permission`. `use_group` (a permission group name or id) shares the secret with that one group instead, and also requires `server_id`; every member of the group may then use it on the same terms as the creator. An API key can share a secret only with a group it belongs to. `expires_in_hours` (1..8760) sets an expiry; an expired secret is refused at once and kept for a 7-day grace period before it is purged.',
+        description: 'Generates a value (no `value`) or stores one entered by a person, encrypted with the master key, and returns only `{ handle, name, length }`. A value is never returned by any API-key or MCP path. An API key that supplies `value` needs the `secrets.import` permission for the secret\'s scope in addition to `secrets.use`; a signed-in user needs only `secrets.use`. `use_by: "any_with_permission"` lets other principals (including API keys) use the secret and requires `server_id`; the default `creator` binds it to the caller. Only a signed-in user may set `any_with_permission`. `use_group` (a permission group name or id) shares the secret with that one group instead, and also requires `server_id`; every member of the group may then use it on the same terms as the creator. An API key can share a secret only with a group it belongs to. `expires_in_hours` (1..8760) sets an expiry; an expired secret is refused at once and kept for a 7-day grace period before it is purged.',
         requestBody: { required: true, content: { 'application/json': { schema: {
           type: 'object', required: ['name'], additionalProperties: false, properties: {
             name: { type: 'string', pattern: '^[a-z0-9][a-z0-9._/-]{0,119}$' },
             server_id: { type: 'string', description: 'Limit the secret to this server. Required when an API key may use it.' },
-            value: { type: 'string', maxLength: 2000, description: 'A value entered by a person. Omit it to generate one.' },
+            value: { type: 'string', maxLength: 2000, description: 'A value entered by a person. Omit it to generate one. An API key needs the secrets.import permission to supply it.' },
             length: { type: 'integer', minimum: 12, maximum: 128, description: 'Generated value length (default 20).' },
             charset: { type: 'string', enum: ['alnum', 'alnum_symbols'], description: 'Generated value charset (default alnum_symbols).' },
             description: { type: 'string', maxLength: 500 },
@@ -311,6 +312,9 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
       const props: Json = { ...(names.length ? { params: { type: 'object', ...(requiredNames.length ? { required: requiredNames } : {}), additionalProperties: false, properties: Object.fromEntries(names.map(n => [n, paramSchema(a.params[n])])) } } : {}) };
       if (a.confirm || a.kind === 'power') props.confirm = { type: 'boolean', enum: [true], description: a.confirm ? 'Must be true: this action asks for confirmation in the widget' : 'Must be true: the server will restart and this action is logged' };
       if (a.kind === 'script') props.widgetId = { type: 'string', description: 'The widget (instance) whose settings the action reads, when it uses any' };
+      if (a.kind === 'script' || a.kind === 'command' || a.kind === 'power') {
+        props.instance_id = { type: 'string', pattern: INSTANCE_ID_PATTERN, minLength: 1, maxLength: 64, description: 'Optional test-lab instance id, stamped on the audit entries of this run. A label only: it changes no permission.' };
+      }
       const required = [...(requiredNames.length ? ['params'] : []), ...((a.confirm || a.kind === 'power') ? ['confirm'] : [])];
       const permissionLabel = w.permissionLabels[a.permission] ?? CATALOG.find(d => d.id === a.permission)?.label ?? a.permission;
       paths[`/api/servers/{serverId}/widget-actions/${w.type}/${a.id}`] = {

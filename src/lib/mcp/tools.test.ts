@@ -114,6 +114,7 @@ describe('MCP core tools', () => {
       'update_status', 'notifications_list',
       'display_screenshot', 'display_click', 'display_move', 'display_scroll', 'display_type', 'display_key',
       'secret_generate', 'secret_list', 'secret_groups', 'secret_update', 'secret_share', 'secret_delete',
+      'secret_delete_instance',
     ]);
   });
 
