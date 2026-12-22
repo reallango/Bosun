@@ -8,8 +8,8 @@ describe('the oidc_identities migration', () => {
   it('is the latest migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(43);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(43);
-    expect(SCHEMA_VERSION).toBe(43);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBeGreaterThanOrEqual(43);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(43);
     expect(MIGRATIONS.filter(m => m.version === 43)).toHaveLength(1);
   });
 

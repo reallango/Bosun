@@ -1289,6 +1289,15 @@ const V43_OIDC_IDENTITIES: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_oidc_identities_user ON oidc_identities(user_id)`,
 ];
 
+// ---- Version 44: share a secret with one permission group ----
+// `use_by` keeps its CHECK ('creator', 'any_with_permission') and a group-shared row stores 'creator', so an older
+// build fails closed (creator only) instead of letting everyone in. The group is checked at every use, so removing a
+// principal from the group takes effect at once.
+const V44_SECRET_GROUP_SHARING: string[] = [
+    `ALTER TABLE secrets ADD COLUMN use_group_id TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_secrets_use_group ON secrets(use_group_id)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1341,6 +1350,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 41, name: 'explicit_default_level', statements: V41_EXPLICIT_DEFAULT_LEVEL },
     { version: 42, name: 'cross_server_transfers', statements: V42_TRANSFERS },
     { version: 43, name: 'oidc_identities', statements: V43_OIDC_IDENTITIES },
+    { version: 44, name: 'secret_group_sharing', statements: V44_SECRET_GROUP_SHARING },
 ];
 
 /** The schema version this build expects. */

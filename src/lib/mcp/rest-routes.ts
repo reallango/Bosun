@@ -89,6 +89,7 @@ export const ROUTE_MODULES: Record<string, RouteLoader> = {
   "settings/smtp": () => import("@/app/api/settings/smtp/route"),
   "settings/smtp/test": () => import("@/app/api/settings/smtp/test/route"),
   "settings/wol": () => import("@/app/api/settings/wol/route"),
+  "secret-groups": () => import("@/app/api/secret-groups/route"),
   "ssh-keys/[keyId]": () => import("@/app/api/ssh-keys/[keyId]/route"),
   "ssh-keys/generate": () => import("@/app/api/ssh-keys/generate/route"),
   "ssh-keys": () => import("@/app/api/ssh-keys/route"),
