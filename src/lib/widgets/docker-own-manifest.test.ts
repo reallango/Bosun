@@ -62,4 +62,9 @@ describe('the Docker package own permission', () => {
     expect(spec.ownership).toEqual({ scan: 'own_scan', remove: 'own_remove', intervalSec: 300 });
     expect(spec.datasets.own_report).toMatchObject({ runtime: 'ownership', permission: 'docker.view' });
   });
+
+  it('runs the ownership scan and the instance cleanup as the privileged service account', () => {
+    expect(spec.scripts.own_scan).toMatchObject({ as: 'service', linux: 'scripts/own_scan.sh' });
+    expect(spec.scripts.own_cleanup).toMatchObject({ as: 'service', linux: 'scripts/own_cleanup.sh' });
+  });
 });

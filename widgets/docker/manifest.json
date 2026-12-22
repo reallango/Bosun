@@ -1261,8 +1261,13 @@
             "linux": "scripts/identity_examples.sh"
           },
           "own_scan": {
-            "as": "shell",
+            "as": "service",
             "timeoutSec": 120,
+            "include": {
+              "linux": [
+                "scripts/lib/own.sh"
+              ]
+            },
             "linux": "scripts/own_scan.sh",
             "params": {}
           },
@@ -1300,7 +1305,7 @@
               ]
             },
             "linux": "scripts/own_cleanup.sh",
-            "as": "shell",
+            "as": "service",
             "timeoutSec": 300
           },
           "own_dismiss": {

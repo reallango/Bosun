@@ -27,10 +27,22 @@ or labelled for another principal, so it does not reveal whether an object exist
 owner label differs from Bosun's record is reported as `tampered`, and a second live object with the same
 label id as a live one is reported as `conflict`; neither changes the original.
 
+Each of the three labels is read on its own (never by parsing line-oriented `docker inspect` output), and
+each value is validated strictly: the id is 32 lowercase hex characters, the owner is a bare user id or
+`user:`/`apikey:` plus at most 128 characters of `[A-Za-z0-9_.-]`, and the instance matches the core
+instance pattern. A bosun.own.* label that is invalid, incomplete, contains a control character (newline,
+CR, tab) or has an unexpected key marks the object **tampered**: own mode refuses it with the same message
+as an unowned object, and the report shows it as `tampered`. That closes a newline-injection forgery where
+a label value such as `zzz\nbosun.own.owner=apikey:<id>` used to add a second line to the inspect output.
+
 The `bosun.own.` prefix is reserved. A container create, edit, recreate or stack YAML that supplies a label
 with that prefix is rejected for every principal. Bosun adds its own labels after the user's, because Docker
 keeps the last duplicate label. On a recreate, the edit form does not echo `bosun.own.*` back, and the
-recreate script copies the old object's values, so id, owner and instance never change.
+recreate script copies the old object's values, so id, owner and instance never change. An **image** that
+carries any `bosun.own.*` label is refused for every principal (own mode or full permission) by container
+create, recreate and update, restore and stack deploy, because Docker merges the image's labels into the
+container and the container would look owned. The scan treats a label whose value is exactly the image's as
+the image's label, not the container's, so such a container is never reported as owned.
 
 Unraid's own recreate is safe: `lib/unraid.sh` writes every `bosun.*` label into the dockerMan template as a
 hidden `Type="Label"` row, so Unraid puts them back when it recreates the container.
@@ -66,9 +78,10 @@ container, network and volume Bosun has seen on a server: `active`, `unowned`, `
 `conflict` or `tampered`, with owner, instance, image and stack filters. Unlabelled objects (including
 Bosun's own and other infrastructure containers) appear as `unowned`; hide them with the status filter.
 
-The poller (leader only) runs `own_scan.sh` every five minutes. It is read-only, needs one SSH round trip,
-and returns only the `bosun.own.*` labels, the compose project label, the image and the privileged/risky
-flags. Core reconciles the result by label id, so a rename or a recreate (including Unraid's) follows the
+The poller (leader only) runs `own_scan.sh` every five minutes as the privileged **service** account (the
+same account as the other Docker scripts; a non-admin shell account has no Docker access on a split-user
+host). It is read-only, needs one SSH round trip, and returns only the `bosun.own.*` labels, the compose
+project label, the image and the privileged/risky flags. `own_cleanup` also runs as the service account. Core reconciles the result by label id, so a rename or a recreate (including Unraid's) follows the
 object without depending on its name. A row not seen for three scans becomes `deleted`; history is pruned
 after 90 days.
 

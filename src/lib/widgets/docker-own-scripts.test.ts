@@ -9,23 +9,68 @@ import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
 const hasSh = process.platform !== 'win32' && spawnSync('sh', ['-c', 'exit 0']).status === 0;
 const script = dockerScriptText;
 
+// The label fixtures live in one directory per object, one file per label key, so a value can contain a newline, a CR or a
+// tab exactly like a forged Docker label. `labelq` answers the two inspect formats lib/own.sh uses: the key list and the
+// three values separated by \037.
+const LABELQ = `#!/bin/sh
+d=$1; fmt=$2
+case "$fmt" in
+  *'range $k'*)
+    [ -d "$d" ] || exit 0
+    for f in "$d"/*; do [ -f "$f" ] && basename "$f"; done ;;
+  *)
+    s=""; o=""; i=""
+    [ -f "$d/bosun.own.id" ] && s=$(cat "$d/bosun.own.id")
+    [ -f "$d/bosun.own.owner" ] && o=$(cat "$d/bosun.own.owner")
+    [ -f "$d/bosun.own.instance" ] && i=$(cat "$d/bosun.own.instance")
+    printf '%s\\037%s\\037%s' "$s" "$o" "$i" ;;
+esac`;
+const LABEL_CASE = `  *Labels*)
+    fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
+    case "$*" in image\\ inspect*) ldir="$IMGDIR" ;; *) ldir="$LABELSDIR" ;; esac
+    "$LABELQ" "$ldir" "$fmt" ;;
+`;
+
 let bin = '';
 let log = '';
+const labelsDir = () => path.join(bin, 'labels.d');
+const imageLabelsDir = () => path.join(bin, 'image-labels.d');
+/** Write `key=value` lines as one file per key (a key repeated keeps the last value, like Docker's label map). */
+const writeLabels = (text: string, dir = labelsDir()) => {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  for (const line of String(text).split('\n')) {
+    if (!line) continue;
+    const i = line.indexOf('=');
+    if (i < 0) continue;
+    fs.writeFileSync(path.join(dir, line.slice(0, i)), line.slice(i + 1));
+  }
+};
+const writeLabel = (key: string, value: string, dir = labelsDir()) => {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, key), value);
+};
 beforeEach(() => {
   bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-own-'));
   log = path.join(bin, 'calls.log');
   fs.writeFileSync(log, '');
-  describe('re-attach restore and the orphan sweep remover', () => {
+  fs.writeFileSync(path.join(bin, 'labelq'), LABELQ, { mode: 0o755 });
+  fs.mkdirSync(labelsDir(), { recursive: true });
+  fs.mkdirSync(imageLabelsDir(), { recursive: true });
+});
+
+describe('re-attach restore and the orphan sweep remover', () => {
     const restoreFake = (stack = 'proj') => {
-      fs.writeFileSync(path.join(bin, 'labels.txt'), '');
+      writeLabels('');
+      writeLabels('', imageLabelsDir());
       fs.writeFileSync(path.join(bin, 'facts.txt'), 'false|bridge||||0|0|0|0||\n');
       fake(`case "$*" in
   ps*) exit 0 ;;
   *'{$T :='*) tok=\${*#*:= \\"}; tok=\${tok%%\\"*}; printf '%s ID ${ID}\\n%s RUN false\\n%s IMG nginx:1\\n%s LBL com.docker.compose.project=${stack}\\n%s SHM 67108864\\n%s RPN no 0\\n' "$tok" "$tok" "$tok" "$tok" "$tok" "$tok" ;;
   *HostConfig.Privileged*) cat "${path.join(bin, 'facts.txt')}" ;;
   *'{{.State.Running}} {{.State.Restarting}}'*) echo 'true false' ;;
-  *Config.Labels*|*'range $k'*) cat "${path.join(bin, 'labels.txt')}" ;;
-  *Labels*) cat "${path.join(bin, 'labels.txt')}" ;;
+  'inspect --type container --format {{.Image}}'*) echo image1 ;;
+${LABEL_CASE}
   'inspect --type container --format {{.Id}} web-bosun-old') exit 1 ;;
   create*) echo ${NEW} ;;
   *) exit 0 ;;
@@ -55,8 +100,10 @@ esac`);
     });
 
     it.skipIf(!hasSh)('removes one orphaned volume after checking its labels on the host', () => {
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\n`);
       fake(`case "$*" in
-  'inspect --type volume --format '*) printf 'bosun.own.id=${'1'.repeat(32)}\\nbosun.own.owner=${OWN}\\n' ;;
+  ps*) exit 0 ;;
+${LABEL_CASE}
   *) exit 0 ;;
 esac`);
       const r = run('own_remove.sh', { kind: 'volume', name: 'data', owner: OWN, id: '1'.repeat(32) });
@@ -65,18 +112,19 @@ esac`);
     });
 
     it.skipIf(!hasSh)('never removes a risky container for the orphan sweep', () => {
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\n`);
       fake(`case "$*" in
-  'inspect --type container --format {{range $k'*) printf 'bosun.own.id=${'1'.repeat(32)}\\nbosun.own.owner=${OWN}\\n' ;;
+  ps*) exit 0 ;;
   *HostConfig.Privileged*) echo 'true|host||||0|0|0|0||' ;;
+${LABEL_CASE}
   *) exit 0 ;;
 esac`);
       const r = run('own_remove.sh', { kind: 'container', name: 'web', owner: OWN, id: '1'.repeat(32) });
       expect(r.error).toContain('privileged or risky');
       expect(calls().some((c) => c.startsWith('rm '))).toBe(false);
     });
-  });
-
 });
+
 afterEach(() => { fs.rmSync(bin, { recursive: true, force: true }); });
 
 const fake = (body: string) => fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> "$LOG"\n${body}\n`, { mode: 0o755 });
@@ -84,7 +132,10 @@ const calls = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
 const run = (file: string, params: Record<string, string> = {}, env: Record<string, string> = {}) => {
   const inv = buildScriptInvocation('linux', script(file), params);
   return parseScriptOutput(spawnSync('sh', ['-c', inv.command], {
-    input: inv.stdin, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, LOG: log, ...env },
+    input: inv.stdin, encoding: 'utf8', env: {
+      ...process.env, PATH: `${bin}:${process.env.PATH}`, LOG: log,
+      LABELQ: path.join(bin, 'labelq'), LABELSDIR: labelsDir(), IMGDIR: imageLabelsDir(), ...env,
+    },
   }).stdout);
 };
 
@@ -100,18 +151,21 @@ const RISKY_DENIED = 'Own mode does not act on privileged or risky objects';
 
 /** A fake docker whose inspect answers with these labels (and these risky facts). */
 const inspecting = (labels: string, facts = RISKY, extra = '') => {
-  fs.writeFileSync(path.join(bin, 'labels.txt'), labels);
+  writeLabels(labels);
   fs.writeFileSync(path.join(bin, 'facts.txt'), `${facts}\n`);
   fake(`case "$*" in
   ps*) exit 0 ;;
-  *'{$T :='*) tok=\${*#*:= \\"}; tok=\${tok%%\\"*}; printf '%s ID ${ID}\\n%s RUN false\\n%s IMG nginx:1\\n%s LBL bosun.own.id=${'1'.repeat(32)}\\n%s LBL bosun.own.owner=${OWN}\\n%s LBL bosun.own.instance=inst1\\n' "$tok" "$tok" "$tok" "$tok" "$tok" "$tok" ;;
+  *'{$T :='*) tok=\${*#*:= \\"}; tok=\${tok%%\\"*}; printf '%s ID ${ID}\\n%s RUN false\\n%s IMG nginx:1\\n%s LBL com.docker.compose.project=proj\\n%s SHM 67108864\\n%s RPN no 0\\n' "$tok" "$tok" "$tok" "$tok" "$tok" "$tok"
+    for k in bosun.own.id bosun.own.owner bosun.own.instance; do
+      [ -f "$LABELSDIR/$k" ] || continue
+      printf '%s LBL %s=%s\\n' "$tok" "$k" "$(cat "$LABELSDIR/$k")"
+    done ;;
   *HostConfig.Privileged*) cat "${path.join(bin, 'facts.txt')}" ;;
-  'inspect --type container --format {{.Id}} web-bosun-old') exit 1 ;;
   *'{{.State.Running}} {{.State.Restarting}}'*) echo 'true false' ;;
   *'{{.Name}}'*) echo /web ;;
-  image\\ inspect*) exit 0 ;;
-  *Config.Labels*|*'range $k'*) cat "${path.join(bin, 'labels.txt')}" ;;
-  *Labels*) cat "${path.join(bin, 'labels.txt')}" ;;
+  'inspect --type container --format {{.Image}}'*) echo image1 ;;
+  'inspect --type container --format {{.Id}} web-bosun-old') exit 1 ;;
+${LABEL_CASE}
   create*) echo ${NEW} ;;
   ${extra}
   *) exit 0 ;;
@@ -205,9 +259,10 @@ describe('own mode in the Docker scripts', () => {
     });
 
     it.skipIf(!hasSh)('refuses an image that carries bosun.own.* labels', () => {
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\n`, imageLabelsDir());
       fake(`case "$*" in
   ps*) exit 0 ;;
-  *Config.Labels*) printf 'bosun.own.id=${'1'.repeat(32)}\n' ;;
+${LABEL_CASE}
   *) exit 0 ;;
 esac`);
       const r = create(base);
@@ -273,18 +328,18 @@ esac`);
 
   describe('own cleanup', () => {
     const cleanupFake = () => {
-      fs.writeFileSync(path.join(bin, 'own.txt'), OWNER_LABEL);
-      fs.writeFileSync(path.join(bin, 'other.txt'), OTHER_LABEL);
+      writeLabels(OWNER_LABEL);
+      writeLabels(OTHER_LABEL, path.join(bin, 'labels-other.d'));
       fake(`case "$*" in
   'ps -aq --filter label=bosun.own.instance=inst1') printf 'c1\\nc2\\n' ;;
   'network ls -q --filter label=bosun.own.instance=inst1') echo n1 ;;
   'volume ls -q --filter label=bosun.own.instance=inst1') echo v1 ;;
-  *HostConfig.Privileged*c1) echo 'false|bridge||||0|0|0|0||' ;;
-  *HostConfig.Privileged*c2) echo 'false|bridge||||0|0|0|0||' ;;
-  'inspect --type container --format '*c1) cat "${path.join(bin, 'own.txt')}" ;;
-  'inspect --type container --format '*c2) cat "${path.join(bin, 'other.txt')}" ;;
-  'inspect --type network --format '*n1) cat "${path.join(bin, 'own.txt')}" ;;
-  'inspect --type volume --format '*v1) cat "${path.join(bin, 'own.txt')}" ;;
+  *HostConfig.Privileged*) echo 'false|bridge||||0|0|0|0||' ;;
+  'inspect --type container --format {{.Image}}'*) echo image1 ;;
+  *Labels*)
+    fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
+    case "$*" in image\\ inspect*) ldir="$IMGDIR" ;; *c2) ldir="${path.join(bin, 'labels-other.d')}" ;; *) ldir="$LABELSDIR" ;; esac
+    "$LABELQ" "$ldir" "$fmt" ;;
   *) exit 0 ;;
 esac`);
     };
@@ -324,37 +379,79 @@ esac`);
   describe('the ownership scan', () => {
     it.skipIf(!hasSh)('reports only Bosun\'s labels, the compose project, the image and the flags as JSON', () => {
       const sep = '\\037';
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\nbosun.own.instance=inst1\n`);
+      writeLabels(`bosun.own.id=${'2'.repeat(32)}\nbosun.own.owner=${OTHER}\n`, path.join(bin, 'labels-net.d'));
+      writeLabels('', path.join(bin, 'labels-vol.d'));
       fake(`case "$*" in
-  'ps -a --format {{.ID}}'*) echo c1 ;;
+  'ps -a --format {{.ID}}'*) printf 'c1\n' ;;
   'ps'|'ps '*) exit 0 ;;
   'network ls --format {{.ID}}'*) echo n1 ;;
   'volume ls --format {{.Name}}'*) echo v1 ;;
-  'inspect --type container --format '*) printf 'c1${sep}/web${sep}nginx:1${sep}false${sep}bridge${sep}${sep}${sep}${sep}0${sep}0${sep}0${sep}0${sep}${sep}${sep}${'1'.repeat(32)}${sep}${OWN}${sep}inst1${sep}proj\\n' ;;
-  'network inspect --type network --format '*) printf 'n1${sep}net1${sep}${'2'.repeat(32)}${sep}${OTHER}${sep}${sep}\\n' ;;
-  'volume inspect --type volume --format '*) printf 'v1${sep}${sep}${sep}${sep}\\n' ;;
+  'inspect --type container --format {{.Image}}'*) echo image1 ;;
+  'inspect --type container --format {{.Id}}'*) printf 'c1${sep}/web${sep}nginx:1${sep}image1${sep}false${sep}bridge${sep}${sep}${sep}${sep}0${sep}0${sep}0${sep}0${sep}${sep}${sep}proj\n' ;;
+  'network inspect --type network --format {{.Id}}'*) printf 'n1${sep}net1${sep}proj\n' ;;
+  'volume inspect --type volume --format {{.Name}}'*) printf 'v1${sep}proj\n' ;;
+  *Labels*)
+    fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
+    case "$*" in image\\ inspect*) ldir="$IMGDIR" ;; *n1) ldir="${path.join(bin, 'labels-net.d')}" ;; *v1) ldir="${path.join(bin, 'labels-vol.d')}" ;; *) ldir="$LABELSDIR" ;; esac
+    "$LABELQ" "$ldir" "$fmt" ;;
   *) exit 0 ;;
 esac`);
       const r = run('own_scan.sh');
       expect(r.error).toBeNull();
       const parsed = JSON.parse(r.lines.find((l) => l.trim().startsWith('{"objects"'))!) as { objects: Array<Record<string, unknown>> };
       expect(parsed.objects).toEqual(expect.arrayContaining([
-        expect.objectContaining({ kind: 'container', name: 'web', label_id: '1'.repeat(32), owner: OWN, instance: 'inst1', stack: 'proj', privileged: false, risky: false }),
-        expect.objectContaining({ kind: 'network', name: 'net1', label_id: '2'.repeat(32), owner: OTHER }),
-        expect.objectContaining({ kind: 'volume', name: 'v1', label_id: '', owner: '' }),
+        expect.objectContaining({ kind: 'container', name: 'web', label_id: '1'.repeat(32), owner: OWN, instance: 'inst1', stack: 'proj', privileged: false, risky: false, tampered: false }),
+        expect.objectContaining({ kind: 'network', name: 'net1', label_id: '2'.repeat(32), owner: OTHER, stack: 'proj', tampered: false }),
+        expect.objectContaining({ kind: 'volume', name: 'v1', label_id: '', owner: '', stack: 'proj', tampered: false }),
       ]));
+    });
+
+    it.skipIf(!hasSh)('reports a newline, CR, tab, over-long or duplicate-key label as tampered for every kind', () => {
+      const sep = '\\037';
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=zzz\nbosun.own.owner=apikey:attacker\n`);
+      writeLabel('bosun.own.owner', `zzz\nbosun.own.owner=apikey:attacker`, path.join(bin, 'labels-c.d'));
+      writeLabel('bosun.own.id', '1'.repeat(32), path.join(bin, 'labels-c.d'));
+      writeLabel('bosun.own.owner', OWN, path.join(bin, 'labels-n.d'));
+      writeLabel('bosun.own.extra', 'x', path.join(bin, 'labels-n.d'));
+      writeLabel('bosun.own.id', '1'.repeat(32), path.join(bin, 'labels-v.d'));
+      writeLabel('bosun.own.owner', `user:${'a'.repeat(200)}`, path.join(bin, 'labels-v.d'));
+      writeLabel('bosun.own.instance', 'Bad_Instance', path.join(bin, 'labels-v.d'));
+      fake(`case "$*" in
+  'ps -a --format {{.ID}}'*) printf 'c1\n' ;;
+  'ps'|'ps '*) exit 0 ;;
+  'network ls --format {{.ID}}'*) echo n1 ;;
+  'volume ls --format {{.Name}}'*) echo v1 ;;
+  'inspect --type container --format {{.Image}}'*) echo image1 ;;
+  'inspect --type container --format {{.Id}}'*) printf 'c1${sep}/web${sep}nginx:1${sep}image1${sep}false${sep}bridge${sep}${sep}${sep}${sep}0${sep}0${sep}0${sep}0${sep}${sep}${sep}\n' ;;
+  'network inspect --type network --format {{.Id}}'*) printf 'n1${sep}net1${sep}\n' ;;
+  'volume inspect --type volume --format {{.Name}}'*) printf 'v1${sep}\n' ;;
+  *Labels*)
+    fmt=''; for a in "$@"; do case "$a" in *'{'*) fmt=$a ;; esac; done
+    case "$*" in image\\ inspect*) ldir="$IMGDIR" ;; *c1) ldir="${path.join(bin, 'labels-c.d')}" ;; *n1) ldir="${path.join(bin, 'labels-n.d')}" ;; *v1) ldir="${path.join(bin, 'labels-v.d')}" ;; *) ldir="$LABELSDIR" ;; esac
+    "$LABELQ" "$ldir" "$fmt" ;;
+  *) exit 0 ;;
+esac`);
+      const r = run('own_scan.sh');
+      expect(r.error).toBeNull();
+      const parsed = JSON.parse(r.lines.find((l) => l.trim().startsWith('{"objects"'))!) as { objects: Array<Record<string, unknown>> };
+      for (const kind of ['container', 'network', 'volume']) {
+        expect(parsed.objects.find((o) => o.kind === kind)).toMatchObject({ tampered: true, label_id: '', owner: '' });
+      }
     });
   });
   describe('re-attach restore and the orphan sweep remover', () => {
     const restoreFake = (stack = 'proj') => {
-      fs.writeFileSync(path.join(bin, 'labels.txt'), '');
+      writeLabels('');
+      writeLabels('', imageLabelsDir());
       fs.writeFileSync(path.join(bin, 'facts.txt'), 'false|bridge||||0|0|0|0||\n');
       fake(`case "$*" in
   ps*) exit 0 ;;
   *'{$T :='*) tok=\${*#*:= \\"}; tok=\${tok%%\\"*}; printf '%s ID ${ID}\\n%s RUN false\\n%s IMG nginx:1\\n%s LBL com.docker.compose.project=${stack}\\n%s SHM 67108864\\n%s RPN no 0\\n' "$tok" "$tok" "$tok" "$tok" "$tok" "$tok" ;;
   *HostConfig.Privileged*) cat "${path.join(bin, 'facts.txt')}" ;;
   *'{{.State.Running}} {{.State.Restarting}}'*) echo 'true false' ;;
-  *Config.Labels*|*'range $k'*) cat "${path.join(bin, 'labels.txt')}" ;;
-  *Labels*) cat "${path.join(bin, 'labels.txt')}" ;;
+  'inspect --type container --format {{.Image}}'*) echo image1 ;;
+${LABEL_CASE}
   'inspect --type container --format {{.Id}} web-bosun-old') exit 1 ;;
   create*) echo ${NEW} ;;
   *) exit 0 ;;
@@ -384,8 +481,10 @@ esac`);
     });
 
     it.skipIf(!hasSh)('removes one orphaned volume after checking its labels on the host', () => {
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\n`);
       fake(`case "$*" in
-  'inspect --type volume --format '*) printf 'bosun.own.id=${'1'.repeat(32)}\\nbosun.own.owner=${OWN}\\n' ;;
+  ps*) exit 0 ;;
+${LABEL_CASE}
   *) exit 0 ;;
 esac`);
       const r = run('own_remove.sh', { kind: 'volume', name: 'data', owner: OWN, id: '1'.repeat(32) });
@@ -394,9 +493,11 @@ esac`);
     });
 
     it.skipIf(!hasSh)('never removes a risky container for the orphan sweep', () => {
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\nbosun.own.owner=${OWN}\n`);
       fake(`case "$*" in
-  'inspect --type container --format {{range $k'*) printf 'bosun.own.id=${'1'.repeat(32)}\\nbosun.own.owner=${OWN}\\n' ;;
+  ps*) exit 0 ;;
   *HostConfig.Privileged*) echo 'true|host||||0|0|0|0||' ;;
+${LABEL_CASE}
   *) exit 0 ;;
 esac`);
       const r = run('own_remove.sh', { kind: 'container', name: 'web', owner: OWN, id: '1'.repeat(32) });

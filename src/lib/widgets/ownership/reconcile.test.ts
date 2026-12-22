@@ -90,6 +90,18 @@ describe('ownership reconcile', () => {
     expect(byId(rows, LID)).toMatchObject({ owner: 'user:1', status: 'missing', missing_scans: 1 });
   });
 
+  it('reports an object the scan marked tampered as a tampered row, never as owned or unowned', () => {
+    const { rows } = run([], [container({ docker_id: 'd5', label_id: '', owner: '', tampered: true })]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: `tampered:${SERVER}:container:d5`, kind: 'container', name: 'web', docker_id: 'd5',
+      status: 'tampered', owner: null, note: expect.stringContaining('bosun.own.*'),
+    });
+    const again = run(rows as Row[], [container({ docker_id: 'd5', label_id: '', owner: '', tampered: true })], T0 + DEFAULT_SCAN_INTERVAL_MS);
+    expect(again.rows).toHaveLength(1);
+    expect(again.rows[0]).toMatchObject({ status: 'tampered', missing_scans: 0, last_seen: iso(T0 + DEFAULT_SCAN_INTERVAL_MS) });
+  });
+
   describe('re-attach suggestion', () => {
     const missing = (extra: Row = {}) => row({ status: 'active', last_seen: iso(T0 - 1000), ...extra });
     const suggest = (rows: Row[], objects: Obj[]) => run(rows, objects, T0).rows.find((r) => r.id === LID)!;

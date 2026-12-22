@@ -13,20 +13,57 @@
 own_prefix='bosun.own.'
 own_nl='
 '
+own_sep=$(printf '\037')
+own_cr=$(printf '\r')
+own_tab=$(printf '\t')
 
 own_mode() { [ -n "${BOSUN_OWN_PRINCIPAL-}" ]; }
 
-# "Not found" and "not yours" must be the same answer: own mode must never reveal that an object exists.
+# "Not found" and "not yours" must be the same answer: own mode must never reveal that an object exists. A tampered
+# object (an invalid, control-character or unexpected bosun.own.* label) gets the same answer as an unowned one.
 own_fail() { printf 'ERROR: %s\n' "$*"; exit 0; }
 own_refuse() { own_fail 'That object does not exist, or it is not yours to change'; }
 own_risky_refuse() { own_fail 'Own mode does not act on privileged or risky objects'; }
 
-# The identity values become label values (and command-line words), so they must be safe. The id is a user id or an
-# API key id such as `apikey:<uuid>`; the instance label follows the core instance_id pattern.
-own_identity_ok() {
-  case "${BOSUN_PRINCIPAL_ID-}" in ''|*[!A-Za-z0-9_.:@-]*) return 1 ;; esac
-  case "${BOSUN_OWN_INSTANCE-}" in '') return 0 ;; *[!a-z0-9._-]*) return 1 ;; esac
+# A label value is written to the object (and into command-line words), so a raw newline, CR, tab or any other control
+# character is never acceptable: docker inspect would print it across lines and a line-oriented reader could be forged.
+own_clean() {
+  case "$1" in *"$own_nl"*|*"$own_cr"*|*"$own_tab"*) return 1 ;; esac
+  printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]' && return 1
   return 0
+}
+
+# The label values have exactly the shape Bosun writes: a 32 hex id, a principal id (`user:<id>`, `apikey:<id>` or a bare
+# user id such as a UUID) and an instance id (the core instance_id pattern).
+own_valid_id() {
+  [ "${#1}" -eq 32 ] || return 1
+  case "$1" in *[!0-9a-f]*) return 1 ;; esac
+  return 0
+}
+own_valid_owner() {
+  own_clean "$1" || return 1
+  case "$1" in
+    apikey:*|user:*)
+      _ov=${1#*:}
+      [ "${#_ov}" -ge 1 ] && [ "${#_ov}" -le 128 ] || return 1
+      case "$_ov" in *[!A-Za-z0-9_.-]*) return 1 ;; esac ;;
+    *)
+      [ "${#1}" -ge 1 ] && [ "${#1}" -le 128 ] || return 1
+      case "$1" in *[!A-Za-z0-9_.-]*) return 1 ;; esac ;;
+  esac
+  return 0
+}
+own_valid_instance() {
+  own_clean "$1" || return 1
+  [ "${#1}" -ge 1 ] && [ "${#1}" -le 64 ] || return 1
+  case "$1" in [!a-z0-9]*|*[!a-z0-9._-]*) return 1 ;; esac
+  return 0
+}
+
+# The identity values become label values (and command-line words), so they must be safe and strictly shaped.
+own_identity_ok() {
+  own_valid_owner "${BOSUN_PRINCIPAL_ID-}" || return 1
+  [ -z "${BOSUN_OWN_INSTANCE-}" ] || own_valid_instance "$BOSUN_OWN_INSTANCE"
 }
 
 # A random 32 hex character id, unique per object.
@@ -45,97 +82,141 @@ own_stamp_args() {
   own_identity_ok || return 1
   OWN_ID=$(own_new_id)
   OWN_ARGS="--label=bosun.own.id=$OWN_ID"
-  [ -z "${BOSUN_PRINCIPAL_ID-}" ] || OWN_ARGS="$OWN_ARGS --label=bosun.own.owner=$BOSUN_PRINCIPAL_ID"
+  OWN_ARGS="$OWN_ARGS --label=bosun.own.owner=$BOSUN_PRINCIPAL_ID"
   [ -z "${BOSUN_OWN_INSTANCE-}" ] || OWN_ARGS="$OWN_ARGS --label=bosun.own.instance=$BOSUN_OWN_INSTANCE"
   return 0
 }
 
-# The bosun.own.* labels the image itself carries. Docker merges image labels into Config.Labels, so such a label must
-# never make a container look owned: a container whose only ownership label comes from its image counts as unlabelled.
-own_image_own_labels() { # image ref or id
-  [ -n "$1" ] || return 1
-  _iol=$($D image inspect --format '{{range $k,$v := .Config.Labels}}{{$k}}={{$v}}
-{{end}}' "$1" 2>/dev/null) || return 1
-  while IFS= read -r _ioline; do
-    case "$_ioline" in bosun.own.*) printf '%s\n' "$_ioline" ;; esac
-  done <<EOS
-$_iol
-EOS
-}
-
-own_container_image_own_labels() { # container name
-  _oimg=$($D inspect --type container --format '{{.Image}}' "$1" 2>/dev/null) || return 1
-  own_image_own_labels "$_oimg"
-}
-
-# The labels of a restore: the admin action `own_restore` passes the row's id/owner/instance, which core took from
-# `owned_objects`; this validates their shape and never accepts a caller-supplied label set.
-own_restore_args() {
-  OWN_ARGS=''; OWN_ID=''
-  _rid=${BOSUN_PARAM_restore_id-}; _rowner=${BOSUN_PARAM_restore_owner-}; _rinst=${BOSUN_PARAM_restore_instance-}
-  case "$_rid" in ''|*[!0-9a-f]*) return 1 ;; esac
-  [ "${#_rid}" -eq 32 ] || return 1
-  case "$_rowner" in ''|*[!A-Za-z0-9_.:@-]*) return 1 ;; esac
-  case "$_rinst" in '') ;; *[!a-z0-9._-]*) return 1 ;; esac
-  OWN_ID=$_rid
-  OWN_ARGS="--label=bosun.own.id=$_rid --label=bosun.own.owner=$_rowner"
-  [ -z "$_rinst" ] || OWN_ARGS="$OWN_ARGS --label=bosun.own.instance=$_rinst"
-  return 0
-}
-
-# The labels of one object, one `key=value` per line. Status 1 when it does not exist. For a container, a bosun.own.*
-# label whose key and value are also on the image is dropped (it is the image's label, not this container's).
-own_labels() { # kind, name
-  _ok=$1; _on=$2
-  case "$_ok" in
-    container) _ofmt='{{range $k,$v := .Config.Labels}}{{$k}}={{$v}}
-{{end}}' ;;
-    network|volume) _ofmt='{{range $k,$v := .Labels}}{{$k}}={{$v}}
-{{end}}' ;;
+# The label keys of one object, one per line. Docker's label keys cannot contain a newline, so this list is safe to read
+# line by line; an unexpected bosun.own.* key in it marks the object as tampered.
+own_label_keys() { # kind, name
+  case "$1" in
+    container) _okfmt='{{range $k,$v := .Config.Labels}}{{$k}}{{"\n"}}{{end}}' ;;
+    network|volume) _okfmt='{{range $k,$v := .Labels}}{{$k}}{{"\n"}}{{end}}' ;;
     *) return 2 ;;
   esac
-  _ol=$($D inspect --type "$_ok" --format "$_ofmt" "$_on" 2>/dev/null) || return 1
-  case "$_ol" in *bosun.own.*) _has_own=1 ;; *) _has_own=0 ;; esac
-  if [ "$_ok" = container ] && [ "$_has_own" = 1 ]; then
-    _oil=$(own_container_image_own_labels "$_on" 2>/dev/null) || _oil=''
-    if [ -n "$_oil" ]; then
-      _okept=''
-      while IFS= read -r _oline; do
-        case "$_oline" in
-          bosun.own.*) case "$own_nl$_oil$own_nl" in *"$own_nl$_oline$own_nl"*) continue ;; esac ;;
-        esac
-        _okept="$_okept$_oline$own_nl"
-      done <<EOS
-$_ol
+  $D inspect --type "$1" --format "$_okfmt" "$2" 2>/dev/null
+}
+
+# The three ownership label values of one object, separated by a control character that no valid value may contain. Each
+# label is read on its own, so a value that contains a newline or `key=value` text stays one value instead of becoming a
+# second line.
+own_label_values() { # kind, name
+  case "$1" in
+    container) _ovfmt='{{index .Config.Labels "bosun.own.id"}}{{"\u001f"}}{{index .Config.Labels "bosun.own.owner"}}{{"\u001f"}}{{index .Config.Labels "bosun.own.instance"}}' ;;
+    network|volume) _ovfmt='{{index .Labels "bosun.own.id"}}{{"\u001f"}}{{index .Labels "bosun.own.owner"}}{{"\u001f"}}{{index .Labels "bosun.own.instance"}}' ;;
+    *) return 2 ;;
+  esac
+  $D inspect --type "$1" --format "$_ovfmt" "$2" 2>/dev/null
+}
+
+# The bosun.own.* keys an image carries. Docker merges image labels into a container's Config.Labels, so such a label can
+# never make a container look owned, and an image that carries one is refused for every principal.
+own_image_own_keys() { # image ref or id
+  [ -n "$1" ] || return 1
+  _ik=$($D image inspect --format '{{range $k,$v := .Config.Labels}}{{$k}}{{"\n"}}{{end}}' "$1" 2>/dev/null) || return 1
+  while IFS= read -r _ikk; do
+    case "$_ikk" in bosun.own.*) printf '%s\n' "$_ikk" ;; esac
+  done <<EOS
+$_ik
 EOS
-      printf '%s' "$_okept"
+}
+
+# The three ownership label values an image carries, in the same shape as own_label_values.
+own_image_values() { # image ref or id
+  [ -n "$1" ] || return 1
+  $D image inspect --format '{{index .Config.Labels "bosun.own.id"}}{{"\u001f"}}{{index .Config.Labels "bosun.own.owner"}}{{"\u001f"}}{{index .Config.Labels "bosun.own.instance"}}' "$1" 2>/dev/null
+}
+
+# Split three values joined by own_sep into _s1/_s2/_s3. Unlike `read`, this keeps a newline inside a value, so a forged
+# label cannot hide from the validation below by ending the line early.
+own_split3() {
+  _oldifs=$IFS
+  case $- in *f*) _wasf=1 ;; *) _wasf=0 ;; esac
+  IFS=$own_sep
+  set -f
+  # shellcheck disable=SC2086
+  set -- $1
+  IFS=$_oldifs
+  [ "$_wasf" = 1 ] || set +f
+  _s1=${1-}; _s2=${2-}; _s3=${3-}
+}
+
+# Classify one object. Sets _gid/_gowner/_ginst (only when the labels are valid) and _gstate:
+#   owned      the id and owner labels are present and well shaped (instance may be absent)
+#   unlabelled no bosun.own.* label, or only labels that the image itself carries
+#   tampered   any bosun.own.* label that is invalid, has a control character, is incomplete or has an unexpected key
+# Returns 1 when the object does not exist. This is the one reader: every guard, the scan and the label copy use it.
+own_inspect_own() { # kind, name
+  _gid=''; _gowner=''; _ginst=''; _gstate=unlabelled
+  _gk=$(own_label_keys "$1" "$2") || return 1
+  _gidp=0; _gowp=0; _ginp=0; _gextra=0; _gp=0
+  while IFS= read -r _gkey; do
+    case "$_gkey" in
+      bosun.own.id) _gidp=1; _gp=1 ;;
+      bosun.own.owner) _gowp=1; _gp=1 ;;
+      bosun.own.instance) _ginp=1; _gp=1 ;;
+      bosun.own.*) _gextra=1; _gp=1 ;;
+    esac
+  done <<EOS
+$_gk
+EOS
+  [ "$_gp" = 1 ] || return 0
+  _gv=$(own_label_values "$1" "$2") || return 1
+  own_split3 "$_gv"
+  _gid=$_s1; _gowner=$_s2; _ginst=$_s3
+  # A container's own labels are merged with its image's. A label whose value is exactly the image's is the image's label,
+  # not this container's, so it counts as absent (an image-baked label never makes a container look owned).
+  if [ "$1" = container ]; then
+    _gimg=$($D inspect --type container --format '{{.Image}}' "$2" 2>/dev/null) || _gimg=''
+    if [ -n "$_gimg" ]; then
+      _giv=$(own_image_values "$_gimg" 2>/dev/null) || _giv=''
+      if [ -n "$_giv" ]; then
+        own_split3 "$_giv"
+        _gii=$_s1; _gio=$_s2; _gin2=$_s3
+        if [ "$_gidp" = 1 ] && [ -n "$_gii" ] && [ "$_gid" = "$_gii" ]; then _gidp=0; _gid=''; fi
+        if [ "$_gowp" = 1 ] && [ -n "$_gio" ] && [ "$_gowner" = "$_gio" ]; then _gowp=0; _gowner=''; fi
+        if [ "$_ginp" = 1 ] && [ -n "$_gin2" ] && [ "$_ginst" = "$_gin2" ]; then _ginp=0; _ginst=''; fi
+      fi
+    fi
+    if [ "$_gidp" = 0 ] && [ "$_gowp" = 0 ] && [ "$_ginp" = 0 ]; then
+      _gstate=unlabelled
       return 0
     fi
   fi
-  printf '%s\n' "$_ol"
-}
-
-# The three labels of one object into _gid/_gowner/_ginst. Status 1 when it does not exist or has no id label.
-own_fields() { # kind, name
-  _gid=''; _gowner=''; _ginst=''
-  _gl=$(own_labels "$1" "$2") || return 1
-  while IFS= read -r _gline; do
-    case "$_gline" in
-      bosun.own.id=*) _gid=${_gline#*=} ;;
-      bosun.own.owner=*) _gowner=${_gline#*=} ;;
-      bosun.own.instance=*) _ginst=${_gline#*=} ;;
-    esac
-  done <<EOS
-$_gl
-EOS
-  case "$_gid" in ''|*[!0-9a-f]*) return 1 ;; esac
+  _gstate=tampered
+  [ "$_gextra" = 0 ] || return 0
+  [ "$_gidp" = 1 ] && [ "$_gowp" = 1 ] || return 0
+  own_valid_id "$_gid" || return 0
+  own_valid_owner "$_gowner" || return 0
+  if [ "$_ginp" = 1 ]; then own_valid_instance "$_ginst" || return 0; fi
+  _gstate=owned
   return 0
 }
 
-# Whether the object is this caller's own: an id label, this owner, and (when the caller has an instance scope) this
+# The validated bosun.own.* labels of one object, one `key=value` per line. Status 1 unless the labels are valid (a
+# missing, unlabelled or tampered object yields nothing, so a caller can never write a bad value back).
+own_labels() { # kind, name
+  own_inspect_own "$1" "$2" || return 1
+  [ "$_gstate" = owned ] || return 1
+  printf 'bosun.own.id=%s\nbosun.own.owner=%s\n' "$_gid" "$_gowner"
+  [ -z "$_ginst" ] || printf 'bosun.own.instance=%s\n' "$_ginst"
+  return 0
+}
+
+# The three labels of one object into _gid/_gowner/_ginst. Status 1 when it does not exist or has no valid label set.
+own_fields() { # kind, name
+  _gid=''; _gowner=''; _ginst=''
+  own_inspect_own "$1" "$2" || return 1
+  [ "$_gstate" = owned ] || return 1
+  return 0
+}
+
+# Whether the object is this caller's own: a valid label set, this owner, and (when the caller has an instance scope) this
 # instance. Returns 0/1 without printing or exiting, so a cleanup can skip what is not the caller's.
 own_matches() { # kind, name
   own_mode || return 0
+  own_identity_ok || return 1
   own_fields "$1" "$2" || return 1
   [ "$_gowner" = "$BOSUN_OWN_PRINCIPAL" ] || return 1
   if [ -n "${BOSUN_OWN_INSTANCE-}" ]; then
@@ -144,17 +225,31 @@ own_matches() { # kind, name
   return 0
 }
 
-# In own mode, never create from an image that carries ownership labels: the container would inherit them and look owned
-# (or leak an instance label when the caller stamps none).
+# Never create from an image that carries ownership labels: the container would inherit them and look owned (or leak an
+# instance label when the caller stamps none). Refused for EVERY principal, whatever the mode.
 own_refuse_image_labels() { # image ref or id
-  own_mode || return 0
-  _ril=$(own_image_own_labels "$1" 2>/dev/null) || return 0
-  [ -z "$_ril" ] || own_fail "The image $1 carries bosun.own.* labels, so Bosun cannot create a container from it: rebuild the image without them"
+  _rik=$(own_image_own_keys "$1" 2>/dev/null) || return 0
+  [ -z "$_rik" ] || own_fail "The image $1 carries bosun.own.* labels, which are reserved for Bosun: rebuild the image without them"
   return 0
 }
 
-# In own mode: the object must carry bosun.own.id, its owner must be this caller, and (when the caller has an instance
-# scope) its instance must match. A missing label is a refusal. Does nothing in full-permission mode.
+# The labels of a restore: the admin action `own_restore` passes the row's id/owner/instance, which core took from
+# `owned_objects`; this validates their shape and never accepts a caller-supplied label set.
+own_restore_args() {
+  OWN_ARGS=''; OWN_ID=''
+  _rid=${BOSUN_PARAM_restore_id-}; _rowner=${BOSUN_PARAM_restore_owner-}; _rinst=${BOSUN_PARAM_restore_instance-}
+  own_valid_id "$_rid" || return 1
+  own_valid_owner "$_rowner" || return 1
+  [ -z "$_rinst" ] || own_valid_instance "$_rinst" || return 1
+  OWN_ID=$_rid
+  OWN_ARGS="--label=bosun.own.id=$_rid --label=bosun.own.owner=$_rowner"
+  [ -z "$_rinst" ] || OWN_ARGS="$OWN_ARGS --label=bosun.own.instance=$_rinst"
+  return 0
+}
+
+# In own mode: the object must carry a valid label set owned by this caller, and (when the caller has an instance scope)
+# its instance must match. A missing label, another owner, an invalid or tampered label and a missing object all get the
+# same refusal. Does nothing in full-permission mode.
 own_guard() { # kind, name
   own_mode || return 0
   own_identity_ok || own_refuse

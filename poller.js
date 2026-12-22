@@ -478,7 +478,12 @@ class HostAgent {
     for (const s of scanners) {
       if (!ownershipScan.isDue(s, this.ownLast[s.type], now, force)) continue;
       this.ownLast[s.type] = now;
-      const exec = async (command, opts) => this.execOn(client, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
+      // Like a collector, the scan script's `as` decides the account: the Docker labels are read as the privileged service
+      // account, which is the only one with Docker access on a split-user host.
+      const exec = async (command, opts) => {
+        const conn = s.script.as === 'shell' ? await this.ensureShellClient() : client;
+        return this.execOn(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
+      };
       const result = await ownershipScan.runScan(s, this.platform, exec);
       if (!result.ok) { warn(`${this.row.name}: ${s.type} ownership scan: ${result.error}`); continue; }
       try { await this.storeOwnership(result.objects, now, s, exec); } catch (err) { warn(`${this.row.name}: ${s.type} ownership reconcile: ${err.message}`); }

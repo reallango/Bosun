@@ -159,9 +159,32 @@ function reconcile(opts) {
     seen.add(row.id);
   }
 
+  // 1b. Tampered objects: a bosun.own.* label that is invalid, incomplete, has a control character or an unexpected key.
+  // One `tampered` row per Docker id; it never authorizes anything (a host script refuses the object).
+  for (const o of objects) {
+    if (!o || !o.kind || o.docker_id == null || !o.tampered) continue;
+    const id = tamperedId(serverId, o);
+    const row = next.get(id);
+    if (row) {
+      row.name = String(o.name || '');
+      row.docker_id = o.docker_id;
+      row.image = o.image || null;
+      row.stack = o.stack || null;
+      row.missing_scans = 0;
+      row.last_seen = iso(now);
+      row.status = 'tampered';
+      row.note = 'a bosun.own.* label is invalid, incomplete or has an unexpected key';
+    } else {
+      next.set(id, newRow(serverId, o, 'tampered', now, {
+        id, note: 'a bosun.own.* label is invalid, incomplete or has an unexpected key',
+      }));
+    }
+    seen.add(id);
+  }
+
   // 2. Unlabelled objects: one `unowned` row per Docker id; it becomes `gone` when it disappears.
   for (const o of objects) {
-    if (!o || !o.kind || o.docker_id == null || o.label_id) continue;
+    if (!o || !o.kind || o.docker_id == null || o.label_id || o.tampered) continue;
     const id = unownedId(serverId, o);
     const row = next.get(id);
     if (row) {

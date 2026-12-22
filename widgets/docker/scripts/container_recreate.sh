@@ -474,10 +474,11 @@ while IFS= read -r line; do
 done <<EOS
 $facts
 EOS
-# Only the labels on the container itself count, not the same keys merged in from its image (own_labels drops those).
+# Only the labels on the container itself count, not the same keys merged in from its image (own_labels drops those),
+# and only values whose shape Bosun writes are copied back: a tampered label set is never written to the new container.
 if [ "$OWN_LBL" != "$nl" ]; then
-  OWN_LBL=$nl
   _ownl=$(own_labels container "$OLD" 2>/dev/null) || _ownl=''
+  OWN_LBL=''
   while IFS= read -r _okv; do [ -z "$_okv" ] || OWN_LBL="$OWN_LBL$_okv$nl"; done <<EOS
 $_ownl
 EOS
