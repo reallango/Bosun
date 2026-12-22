@@ -229,7 +229,7 @@ export function restTools(): CatalogTool[] {
       name: 'server_delete', title: 'Delete a server', method: 'DELETE', route: 'servers/[serverId]',
       path: { serverId: 'server_id' }, destructive: true,
       confirmText: 'Deleting a server removes its dashboards, widgets, history and alerts. This cannot be undone.',
-      description: 'Delete a server and everything that hangs off it. Full access only. Requires confirm: true.',
+      description: 'Delete a server and everything that hangs off it. Full access, or the holder of the "Provision and add servers" permission for a server it added itself. Requires confirm: true.',
       properties: { server_id: SERVER_ID }, required: ['server_id'],
     }),
     def({

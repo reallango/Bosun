@@ -20,6 +20,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 import { notify } from '@/lib/notifications/store';
 import type { TokenPayload } from '@/lib/auth/jwt';
+import { parsePrincipal, principalInfo, samePrincipal, type PrincipalIdentity } from '@/lib/auth/principal';
 import {
   SecretError, checkManualSecretValue, checkSecretCharset, checkSecretLength, checkSecretName,
   generateSecretValue, parseSecretRef,
@@ -51,11 +52,7 @@ export type SecretStoredUseBy = 'creator' | 'any_with_permission';
 /** What the API reports. A group-shared row stores `creator` but is reported as `group`. */
 export type SecretUseBy = SecretStoredUseBy | 'group';
 
-export interface SecretPrincipal {
-  type: 'user' | 'api_key';
-  id: string;
-  name: string;
-}
+export type SecretPrincipal = PrincipalIdentity;
 
 export interface SecretRecord {
   id: string;
@@ -176,22 +173,7 @@ function masterKey(): string {
   return key;
 }
 
-export function principalInfo(principal: TokenPayload): SecretPrincipal {
-  const apiKey = principal.authType === 'api_key' || String(principal.userId).startsWith('apikey:');
-  const id = String(principal.userId);
-  return { type: apiKey ? 'api_key' : 'user', id, name: String(principal.username || id) };
-}
-
-function parseCreatedBy(raw: unknown): SecretPrincipal | null {
-  if (typeof raw !== 'string' || !raw) return null;
-  try {
-    const p = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof p.id !== 'string') return null;
-    return { type: p.type === 'api_key' ? 'api_key' : 'user', id: p.id, name: typeof p.name === 'string' ? p.name : p.id };
-  } catch {
-    return null;
-  }
-}
+export { principalInfo } from '@/lib/auth/principal';
 
 function parseSinks(raw: unknown): string[] {
   // Fail closed: a row whose policy cannot be read must not become usable everywhere.
@@ -211,7 +193,7 @@ function rowToRecord(row: Record<string, unknown>): SecretRecord {
     valueEnc: String(row.value_enc),
     description: row.description === null || row.description === undefined ? null : String(row.description),
     serverId: row.server_id === null || row.server_id === undefined ? null : String(row.server_id),
-    createdBy: parseCreatedBy(row.created_by),
+    createdBy: parsePrincipal(row.created_by),
     allowedSinks: parseSinks(row.allowed_sinks),
     useBy: row.use_by === 'any_with_permission' ? 'any_with_permission' : 'creator',
     useGroupId: row.use_group_id === null || row.use_group_id === undefined ? null : String(row.use_group_id),
@@ -281,10 +263,6 @@ async function fetchSecret(name: string): Promise<SecretRecord | null> {
   const result = await rqlite.query(`SELECT ${SELECT_COLUMNS} FROM secrets WHERE name = ?`, [name]);
   const row = rowsToObjects(result)[0];
   return row ? rowToRecord(row) : null;
-}
-
-function samePrincipal(a: SecretPrincipal | null, b: SecretPrincipal): boolean {
-  return !!a && a.type === b.type && a.id === b.id;
 }
 
 /** Is the caller in the group, and does the group still exist? Any read error means no: fail closed. */
@@ -570,7 +548,7 @@ async function purgeExpiredSecrets(): Promise<void> {
           name: String(row.name),
           length: lengthOf(String(row.value_enc)),
           expires_at: isoTimestamp(String(row.expires_at)),
-          created_by: parseCreatedBy(row.created_by),
+          created_by: parsePrincipal(row.created_by),
           grace_days: SECRET_EXPIRY_GRACE_DAYS,
           ...instanceDetail(row.instance_id === null || row.instance_id === undefined ? null : String(row.instance_id)),
         }),

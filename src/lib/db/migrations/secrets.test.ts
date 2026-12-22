@@ -34,8 +34,8 @@ describe('secrets migration', () => {
   it('is the secrets migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(37);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(46);
-    expect(SCHEMA_VERSION).toBe(46);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(47);
+    expect(SCHEMA_VERSION).toBe(47);
   });
 
   it('adds an optional expiry in V38', () => {
@@ -187,6 +187,44 @@ describeIfSqlite('V46 secret_standing_grants migration', () => {
     db.exec(`INSERT INTO secret_standing_grants (id, group_id, sink, name_pattern, expires_at, created_by)
       VALUES ('g1', 'grp-1', 'terminal.send', 'lab/*', '2030-01-01 00:00:00', 'u1')`);
     expect(db.prepare('SELECT name_pattern, created_at FROM secret_standing_grants').all()).toHaveLength(1);
+    db.close();
+  });
+});
+
+describe('V47 server_created_by migration', () => {
+  const migration = MIGRATIONS.find(m => m.name === 'server_created_by');
+  const sql = migration?.statements.join('\n') ?? '';
+
+  it('adds one nullable column without rebuilding the table', () => {
+    expect(migration).toBeDefined();
+    expect(migration!.version).toBe(47);
+    expect(sql).toContain('ALTER TABLE servers ADD COLUMN created_by TEXT');
+    expect(sql).not.toContain('DROP TABLE');
+    expect(sql).not.toContain('NOT NULL');
+  });
+});
+
+describeIfSqlite('V47 server_created_by migration', () => {
+  it('adds the column to a fresh database', () => {
+    const db = open();
+    applyFrom(db, 1, 47);
+    expect(columns(db, 'servers')).toContain('created_by');
+    db.close();
+  });
+
+  it('adds the column to a database migrated from V46 and leaves existing rows NULL', () => {
+    const db = open();
+    applyFrom(db, 1, 46);
+    expect(columns(db, 'servers')).not.toContain('created_by');
+    db.exec("INSERT INTO servers (id, name, hostname, ssh_user, platform) VALUES ('srv-1', 'one', 'one.test', 'root', 'linux')");
+
+    applyFrom(db, 47, 47);
+
+    expect(columns(db, 'servers')).toContain('created_by');
+    expect(db.prepare('SELECT name, created_by FROM servers').all()).toEqual([{ name: 'one', created_by: null }]);
+    db.exec(`UPDATE servers SET created_by = '{"type":"api_key","id":"apikey:k1","name":"lab"}' WHERE id = 'srv-1'`);
+    expect(db.prepare('SELECT created_by FROM servers WHERE id = ?').get('srv-1'))
+      .toEqual({ created_by: '{"type":"api_key","id":"apikey:k1","name":"lab"}' });
     db.close();
   });
 });

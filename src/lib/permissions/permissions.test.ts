@@ -60,7 +60,8 @@ describe('servers.provision', () => {
       defaultLevel: 'admin', risk: 'high', scope: 'global',
     });
     expect(permissionDef('servers.provision')?.description).toMatch(/administrator login \(a password or a secret handle\)/);
-    expect(permissionDef('servers.provision')?.description).toMatch(/does not allow deleting servers, editing existing servers, or running commands/);
+    expect(permissionDef('servers.provision')?.description).toMatch(/also lets the holder delete only the servers it added itself/);
+    expect(permissionDef('servers.provision')?.description).toMatch(/does not allow deleting any other server, editing existing servers, or running commands/);
     expect(permissionDef('servers.provision')?.description).toMatch(/grant it only to trusted automation/);
   });
 

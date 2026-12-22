@@ -1325,6 +1325,14 @@ const V46_SECRET_STANDING_GRANTS: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_secret_standing_grants_sink_group ON secret_standing_grants(sink, group_id)`,
 ];
 
+// ---- Version 47: who added a server ----
+// The identity of the principal that created the server, as the same JSON shape the secrets store uses
+// ({type, id, name}). It is what lets a principal that holds only `servers.provision` delete the servers it added
+// itself, and nothing else. Existing rows stay NULL and are never deletable by that narrow path.
+const V47_SERVER_CREATED_BY: string[] = [
+    `ALTER TABLE servers ADD COLUMN created_by TEXT`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1380,6 +1388,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 44, name: 'secret_group_sharing', statements: V44_SECRET_GROUP_SHARING },
     { version: 45, name: 'secret_instance', statements: V45_SECRET_INSTANCE },
     { version: 46, name: 'secret_standing_grants', statements: V46_SECRET_STANDING_GRANTS },
+    { version: 47, name: 'server_created_by', statements: V47_SERVER_CREATED_BY },
 ];
 
 /** The schema version this build expects. */

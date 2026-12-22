@@ -50,7 +50,7 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
       get: { operationId: 'listServers', summary: 'List servers', tags: ['Servers'], responses: { '200': { description: 'Servers' }, '401': errorResponses['401'] } },
       post: {
         operationId: 'createServer', summary: 'Add a server', tags: ['Servers'],
-        description: 'Add a server that is already reachable over SSH (its key or login). Needs the "Provision and add servers" permission (Full access has it by default, and a permission group can grant it to one automation). It does not allow changing or deleting a server afterwards.',
+        description: 'Add a server that is already reachable over SSH (its key or login). Needs the "Provision and add servers" permission (Full access has it by default, and a permission group can grant it to one automation). It does not allow changing a server afterwards; it also lets the holder delete only the servers it added itself, and nothing else.',
         requestBody: { required: true, content: { 'application/json': { schema: {
           type: 'object', required: ['name', 'hostname', 'ssh_user'], properties: {
             name: { type: 'string', maxLength: 100 }, hostname: { type: 'string', maxLength: 255 },

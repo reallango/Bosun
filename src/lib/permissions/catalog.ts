@@ -55,7 +55,7 @@ export const CATALOG: readonly PermissionDef[] = [
   { id: 'servers.refresh', label: 'Refresh a server now', group: 'Servers', source: 'core', defaultLevel: 'operator', risk: 'low', scope: 'server',
     description: 'Ask the poller to collect a server again immediately, instead of waiting for the next poll.' },
   { id: 'servers.provision', label: 'Provision and add servers', group: 'Servers', source: 'core', defaultLevel: 'admin', risk: 'high', scope: 'global',
-    description: 'Create the service and shell accounts and install Bosun keys on a host using its administrator login (a password or a secret handle), add the server to Bosun, and inspect or clean leftover Bosun keys on a host. It does not allow deleting servers, editing existing servers, or running commands: grant it only to trusted automation.' },
+    description: 'Create the service and shell accounts and install Bosun keys on a host using its administrator login (a password or a secret handle), add the server to Bosun, and inspect or clean leftover Bosun keys on a host. It also lets the holder delete only the servers it added itself; it does not allow deleting any other server, editing existing servers, or running commands: grant it only to trusted automation.' },
 
   // ---- Power -------------------------------------------------------------
   { id: 'power.wake', label: 'Wake a server', group: 'Power', source: 'core', defaultLevel: 'operator', risk: 'low', scope: 'server',

@@ -450,12 +450,15 @@ exactly as described above when no group is involved.
   action behind `POST /api/servers/provision`, `POST /api/servers/provision/keys` and adding a server
   (`POST /api/servers`). It creates the service and shell accounts and installs Bosun keys on a host
   using its administrator login (a password or a secret handle), adds the server to Bosun, and inspects
-  or cleans leftover Bosun keys on a host. It does not allow deleting servers, editing existing servers,
-  or running commands, and it is global: a grant covers every server. Full access has it by default.
+  or cleans leftover Bosun keys on a host. It also lets the holder delete only the servers it added
+  itself (a server whose `created_by` identifies the caller); it does not allow deleting any other
+  server, editing existing servers, or running commands, and it is global: a grant covers every server.
+  Full access has it by default.
   That is what a test-lab controller needs: give one automation's API key a permission group that holds
   only this permission (plus the secrets it uses), and it can build a new VM, provision it and add it,
-  without Full access. Re-provisioning an existing `server_id` also needs *See a server* for that
-  server, so a group that hides a server cannot provision it either. Grant it only to trusted
+  then delete that server again at teardown, all without Full access. Deleting a server it added also
+  needs *See a server* for that server. Re-provisioning an existing `server_id` also needs *See a server*
+  for that server, so a group that hides a server cannot provision it either. Grant it only to trusted
   automation: the caller supplies an administrator login for a host of its choosing.
 ### Importing stacks from Portainer
 
