@@ -65,7 +65,7 @@ function policyLabel(secret: Secret): string {
   return secret.use_by === 'creator' ? 'Creator only' : 'Any permitted';
 }
 
-const API_USE_WARNING = 'Typing into a console can be read back by whoever controls that console (e.g. by typing it into a text editor and taking a screenshot). Only allow this for secrets that protect something the AI already controls.';
+const API_USE_WARNING = 'Typing into a console, or hashing into a new VM login, can be read back by whoever controls that VM (e.g. by typing the password into a text editor and taking a screenshot). Only allow this for secrets that protect something the AI already controls.';
 
 function when(value: string | null): string {
   if (!value) return '—';

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "vm",
   "name": "Virtual Machines",
-  "version": "0.13.6",
+  "version": "0.13.7",
   "description": "Find the VM software on a Linux or Windows host and list its VMs with their state and resources. libvirt/KVM and Hyper-V are supported; other software is only detected. Create a VM from an ISO or cloud image, download an ISO with a checksum, delete or control a VM, take and restore snapshots, install the VM software, open a graphical console, manage everything from a Manage page, and manage host networks: libvirt networks, bridges, VLANs, Hyper-V switches and NAT networks.",
   "author": "Bosun",
   "requires": {
@@ -609,7 +609,7 @@
                 "maxLines": 1,
                 "default": "",
                 "hash": "sha512-crypt",
-                "description": "The password, hashed by core before the script sees it."
+                "description": "The password, hashed by core before the script sees it, or a secret handle."
               },
               "network": {
                 "type": "string",
@@ -2627,7 +2627,7 @@
                 "maxLength": 128,
                 "maxLines": 1,
                 "default": "",
-                "description": "The cloud-init password; core hashes it before the script sees it."
+                "description": "The cloud-init password; core hashes it before the script sees it. A secret handle (secret:<name>) is resolved instead, so the password never leaves core."
               },
               "network": {
                 "type": "string",

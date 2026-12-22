@@ -1,7 +1,7 @@
 /**
  * The secret MCP tools: generate/store, list, show the caller's groups, change expiry, share and delete. They never
  * return a value; an AI gets a handle (`secret:<name>`) and passes it to an approved sink such as `display_type`'s
- * `secret` argument.
+ * `secret` argument or the VM widget's create action password.
  */
 import type { TokenPayload } from '@/lib/auth/jwt';
 import type { CatalogTool, ToolResult } from '@/lib/mcp/types';
@@ -39,7 +39,7 @@ export function secretTools(): CatalogTool[] {
       title: 'Secrets: create',
       description: 'Create a secret and get a handle (secret:<name>) that approved tools can use without the value ever appearing in this conversation. '
         + 'The value is generated with crypto.randomInt and always contains upper case, lower case and a digit (and a symbol unless charset is "alnum"). '
-        + 'The value is never returned; use the handle as the "secret" argument of display_type. '
+        + 'The value is never returned; use the handle as the "secret" argument of display_type, or as the password of a VM created by the Virtual Machines widget. '
         + 'By default only the principal that created it may use it. An API key must pass server_id for every sink except server_provision (server.login), which may use a server-less secret or a server-limited secret for a new host when the caller can use secrets on that secret\'s server; a secret an API key can use elsewhere is always limited to one server. '
         + 'Pass use_group to share it with one permission group instead: every member of the group may use it, on the same terms as the creator, and needs server_id. '
         + 'An API key can share a secret only with a group it belongs to. '
@@ -209,7 +209,7 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
         });
         const handle = secretHandle(meta.name);
         return textResult(
-          `Created secret ${meta.name} (handle ${handle}, ${meta.length} characters). The value is never shown; pass the handle as the "secret" argument of display_type.`,
+          `Created secret ${meta.name} (handle ${handle}, ${meta.length} characters). The value is never shown; pass the handle as the "secret" argument of display_type, or as the password of a VM created by the Virtual Machines widget.`,
           { handle, name: meta.name, length: meta.length },
         );
       }
