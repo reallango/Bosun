@@ -1,5 +1,5 @@
 /** Request validation shared by the transfer routes. Only small JSON documents cross the network here. */
-import type { TransferConflict, TransferMode, TransferRequest } from './types';
+import type { DeleteSourceAccount, TransferConflict, TransferMode, TransferRequest } from './types';
 
 export class TransferApiError extends Error {
   status: number;
@@ -65,6 +65,8 @@ export interface DeleteSourceRequest {
   scope: 'verified' | 'all';
   confirm: true;
   acknowledge?: 'unverified';
+  /** `widget` (the default) is today's behaviour; `service` is the explicit admin retry. */
+  account: DeleteSourceAccount;
 }
 
 export function parseDeleteSourceRequest(body: unknown): DeleteSourceRequest {
@@ -75,5 +77,18 @@ export function parseDeleteSourceRequest(body: unknown): DeleteSourceRequest {
   if (root.acknowledge !== undefined && root.acknowledge !== 'unverified') {
     throw new TransferApiError('acknowledge must be "unverified" when it is sent');
   }
-  return { scope, confirm: true, ...(root.acknowledge === 'unverified' ? { acknowledge: 'unverified' as const } : {}) };
+  const account = root.account === undefined ? 'widget' : root.account;
+  if (account !== 'widget' && account !== 'service') {
+    throw new TransferApiError('account must be "widget" or "service"');
+  }
+  // The admin retry only ever runs the verified path: unverified items are never deleted as the service account.
+  if (account === 'service' && scope === 'all') {
+    throw new TransferApiError('The "all" scope cannot use the admin account; only verified items can be deleted as the admin account', 400, 'SCOPE_ALL_REFUSED');
+  }
+  return {
+    scope,
+    confirm: true,
+    account,
+    ...(root.acknowledge === 'unverified' ? { acknowledge: 'unverified' as const } : {}),
+  };
 }

@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   active: 0,
   cancelResult: { ok: true } as { ok: boolean; reason?: string },
   deleteResult: { deleted: ['a.txt'], skipped: [], failed: [], sourceKept: false },
+  deleteCalls: [] as Array<Record<string, unknown>>,
   deleteError: null as null | { message: string; status: number; code: string },
   loadWidget: true,
   serverMissing: false,
@@ -51,7 +52,8 @@ vi.mock('@/lib/transfer/limits', () => ({
 vi.mock('@/lib/transfer/runner', () => ({
   startTransfer: (id: string) => { h.startCalls.push(id); },
   cancelTransfer: async () => h.cancelResult,
-  deleteTransferSource: async () => {
+  deleteTransferSource: async (_id: string, opts: Record<string, unknown>) => {
+    h.deleteCalls.push(opts);
     if (h.deleteError) {
       const { DeleteSourceError } = await import('@/lib/transfer/runner');
       throw new DeleteSourceError(h.deleteError.message, h.deleteError.status, h.deleteError.code);
@@ -126,6 +128,7 @@ beforeEach(() => {
   h.active = 0;
   h.cancelResult = { ok: true };
   h.deleteResult = { deleted: ['a.txt'], skipped: [], failed: [], sourceKept: false };
+  h.deleteCalls = [];
   h.deleteError = null;
   h.loadWidget = true;
   h.serverMissing = false;
@@ -281,5 +284,51 @@ describe('POST /api/transfers/:id/delete-source', () => {
     const response = await deleteSourcePOST(post('http://localhost/api/transfers/transfer-1/delete-source', { confirm: true, scope: 'verified' }), idParams);
     expect(response.status).toBe(200);
     expect(h.permissionCalls).toContain('files.delete:s1');
+  });
+});
+
+describe('POST /api/transfers/:id/delete-source as the admin account', () => {
+  const body = (overrides: Record<string, unknown> = {}) => ({ confirm: true, scope: 'verified', account: 'service', ...overrides });
+  const url = 'http://localhost/api/transfers/transfer-1/delete-source';
+
+  it('needs files.admin on the SOURCE server as well as files.delete, and deletes nothing without it', async () => {
+    h.records = [record()];
+    h.permissionDenied = { resource: 'files.admin', serverId: 's1' };
+    const response = await deleteSourcePOST(post(url, body()), idParams);
+    expect(response.status).toBe(403);
+    expect(h.permissionCalls).toEqual(['files.delete:s1', 'files.admin:s1']);
+    expect(h.deleteCalls).toEqual([]);
+  });
+
+  it('refuses the all scope with the admin account before any permission is used', async () => {
+    h.records = [record({ status: 'failed', result: { verified: false, copied: 1, failed: [{ rel: 'a.txt', reason: 'hash' }], verifiedRels: [] } })];
+    const response = await deleteSourcePOST(post(url, body({ scope: 'all', acknowledge: 'unverified' })), idParams);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.code).toBe('SCOPE_ALL_REFUSED');
+    expect(h.deleteCalls).toEqual([]);
+  });
+
+  it('validates the account enum', async () => {
+    h.records = [record()];
+    const response = await deleteSourcePOST(post(url, body({ account: 'root' })), idParams);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.message).toContain('account must be');
+    expect(h.deleteCalls).toEqual([]);
+  });
+
+  it('passes the account to the runner with the verified scope after both permissions', async () => {
+    h.records = [record()];
+    const response = await deleteSourcePOST(post(url, body()), idParams);
+    expect(response.status).toBe(200);
+    expect(h.permissionCalls).toEqual(['files.delete:s1', 'files.admin:s1']);
+    expect(h.deleteCalls).toEqual([expect.objectContaining({ scope: 'verified', account: 'service' })]);
+  });
+
+  it('keeps the widget account when the request does not name one, and does not ask for files.admin', async () => {
+    h.records = [record()];
+    const response = await deleteSourcePOST(post(url, { confirm: true, scope: 'verified' }), idParams);
+    expect(response.status).toBe(200);
+    expect(h.permissionCalls).toEqual(['files.delete:s1']);
+    expect(h.deleteCalls).toEqual([expect.objectContaining({ scope: 'verified', account: 'widget' })]);
   });
 });

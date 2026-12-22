@@ -1,0 +1,75 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm\\notes.txt",
+  "preview": true,
+  "changed": false,
+  "items": 1,
+  "etag": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "owner": "BOSUN-VM\\bosun-user",
+  "group": "BOSUN-VM\\None",
+  "inheritance": true,
+  "protected": false,
+  "aces": [
+    {
+      "principal": "BOSUN-VM\\bosun-user",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+      "type": "allow",
+      "rights": [
+        "FullControl"
+      ],
+      "mask": 2032127,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    },
+    {
+      "principal": "BUILTIN\\Users",
+      "sid": "S-1-5-32-545",
+      "type": "allow",
+      "rights": [
+        "ReadAndExecute"
+      ],
+      "mask": 1179817,
+      "inherited": true,
+      "appliesTo": [
+        "Subfolders",
+        "Files"
+      ],
+      "applies_to": "ThisFolderSubfoldersFiles"
+    },
+    {
+      "principal": "BOSUN-VM\\contractor",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1002",
+      "type": "deny",
+      "rights": [
+        "Write"
+      ],
+      "mask": 1048854,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    },
+    {
+      "principal": "BOSUN-VM\\auditor",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1003",
+      "type": "allow",
+      "rights": [
+        "Read"
+      ],
+      "mask": 1179785,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    }
+  ],
+  "count": 0,
+  "skipped": [],
+  "failed": 0,
+  "message": "Preview: 1 item would change"
+}

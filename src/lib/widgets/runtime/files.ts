@@ -818,11 +818,15 @@ export interface FilesCapabilities extends ArchiveTools {
 /** One NTFS access rule as the read-only `acl` dataset reports it. */
 export interface AclEntry {
   principal: string;
+  /** The principal's SID, so the UI can recognise SYSTEM and Administrators on a localised host. */
+  sid?: string;
   type: 'allow' | 'deny' | 'other';
   rights: string[];
   mask: number;
   inherited: boolean;
   appliesTo: string[];
+  /** The same flags as one of the seven applies_to names an edit action accepts; "Special" has no name. */
+  applies_to?: string;
 }
 
 /** The read-only permissions of one file or folder. An unreadable ACL answers `{ error }` instead. */
@@ -833,8 +837,19 @@ export interface AclResult {
   group?: string;
   inheritance?: boolean;
   protected?: boolean;
+  /** SHA-256 of the item's SDDL; every edit sends it back as `expected`. */
+  etag?: string;
   aces?: AclEntry[];
   error?: string;
+  /** An edit answer: a preview changes nothing and names how many items it would change. */
+  preview?: boolean;
+  changed?: boolean;
+  items?: number;
+  count?: number;
+  failed?: number;
+  skipped?: { path: string; reason: string }[];
+  results?: { path: string; ok: boolean; error?: string }[];
+  message?: string;
 }
 
 /** A drive or folder the roots dataset offers. Windows roots carry a drive kind and free/total bytes. */

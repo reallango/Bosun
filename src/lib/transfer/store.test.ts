@@ -54,6 +54,13 @@ class FakeDb implements TransferDb {
       Object.assign(row, { status: 'running', phase: 'running', node, updated_at: updated });
       return { rows_affected: 1 };
     }
+    if (sql.includes("status IN ('done', 'failed', 'cancelled')")) {
+      const [status, phase, result, message, updated, id] = params;
+      const row = byId(id);
+      if (!row || !['done', 'failed', 'cancelled'].includes(String(row.status))) return { rows_affected: 0 };
+      Object.assign(row, { status, phase, result, message, updated_at: updated });
+      return { rows_affected: 1 };
+    }
     if (sql.includes('result = ?, message = ?')) {
       const [status, phase, result, message, finished, updated, id] = params;
       const row = byId(id);
@@ -196,5 +203,22 @@ describe('the transfer store', () => {
     await store.markRunning(row.id, 1001);
     expect(await store.expireStale(1001 + 11 * 60 * 1000)).toBe(1);
     expect((await store.get(row.id))?.message).toContain('lost contact');
+  });
+});
+
+describe('rewriting a finished job after a manual delete', () => {
+  it('sets the status, result and message together, and refuses a job that is still running', async () => {
+    const db = new FakeDb();
+    const store = createTransferStore(db);
+    const record = await store.create(input, 1000);
+    const done = { ...interruptedShape(record), verified: true } as Parameters<typeof store.setOutcome>[2];
+    expect(await store.setOutcome(record.id, 'done', done, 'Deleted', 2000)).toBe(false);
+    await store.markRunning(record.id, 1001);
+    await store.finish(record.id, 'failed', done, 'Failed: cannot delete the item', 2001);
+    expect(await store.setOutcome(record.id, 'done', done, 'Copied and verified; the original was deleted', 2002)).toBe(true);
+    const saved = await store.get(record.id);
+    expect(saved?.status).toBe('done');
+    expect(saved?.message).toBe('Copied and verified; the original was deleted');
+    expect(saved?.result?.verified).toBe(true);
   });
 });

@@ -12,6 +12,17 @@ export type TransferMode = 'copy' | 'move';
 export type TransferConflict = 'skip' | 'overwrite' | 'rename';
 export type TransferStatus = 'queued' | 'running' | 'verifying' | 'deleting' | 'done' | 'failed' | 'cancelled';
 
+/**
+ * Which account a manual source delete runs as. `widget` is the File Manager's ordinary shell account (the default);
+ * `service` is the privileged service account, and only the explicit retry may ask for it.
+ */
+export type DeleteSourceAccount = 'widget' | 'service';
+
+/** The options a verified delete may carry. Only the manual delete-source route passes `account`. */
+export interface TransferDeleteOptions {
+  account?: DeleteSourceAccount;
+}
+
 export type TransferEntryKind = 'file' | 'dir' | 'link' | 'other';
 
 /** One item below the transfer root. `rel` is always '/'-separated and relative to the root; '' names the root itself. */
@@ -115,8 +126,9 @@ export interface TransferPort {
   /**
    * Delete only the named files, each by its exact path, after re-checking size and modified time. Then remove the named
    * directories that are empty. `dirs` may include '' to remove `base` itself. Never recursive, never follows links.
+   * `opts.account` selects the service-account variant of the action; only the explicit manual delete passes it.
    */
-  deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string): Promise<TransferDeleteResult>;
+  deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string, opts?: TransferDeleteOptions): Promise<TransferDeleteResult>;
   /** Optional: set a file's modified time (epoch seconds). When absent, the result records mtimeNotPreserved. */
   setMtime?(path: string, modified: number, jail?: string): Promise<void>;
 
@@ -204,9 +216,13 @@ export interface TransferResult {
   /** Set when a manual delete-source action has changed the source. */
   manualDelete?: {
     scope: 'verified' | 'all';
+    /** The account the last manual delete ran as; absent means the widget's own account. */
+    account?: DeleteSourceAccount;
     deleted: string[];
     skipped: Array<{ rel: string; reason: string }>;
     failed: Array<{ rel: string; reason: string }>;
+    /** Items the admin service account already tried and could not remove; the same retry is not offered again. */
+    serviceFailed?: string[];
     at: number;
   };
 }

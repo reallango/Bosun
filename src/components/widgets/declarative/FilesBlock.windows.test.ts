@@ -48,6 +48,14 @@ const actions = new Map([
   ['chown', action('chown', 'Owner')],
   ['chgrp', action('chgrp', 'Group')],
   ['terminal', action('terminal', 'Terminal')],
+  ['acl_add', action('acl_add', 'Add permission', { permission: 'files.admin', params: { path: {}, jail: {}, principal: {}, type: {}, rights: {}, applies_to: {}, expected: {}, preview: {}, recursive: {} } })],
+  ['acl_remove', action('acl_remove', 'Remove permission', { permission: 'files.admin', params: { path: {}, jail: {}, principal: {}, type: {}, rights: {}, applies_to: {}, expected: {}, preview: {}, recursive: {} } })],
+  ['acl_inheritance', action('acl_inheritance', 'Inheritance', { permission: 'files.admin', params: { path: {}, jail: {}, enabled: {}, convert: {}, expected: {}, preview: {}, recursive: {} } })],
+  ['acl_owner', action('acl_owner', 'Change owner', { permission: 'files.admin', params: { path: {}, jail: {}, owner: {}, expected: {}, preview: {}, recursive: {} } })],
+  ['acl_add_service', action('acl_add_service', 'Add permission', { permission: 'files.elevated' })],
+  ['acl_remove_service', action('acl_remove_service', 'Remove permission', { permission: 'files.elevated' })],
+  ['acl_inheritance_service', action('acl_inheritance_service', 'Inheritance', { permission: 'files.elevated' })],
+  ['acl_owner_service', action('acl_owner_service', 'Change owner', { permission: 'files.elevated' })],
 ]);
 
 const block = {
@@ -55,7 +63,8 @@ const block = {
   open: 'open', preview: 'preview', download: 'download', edit: 'edit', rename: 'rename',
   copy: 'copy', move: 'move', delete: 'delete', upload: 'upload',
   newFolder: 'new_folder', newFile: 'new_file',
-  actions: ['archive_create', 'archive_extract', 'chmod', 'chown', 'chgrp', 'terminal'],
+  actions: ['archive_create', 'archive_extract', 'chmod', 'chown', 'chgrp', 'terminal', 'acl_add', 'acl_remove', 'acl_inheritance', 'acl_owner'],
+  elevated: { acl_add: 'acl_add_service', acl_remove: 'acl_remove_service', acl_inheritance: 'acl_inheritance_service', acl_owner: 'acl_owner_service' },
   label: 'Files',
 };
 const ctx = { config: {}, platform: { id: 'windows', family: 'powershell' } } as never;
@@ -86,10 +95,10 @@ async function flush() {
   });
 }
 
-async function render() {
+async function render(withCtx: unknown = ctx) {
   act(() => { root.unmount(); });
   root = createRoot(host);
-  act(() => { root.render(createElement(FilesBlock, { block, ctx, ui } as never)); });
+  act(() => { root.render(createElement(FilesBlock, { block, ctx: withCtx, ui } as never)); });
   await flush();
 }
 
@@ -218,8 +227,9 @@ describe('the File Manager on a Windows host', () => {
     // Archives work on Windows now: zip from System.IO.Compression, tar through tar.exe.
     expect(button('Create archive', menu)!.disabled).toBe(false);
     expect(button('Download as archive', menu)!.disabled).toBe(false);
-    // chmod/chown/chgrp, ownership and the terminal have no Windows equivalent and are not offered at all.
-    expect(menu.textContent).not.toContain('Permissions');
+    // chmod/chown/chgrp, ownership and the terminal have no Windows equivalent and are not offered at all. The one
+    // Permissions entry opens the NTFS editor instead.
+    expect(menu.textContent).toContain('Permissions…');
     expect(menu.textContent).not.toContain('Owner');
     expect(menu.textContent).not.toContain('Group');
     expect(menu.textContent).not.toContain('Open terminal');
@@ -262,9 +272,29 @@ describe('the File Manager on a Windows host', () => {
     expect(sheet).toContain('BUILTIN\\Users');
     expect(sheet).toContain('ReadAndExecute');
     expect(sheet).toContain('inherited');
-    expect(sheet).toContain('Read-only view');
+    expect(sheet).toContain('Use Permissions…');
     expect(sheet).not.toContain('Octal mode');
     expect(sheet).not.toContain('Owner and group');
+  });
+
+  it('opens the NTFS permissions editor and lists inherited rules', async () => {
+    await render();
+    await contextMenu(row('notes.txt')!);
+    await click(button('Permissions…', document.querySelector('[role="menu"]')!)!);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.getAttribute('aria-label')).toBe('Permissions: notes.txt');
+    expect(dialog.textContent).toContain('inherited from parent');
+    expect(dialog.textContent).toContain('BUILTIN\\Users');
+    expect(button('Add rule', dialog)).toBeTruthy();
+    expect(button('Inheritance…', dialog)).toBeTruthy();
+    expect(button('Change owner…', dialog)).toBeTruthy();
+  });
+
+  it('does not offer the Windows permissions editor on Linux', async () => {
+    h.capabilities = { ...WINDOWS_CAPABILITIES, platform: 'linux', pathStyle: 'posix', family: 'posix', acl: true };
+    await render({ config: {}, platform: { id: 'linux', family: 'posix' } });
+    await contextMenu(row('notes.txt')!);
+    expect(document.querySelector('[role="menu"]')!.textContent).not.toContain('Permissions…');
   });
 
   it('sends C:\\ paths for a new folder, a rename, a copy and a delete', async () => {

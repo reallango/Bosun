@@ -342,3 +342,124 @@ describe('the transfer job poller', () => {
     expect(calls.filter(call => call.url.startsWith('/api/transfers?limit=')).length).toBeGreaterThan(1);
   });
 });
+
+describe('a source delete refused for want of permission', () => {
+  const refusedJob = () => job({
+    mode: 'move', status: 'done', phase: 'done', deleteSourceAvailable: true,
+    result: result({
+      verifiedRels: ['a.txt', 'b.txt'],
+      moved: 1,
+      deleted: ['a.txt'],
+      sourceKept: true,
+      deleteFailed: [{ rel: 'b.txt', reason: 'cannot delete the item: permission denied' }],
+    }),
+  });
+  const FRIENDLY = 'does not have permission to remove these items';
+
+  it('shows the explanation instead of the raw text, with the reasons under a details toggle', async () => {
+    await render(createElement(FilesTransferPanel, {
+      jobs: [refusedJob()], nameOf, onCancel: vi.fn(), onDeleteSource: vi.fn(), onDismiss: vi.fn(),
+    }));
+    expect(host.textContent).toContain(FRIENDLY);
+    expect(host.textContent).toContain('1 source item deleted; 1 item still there');
+    expect(host.textContent).toContain('nothing unverified was deleted');
+    const details = host.querySelector('details') as HTMLElement;
+    expect(details).toBeTruthy();
+    expect(details.querySelector('summary')?.textContent).toContain('Technical details');
+    expect(details.textContent).toContain('cannot delete the item: permission denied');
+    // Without files.admin there is no prompt and no hint of a button.
+    expect(host.textContent).not.toContain('Retry as admin');
+    expect(host.textContent).not.toContain('This needs the admin account');
+  });
+
+  it('offers the admin retry to a caller who may use the service account, and posts account: service', async () => {
+    const onDeleteSource = vi.fn(async () => ({ deleted: ['b.txt'], skipped: [], failed: [], sourceKept: false }));
+    await render(createElement(FilesTransferPanel, {
+      jobs: [refusedJob()], nameOf, canDeleteSource: () => true, canUseServiceAccount: () => true,
+      onCancel: vi.fn(), onDeleteSource, onDismiss: vi.fn(),
+    }));
+    expect(host.textContent).toContain('This needs the admin account. Retry with it?');
+    await click(button('Retry as admin', host));
+    expect(onDeleteSource).toHaveBeenCalledWith('job-1', expect.objectContaining({ scope: 'verified' }), { account: 'service' });
+  });
+
+  it('lets the prompt be cancelled without a request', async () => {
+    const onDeleteSource = vi.fn(async () => ({ deleted: [], skipped: [], failed: [], sourceKept: true }));
+    await render(createElement(FilesTransferPanel, {
+      jobs: [refusedJob()], nameOf, canUseServiceAccount: () => true,
+      onCancel: vi.fn(), onDeleteSource, onDismiss: vi.fn(),
+    }));
+    await click(button('Cancel', host));
+    expect(host.textContent).not.toContain('This needs the admin account');
+    expect(onDeleteSource).not.toHaveBeenCalled();
+  });
+
+  it('shows the API message when the admin retry itself is refused', async () => {
+    const onDeleteSource = vi.fn(async () => { throw new Error('Not permitted: requires the "Change ownership and permissions" permission'); });
+    await render(createElement(FilesTransferPanel, {
+      jobs: [refusedJob()], nameOf, canUseServiceAccount: () => true,
+      onCancel: vi.fn(), onDeleteSource, onDismiss: vi.fn(),
+    }));
+    await click(button('Retry as admin', host));
+    expect(host.textContent).toContain('requires the "Change ownership and permissions" permission');
+  });
+
+  it('says plainly when the admin account was refused too, and stops offering the same retry', async () => {
+    await render(createElement(FilesTransferPanel, {
+      jobs: [job({
+        mode: 'move', status: 'done', phase: 'done', deleteSourceAvailable: true,
+        result: result({
+          verifiedRels: ['a.txt', 'b.txt'], deleted: [], sourceKept: true,
+          deleteFailed: [{ rel: 'b.txt', reason: 'permission denied' }],
+          manualDelete: {
+            scope: 'verified', account: 'service', deleted: [], skipped: [],
+            failed: [{ rel: 'b.txt', reason: 'permission denied' }], serviceFailed: ['b.txt'], at: 1,
+          },
+        }),
+      })],
+      nameOf, canUseServiceAccount: () => true, onCancel: vi.fn(), onDeleteSource: vi.fn(), onDismiss: vi.fn(),
+    }));
+    expect(host.textContent).toContain('the admin account could not delete these either');
+    expect(host.textContent).not.toContain('This needs the admin account');
+  });
+
+  it('keeps the prompt after a partial retry, for the item the admin account has not tried', async () => {
+    await render(createElement(FilesTransferPanel, {
+      jobs: [job({
+        mode: 'move', status: 'failed', phase: 'failed', deleteSourceAvailable: true,
+        result: result({
+          verifiedRels: ['a.txt', 'b.txt', 'c.txt'], deleted: ['a.txt'], sourceKept: true,
+          deleteFailed: [
+            { rel: 'b.txt', reason: 'permission denied' },
+            { rel: 'c.txt', reason: 'permission denied' },
+          ],
+          failed: [{ rel: 'b.txt', reason: 'permission denied', stage: 'delete' }, { rel: 'c.txt', reason: 'permission denied', stage: 'delete' }],
+          manualDelete: {
+            scope: 'verified', account: 'service', deleted: [], skipped: [],
+            failed: [{ rel: 'b.txt', reason: 'permission denied' }], serviceFailed: ['b.txt'], at: 1,
+          },
+        }),
+      })],
+      nameOf, canUseServiceAccount: () => true, onCancel: vi.fn(), onDeleteSource: vi.fn(), onDismiss: vi.fn(),
+    }));
+    expect(host.textContent).toContain(FRIENDLY);
+    expect(host.textContent).toContain('This needs the admin account. Retry with it?');
+  });
+
+  it('disables the retry button while the request runs', async () => {
+    let release: (value: { deleted: string[]; skipped: never[]; failed: never[]; sourceKept: boolean }) => void = () => undefined;
+    const onDeleteSource = vi.fn(() => new Promise<{ deleted: string[]; skipped: never[]; failed: never[]; sourceKept: boolean }>(resolve => { release = resolve; }));
+    await render(createElement(FilesTransferPanel, {
+      jobs: [refusedJob()], nameOf, canUseServiceAccount: () => true,
+      onCancel: vi.fn(), onDeleteSource, onDismiss: vi.fn(),
+    }));
+    await click(button('Retry as admin', host));
+    const busy = button('Retrying', host)!;
+    expect(busy).toBeTruthy();
+    expect(busy.disabled).toBe(true);
+    expect(onDeleteSource).toHaveBeenCalledTimes(1);
+    await act(async () => { release({ deleted: ['b.txt'], skipped: [], failed: [], sourceKept: false }); await Promise.resolve(); });
+    await flush();
+    expect(button('Retry as admin', host)?.disabled).toBe(false);
+  });
+});

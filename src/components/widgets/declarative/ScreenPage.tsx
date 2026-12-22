@@ -106,6 +106,7 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
 
   const runner = useActionRunner({
     actions: spec?.actions ?? [], version: spec?.version ?? 1, serverId: widget.server_id, widgetType: widget.widget_type, widgetId: widget.id, templateContext: ctx,
+    serviceAccount: extra.config?.account, serviceBlocks: spec?.view.blocks,
     changed: reloadScreen,
     openScreen: (id, row) => {
       const s = spec?.screens?.[id];

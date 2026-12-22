@@ -4,6 +4,10 @@
  * `verified` removes only files whose three hashes agreed. `all` is allowed only when the copy failed verification,
  * needs `{ confirm: true, acknowledge: "unverified" }`, and still deletes only manifest items one by one through
  * `deleteVerified`; it is audited with a loud warning flag on both servers.
+ *
+ * `account: "service"` is the explicit admin retry: it needs the delete permission AND the admin permission on the
+ * source server, is allowed only with the `verified` scope, and runs the package's `delete_verified_service` action. The
+ * automatic move never uses it.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireAuth } from '@/lib/auth/middleware';
@@ -46,8 +50,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     const denied = await requirePermission(auth, FILES_PERMISSIONS.delete, record.from.serverId);
     if (denied) return denied;
+    // The admin retry needs the privileged File Manager grant as well as the ordinary delete permission, on the SOURCE
+    // server. The package action is not reachable any other way, so this is the only place that decides it.
+    if (parsed.account === 'service') {
+      const notAdmin = await requirePermission(auth, FILES_PERMISSIONS.admin, record.from.serverId);
+      if (notAdmin) return notAdmin;
+    }
     const result = await deleteTransferSource(id, {
       scope: parsed.scope,
+      account: parsed.account,
       userId: auth.userId,
       ip: clientIp(request) ?? undefined,
     });
