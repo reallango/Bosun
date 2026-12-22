@@ -661,6 +661,14 @@ Tools:
   No MCP tool accepts a value: `POST /api/secrets` may store a value supplied by the caller, but an API key needs
   `secrets.import` for the secret's scope as well as `secrets.use` (a signed-in user needs only `secrets.use`), and
   every imported value is audited as `secret.create` with `imported: true`.
+  `secret_generate` (and `POST /api/secrets`) also takes `instance`: a test-lab instance id of 1..64 lower-case letters,
+  digits, dot, underscore or dash. It is a label only and never changes who may use the secret. `secret_list` and
+  `GET /api/secrets?instance=<id>` list only that label, and `secret_delete_instance` (or
+  `DELETE /api/secrets?instance=<id>` with `confirm: true`) deletes every secret of one instance in a single call: the
+  usual delete rule applies per secret, the ones the caller may not delete are kept, and the answer is counts only, never
+  a name the caller may not see. `instance` is required for the bulk delete, so it never deletes every secret. Secret
+  audit entries (`secret.create/generate/use/use_denied/update/delete/expire`) carry `instance_id` in their details, and
+  `GET /api/audit-logs?instance=<id>` (or the audit page's instance filter) finds one instance's entries.
   The principal that created a secret can delete or change it with `secrets.use` for its scope, and `secrets.manage`
   can do either to anyone's. `secret_update` (or `PATCH /api/secrets/{name}`) takes `expires_in_hours` (1..8760) to
   set a new expiry from now, or `null` to remove it; both are audited as `secret.update`. `expires_in_hours` on

@@ -47,6 +47,7 @@ export default function AuditLogPage() {
   const [error, setError] = useState<string | null>(null);
   const [filterAction, setFilterAction] = useState('');
   const [filterUser, setFilterUser] = useState('');
+  const [filterInstance, setFilterInstance] = useState('');
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -55,6 +56,7 @@ export default function AuditLogPage() {
       const params = new URLSearchParams();
       if (filterAction) params.set('action', filterAction);
       if (filterUser) params.set('user_id', filterUser);
+      if (filterInstance) params.set('instance', filterInstance);
       const res = await fetchWithAuth(`/api/audit-logs?${params}`);
       const json = await res.json();
       if (json.error) {
@@ -67,7 +69,7 @@ export default function AuditLogPage() {
     } finally {
       setLoading(false);
     }
-  }, [filterAction, filterUser]);
+  }, [filterAction, filterUser, filterInstance]);
 
   useEffect(() => {
     fetchData();
@@ -98,6 +100,15 @@ export default function AuditLogPage() {
               placeholder="Filter by user ID…"
               value={filterUser}
               onChange={e => setFilterUser(e.target.value)}
+              className="form-input"
+            />
+          </label>
+          <label className="min-w-0 flex-1 xs:max-w-xs">
+            <span className="sr-only">Filter by instance</span>
+            <input
+              placeholder="Filter by instance…"
+              value={filterInstance}
+              onChange={e => setFilterInstance(e.target.value)}
               className="form-input"
             />
           </label>

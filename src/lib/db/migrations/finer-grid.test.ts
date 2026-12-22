@@ -8,8 +8,8 @@ describe('the finer_grid migration', () => {
   it('is the newest migration and has a data step for the JSON columns', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(31);
-    expect(SCHEMA_VERSION).toBe(44);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(44);
+    expect(SCHEMA_VERSION).toBe(45);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(45);
     expect(migration!.data).toBeTypeOf('function');
   });
 

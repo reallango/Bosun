@@ -655,10 +655,11 @@ export function restTools(): CatalogTool[] {
     // ---- Audit, permissions and groups -----------------------------------------------------------------------
     def({
       name: 'audit_logs_list', title: 'Audit log', method: 'GET', route: 'audit-logs',
-      query: ['user_id', 'action', 'category', 'limit', 'offset'], readOnly: true,
-      description: 'Audit log entries, newest first. Full access only.',
+      query: ['user_id', 'action', 'category', 'instance', 'limit', 'offset'], readOnly: true,
+      description: 'Audit log entries, newest first. Full access only. Pass instance to see only the entries of one test-lab instance (secret audit details carry instance_id).',
       properties: {
         user_id: str('Filter by user id.'), action: str('Filter by action.'), category: str('Filter by category.'),
+        instance: str('Filter by the instance_id in a secret entry\'s details.'),
         limit: int('Page size (default 100).', { minimum: 1, maximum: 500 }), offset: int('Rows to skip.', { minimum: 0 }),
       },
     }),
