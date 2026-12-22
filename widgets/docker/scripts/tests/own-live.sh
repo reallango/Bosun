@@ -208,6 +208,13 @@ if $D compose version >/dev/null 2>&1; then
     DESC="own stack network has the ownership labels ($n)"; check contains "$out" "$OWN"
     DESC="own stack network has the stack label ($n)"; check contains "$out" "$P-stack"
   done
+  out=$(ownrun own_scan)
+  for n in $nets; do
+    nname=$($D network inspect --format '{{.Name}}' "$n")
+    obj=$(scan_obj "$nname")
+    DESC="scan reports the compose-project network ($nname)"; check contains "$obj" "\"stack\":\"$P-stack\""
+    DESC="scan reports the compose-project network owner ($nname)"; check contains "$obj" "\"owner\":\"$OWN\""
+  done
   for op in stop start restart; do
     out=$(ownrun stack_action BOSUN_PARAM_name="$P-stack" BOSUN_PARAM_op="$op")
     DESC="own stack $op"; check contains "$out" "DONE $op: $P-stack"
