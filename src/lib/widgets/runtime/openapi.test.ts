@@ -34,6 +34,7 @@ describe('buildOpenApi', () => {
   it('documents secrets as handles: no value in create, reveal browser-only', () => {
     const create = doc.paths['/api/secrets'].post;
     expect(create['x-bosun-permission']).toBe('secrets.use');
+    expect(create.description).toMatch(/API key that supplies `value` needs the `secrets\.import` permission/);
     expect(create.responses['201'].description).toMatch(/never the value/);
     expect(create.requestBody.content['application/json'].schema.properties.expires_in_hours)
       .toMatchObject({ type: 'integer', minimum: 1, maximum: 8760 });
@@ -91,9 +92,11 @@ describe('buildOpenApi', () => {
     expect(op.description).toMatch(/Control containers/);
   });
 
-  it('has no request body for an action without parameters or confirmation', () => {
+  it('has only the optional instance label in the body of an action without parameters or confirmation', () => {
     const op = doc.paths['/api/servers/{serverId}/widget-actions/dk_w/prune'].post;
-    expect(op.requestBody).toBeUndefined();
+    expect(op.requestBody.required).toBe(false);
+    expect(Object.keys(op.requestBody.content['application/json'].schema.properties)).toEqual(['instance_id']);
+    expect(op.requestBody.content['application/json'].schema.required).toBeUndefined();
     expect(op['x-bosun-runs-as']).toBe('shell');
   });
 

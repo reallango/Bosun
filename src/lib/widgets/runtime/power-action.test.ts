@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   scriptResults: [] as unknown[],
   scriptsRun: [] as string[],
   prepared: [] as unknown[][],
+  audits: [] as Record<string, unknown>[],
 }));
 
 vi.mock('@/lib/servers/power', () => ({
@@ -17,7 +18,10 @@ vi.mock('@/lib/servers/power', () => ({
 vi.mock('@/lib/db/rqlite-client', () => ({
   rqlite: { execute: async (...args: unknown[]) => { state.executed.push(args); }, query: async () => ({ values: [] }) },
 }));
-vi.mock('@/lib/audit/logger', () => ({ logAudit: async () => undefined, AuditActions: { WIDGET_ACTION: 'widget.action' } }));
+vi.mock('@/lib/audit/logger', () => ({
+  logAudit: async (entry: Record<string, unknown>) => { state.audits.push(entry); },
+  AuditActions: { WIDGET_ACTION: 'widget.action' },
+}));
 vi.mock('@/lib/widgets/runtime/invalidate', () => ({
   invalidateActionDatasets: async () => undefined,
   invalidateServerPackageData: async (...args: unknown[]) => { state.invalidated.push(args); },
@@ -54,6 +58,30 @@ beforeEach(() => {
   state.scriptResults = [];
   state.scriptsRun = [];
   state.prepared = [];
+  state.audits = [];
+});
+
+describe('the instance label of a widget action run', () => {
+  const details = () => JSON.parse(String(state.audits[0]?.details));
+
+  it('is stamped on the audit entry of the run', async () => {
+    const res = await runWidgetAction(auth, 's1', loaded, action, { confirm: true, instance_id: 'lab-a' });
+    expect(res.status).toBe(200);
+    expect(details()).toMatchObject({ widget: 'updates', action: 'restart_now', instance_id: 'lab-a' });
+  });
+
+  it('adds nothing when the caller gives none', async () => {
+    await runWidgetAction(auth, 's1', loaded, action, { confirm: true });
+    expect(details()).not.toHaveProperty('instance_id');
+  });
+
+  it('is refused with 400 before anything runs', async () => {
+    const res = await runWidgetAction(auth, 's1', loaded, action, { confirm: true, instance_id: 'Lab A' });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(state.calls).toEqual([]);
+    expect(state.audits).toEqual([]);
+  });
 });
 
 describe('a widget power action', () => {

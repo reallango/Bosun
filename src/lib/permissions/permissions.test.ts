@@ -43,6 +43,14 @@ describe('permission catalog', () => {
       expect(permissionDef(id)?.risk).toBe('high');
     }
   });
+
+  it('makes importing a supplied secret value an admin, high-risk, server-scoped permission', () => {
+    expect(permissionDef('secrets.import')).toMatchObject({
+      label: 'Import secret values', group: 'Secrets', source: 'core', defaultLevel: 'admin', risk: 'high', scope: 'server',
+    });
+    expect(permissionsForLevel('operator').map(p => p.id)).not.toContain('secrets.import');
+    expect(permissionsForLevel('admin').map(p => p.id)).toContain('secrets.import');
+  });
 });
 
 describe('access levels map onto permissions exactly as before', () => {

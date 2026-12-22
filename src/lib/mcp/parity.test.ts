@@ -77,8 +77,9 @@ describe('MCP parity with the REST API', () => {
 
   it('only uses valid allow-list reasons, and keeps the list short', () => {
     const entries = allowList();
-    // 51 before OIDC: its three browser-only auth routes and two admin-only settings routes are allow-listed.
-    expect(entries.length).toBeLessThan(57);
+    // 51 before OIDC: its three browser-only auth routes and two admin-only settings routes are allow-listed;
+    // 56 before standing grants, whose three admin-only routes no API key can call.
+    expect(entries.length).toBeLessThan(62);
     expect(checkParity(actual).invalidReasons).toEqual([]);
     for (const e of entries) expect(VALID_ALLOW_REASONS.has(e.reason), `${e.route}: ${e.reason}`).toBe(true);
   });
@@ -176,6 +177,14 @@ describe('MCP parity with the REST API', () => {
     const tools = allDeclaredTools();
     expect(tools.find(t => t.name === 'widget_instances_list')!.inputSchema.required).toContain('type');
     expect(tools.find(t => t.name === 'server_provision')!.description).toContain('server_create');
+  });
+
+  it('offers server_provision a plaintext or a secret-handle administrator password, but not both', () => {
+    const provision = allDeclaredTools().find(t => t.name === 'server_provision')!;
+    expect(provision.inputSchema.required).toEqual(['name', 'hostname', 'admin_username', 'confirm']);
+    expect(provision.inputSchema.required).not.toContain('admin_password');
+    expect(JSON.stringify(provision.inputSchema.properties)).toContain('admin_password_secret');
+    expect(provision.inputSchema.oneOf).toEqual([{ required: ['admin_password'] }, { required: ['admin_password_secret'] }]);
   });
 
   it('declares the package-secret tool without ever returning a value', () => {

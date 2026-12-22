@@ -61,9 +61,14 @@ function actionBody(action: ActionSpec, args: Record<string, unknown>): ActionBo
   if (action.kind === 'terminal') return { ref: args.ref };
   const params: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) {
-    if (k !== 'server_id' && k !== 'confirm' && k !== 'widget_id') params[k] = v;
+    if (k !== 'server_id' && k !== 'confirm' && k !== 'widget_id' && k !== 'instance_id') params[k] = v;
   }
-  return { params, confirm: args.confirm, ...(typeof args.widget_id === 'string' ? { widgetId: args.widget_id } : {}) };
+  return {
+    params,
+    confirm: args.confirm,
+    ...(typeof args.widget_id === 'string' ? { widgetId: args.widget_id } : {}),
+    ...(args.instance_id !== undefined ? { instance_id: args.instance_id } : {}),
+  };
 }
 
 async function responseResult(response: NextResponse, fallback: string): Promise<ToolResult> {

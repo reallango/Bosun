@@ -8,6 +8,7 @@
  */
 import type { CatalogTool, HttpMethod, ObjectJsonSchema, RestQueryParam } from './types';
 import { listAdapters } from '@/lib/os/registry';
+import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 
 type Schema = Record<string, unknown>;
 
@@ -63,6 +64,8 @@ interface Def {
   binary?: 'form-file' | 'raw';
   properties?: Record<string, Schema>;
   required?: string[];
+  /** Extra JSON Schema keywords (for example `oneOf`), merged into the input schema. */
+  schemaExtra?: Schema;
   readOnly?: boolean;
   destructive?: boolean;
   openWorld?: boolean;
@@ -84,6 +87,7 @@ function def(d: Def): CatalogTool {
     type: 'object',
     properties,
     ...(required.length ? { required } : {}),
+    ...(d.schemaExtra ?? {}),
     additionalProperties: false,
   };
   const fullAccessOnly = FULL_ACCESS_ONLY_ROUTES.has(d.route);
@@ -279,17 +283,23 @@ export function restTools(): CatalogTool[] {
       name: 'server_provision', title: 'Provision a server', method: 'POST', route: 'servers/provision',
       openWorld: true, destructive: true,
       confirmText: 'Provisioning creates or repairs accounts and installs keys on the target host.',
-      description: 'Provision a host: create the service and non-admin accounts and install Bosun keys (same body as POST /api/servers/provision). Full access only. This does NOT add the server to Bosun: the response returns the service and shell key ids, so call server_create next with the same address and accounts. To repair or re-provision a server that is already added, pass its server_id instead.',
+      description: 'Provision a host: create the service and non-admin accounts and install Bosun keys (same body as POST /api/servers/provision). Full access only. This does NOT add the server to Bosun: the response returns the service and shell key ids, so call server_create next with the same address and accounts. To repair or re-provision a server that is already added, pass its server_id instead. Pass the administrator password as admin_password, or as admin_password_secret (a secret handle such as secret:name, or a bare name) so the value never appears in this conversation: exactly one of the two is required. A secret is resolved server-side for this SSH login only and is never returned, logged or stored. A server-limited secret is accepted for a new host when the caller can use secrets on that secret\'s server.',
       properties: {
         name: str('Display name.'), hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
-        admin_username: str('Administrator login.'), admin_password: str('Administrator password (never stored).'),
+        admin_username: str('Administrator login.'),
+        admin_password: str('Administrator password (never stored). Pass exactly one of admin_password and admin_password_secret.'),
+        admin_password_secret: str('Secret handle (secret:<name>) or name holding the administrator password. Resolved for this SSH login only and never returned. Pass exactly one of admin_password and admin_password_secret.'),
         platform: str('Platform.', { enum: platformIds() }), service_account: str('Service account name.'),
         shell_account: str('Non-admin shell account name.'), ssh_user: str('Existing SSH user, when keeping a login.'),
         keep_key_id: str('Existing key to keep.'), fingerprints: arr('Host key fingerprints to accept.', { type: 'string' }),
         replace_keys: bool('Replace existing Bosun keys.'), create_shell_account: bool('Create the non-admin shell account.'),
         server_id: SERVER_ID,
+        instance_id: str('Optional test-lab instance id to stamp on the audit entry of this run (a label only: it changes no permission).', { pattern: INSTANCE_ID_PATTERN, minLength: 1, maxLength: 64 }),
       },
-      required: ['name', 'hostname', 'admin_username', 'admin_password'],
+      required: ['name', 'hostname', 'admin_username'],
+      schemaExtra: {
+        oneOf: [{ required: ['admin_password'] }, { required: ['admin_password_secret'] }],
+      },
     }),
     def({
       name: 'server_provision_keys', title: 'Inspect leftover SSH keys', method: 'POST', route: 'servers/provision/keys',
@@ -655,10 +665,11 @@ export function restTools(): CatalogTool[] {
     // ---- Audit, permissions and groups -----------------------------------------------------------------------
     def({
       name: 'audit_logs_list', title: 'Audit log', method: 'GET', route: 'audit-logs',
-      query: ['user_id', 'action', 'category', 'limit', 'offset'], readOnly: true,
-      description: 'Audit log entries, newest first. Full access only.',
+      query: ['user_id', 'action', 'category', 'instance_id', 'limit', 'offset'], readOnly: true,
+      description: 'Audit log entries, newest first. Full access only. Pass instance_id to see only the entries stamped with one test-lab instance id (secret, widget action and server provisioning entries carry instance_id in their details).',
       properties: {
         user_id: str('Filter by user id.'), action: str('Filter by action.'), category: str('Filter by category.'),
+        instance_id: str('Filter by the exact instance_id in an entry\'s details.', { pattern: INSTANCE_ID_PATTERN, minLength: 1, maxLength: 64 }),
         limit: int('Page size (default 100).', { minimum: 1, maximum: 500 }), offset: int('Rows to skip.', { minimum: 0 }),
       },
     }),
