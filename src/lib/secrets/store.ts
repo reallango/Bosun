@@ -17,6 +17,7 @@ import { getMasterKey } from '@/lib/secrets';
 import { hasPermission } from '@/lib/permissions/authorize';
 import { principalOf } from '@/lib/permissions/effective';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
+import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 import { notify } from '@/lib/notifications/store';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import {
@@ -78,9 +79,9 @@ export const SECRET_DENIAL_WINDOW_MS = 10 * 60_000;
 
 /**
  * The `instance` label: a test-lab instance id that groups the secrets one throwaway set of VMs created. It is a label
- * only and never changes who may use a secret.
+ * only and never changes who may use a secret. The same id labels that instance's audit entries.
  */
-export const SECRET_INSTANCE_PATTERN = '^[a-z0-9][a-z0-9._-]{0,63}$';
+export const SECRET_INSTANCE_PATTERN = INSTANCE_ID_PATTERN;
 const INSTANCE_RE = new RegExp(SECRET_INSTANCE_PATTERN);
 
 export type SecretStoredUseBy = 'creator' | 'any_with_permission';

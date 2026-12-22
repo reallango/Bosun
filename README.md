@@ -668,7 +668,8 @@ Tools:
   usual delete rule applies per secret, the ones the caller may not delete are kept, and the answer is counts only, never
   a name the caller may not see. `instance` is required for the bulk delete, so it never deletes every secret. Secret
   audit entries (`secret.create/generate/use/use_denied/update/delete/expire`) carry `instance_id` in their details, and
-  `GET /api/audit-logs?instance=<id>` (or the audit page's instance filter) finds one instance's entries.
+  `GET /api/audit-logs?instance_id=<id>` (`instance` still works, and so does the audit page's instance filter) finds
+  one instance's entries.
   The principal that created a secret can delete or change it with `secrets.use` for its scope, and `secrets.manage`
   can do either to anyone's. `secret_update` (or `PATCH /api/secrets/{name}`) takes `expires_in_hours` (1..8760) to
   set a new expiry from now, or `null` to remove it; both are audited as `secret.update`. `expires_in_hours` on
@@ -691,6 +692,10 @@ Tools:
   answering a password prompt in an MCP terminal session (`terminal.send`, below). Widget action
   parameters, dataset arguments and `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands,
   schedules, notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+- **Instance labels reach the audit log.** A widget action run (`POST /api/servers/{serverId}/widget-actions/{type}/{id}`
+  and the matching tool) and `POST /api/servers/provision` (or `server_provision`) take an optional `instance_id`: when
+  it is valid, their audit entries carry it in `details`, and `audit_logs_list` with `instance_id` returns exactly those
+  entries. It is a label only, it changes no permission, and a malformed one is refused with 400.
 - **Secrets in terminal sessions (`terminal.send`).** `terminal_send` takes `secret` (a handle) instead of `input`, plus
   optional `submit` (default true, presses Enter). It is off for every secret until a signed-in person with
   `secrets.manage` allows it for 1..24 hours (**Settings → Secrets → terminal icon**, or `PATCH /api/secrets/{name}` with

@@ -1,5 +1,6 @@
 /** JSON Schemas for MCP tools, derived from the widget spec's parameter declarations. */
 import type { ActionSpec, ParamSpec } from '@/lib/widgets/runtime/spec';
+import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 import type { JsonSchema, ObjectJsonSchema } from './types';
 
 const SERVER_ID: JsonSchema = {
@@ -96,6 +97,15 @@ export function actionInputSchema(action: ActionSpec): ObjectJsonSchema {
       properties.widget_id = {
         type: 'string',
         description: 'Optional widget instance whose settings the action reads, when it uses any.',
+      };
+    }
+    if (action.kind === 'script' || action.kind === 'command' || action.kind === 'power') {
+      properties.instance_id = {
+        type: 'string',
+        pattern: INSTANCE_ID_PATTERN,
+        minLength: 1,
+        maxLength: 64,
+        description: 'Optional test-lab instance id, stamped on the audit entries of this run. A label only: it changes no permission.',
       };
     }
   }

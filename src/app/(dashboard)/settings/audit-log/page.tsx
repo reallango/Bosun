@@ -56,7 +56,7 @@ export default function AuditLogPage() {
       const params = new URLSearchParams();
       if (filterAction) params.set('action', filterAction);
       if (filterUser) params.set('user_id', filterUser);
-      if (filterInstance) params.set('instance', filterInstance);
+      if (filterInstance) params.set('instance_id', filterInstance);
       const res = await fetchWithAuth(`/api/audit-logs?${params}`);
       const json = await res.json();
       if (json.error) {
