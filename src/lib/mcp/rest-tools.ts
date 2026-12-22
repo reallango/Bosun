@@ -189,7 +189,7 @@ export function restTools(): CatalogTool[] {
     }),
     def({
       name: 'server_create', title: 'Add a server', method: 'POST', route: 'servers', openWorld: true,
-      description: 'Add a server by name, hostname and SSH details (same body as POST /api/servers). Full access only.',
+      description: 'Add a server by name, hostname and SSH details (same body as POST /api/servers). Needs the "Provision and add servers" permission (Full access has it by default).',
       properties: {
         name: str('Display name.', { minLength: 1, maxLength: 100 }),
         hostname: str('Hostname or IP address.', { minLength: 1, maxLength: 255 }),
@@ -283,7 +283,7 @@ export function restTools(): CatalogTool[] {
       name: 'server_provision', title: 'Provision a server', method: 'POST', route: 'servers/provision',
       openWorld: true, destructive: true,
       confirmText: 'Provisioning creates or repairs accounts and installs keys on the target host.',
-      description: 'Provision a host: create the service and non-admin accounts and install Bosun keys (same body as POST /api/servers/provision). Full access only. This does NOT add the server to Bosun: the response returns the service and shell key ids, so call server_create next with the same address and accounts. To repair or re-provision a server that is already added, pass its server_id instead. Pass the administrator password as admin_password, or as admin_password_secret (a secret handle such as secret:name, or a bare name) so the value never appears in this conversation: exactly one of the two is required. A secret is resolved server-side for this SSH login only and is never returned, logged or stored. A server-limited secret is accepted for a new host when the caller can use secrets on that secret\'s server.',
+      description: 'Provision a host: create the service and non-admin accounts and install Bosun keys (same body as POST /api/servers/provision). Needs the "Provision and add servers" permission (Full access has it by default). This does NOT add the server to Bosun: the response returns the service and shell key ids, so call server_create next with the same address and accounts. To repair or re-provision a server that is already added, pass its server_id instead (the caller must also be able to see that server). Pass the administrator password as admin_password, or as admin_password_secret (a secret handle such as secret:name, or a bare name) so the value never appears in this conversation: exactly one of the two is required. A secret is resolved server-side for this SSH login only and is never returned, logged or stored. A server-limited secret is accepted for a new host when the caller can use secrets on that secret\'s server.',
       properties: {
         name: str('Display name.'), hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
         admin_username: str('Administrator login.'),
@@ -304,7 +304,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'server_provision_keys', title: 'Inspect leftover SSH keys', method: 'POST', route: 'servers/provision/keys',
       openWorld: true,
-      description: 'List keys on a host that look like an earlier Bosun\'s, so they can be cleaned up (same body as POST /api/servers/provision/keys). Full access only.',
+      description: 'List keys on a host that look like an earlier Bosun\'s, so they can be cleaned up (same body as POST /api/servers/provision/keys). Needs the "Provision and add servers" permission (Full access has it by default).',
       properties: {
         hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
         admin_username: str('Administrator login.'), admin_password: str('Administrator password (never stored).'),

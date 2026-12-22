@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth, requireRole } from '@/lib/auth/middleware';
+import { requireAuth } from '@/lib/auth/middleware';
+import { requirePermission } from '@/lib/permissions/authorize';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { parseCandidates, keyBody } from '@/lib/ssh/key-cleanup';
@@ -28,8 +29,8 @@ export async function POST(request: NextRequest) {
 async function legacyProvisionKeys(request: NextRequest) {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
-  const roleCheck = requireRole(auth, 'admin');
-  if (roleCheck) return roleCheck;
+  const denied = await requirePermission(auth, 'servers.provision');
+  if (denied) return denied;
 
   const bad = (message: string, status = 400, code = 'VALIDATION_ERROR') => NextResponse.json({ error: { message, code } }, { status });
   let body: Record<string, unknown>;

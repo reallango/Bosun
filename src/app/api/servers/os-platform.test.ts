@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 const h = vi.hoisted(() => ({ inserts: [] as { sql: string; params: unknown[] }[] }));
 
 vi.mock('@/lib/auth/middleware', () => ({
+  requireAuth: async () => ({ userId: 'u1', username: 'admin', role: 'admin' }),
   requireLevel: async () => ({ userId: 'u1', username: 'admin', role: 'admin' }),
 }));
 vi.mock('@/lib/db/rqlite-client', () => ({

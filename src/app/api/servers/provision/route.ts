@@ -1,7 +1,8 @@
 // src/app/api/servers/provision/route.ts
 import { getMasterKey } from '@/lib/secrets';
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth, requireRole, clientIp } from '@/lib/auth/middleware';
+import { requireAuth, clientIp } from '@/lib/auth/middleware';
+import { requirePermission } from '@/lib/permissions/authorize';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { encrypt } from '@/lib/crypto/keys';
 import { generateSSHKeyPair } from '@/lib/ssh/keygen';
@@ -106,7 +107,7 @@ async function setupShellAccount(args: {
 
 /**
  * The flag decides which implementation runs. `legacy` is the default and is kept exactly as it was; the
- * package path lives in `provision-run.ts`. Both implementations enforce the admin role themselves.
+ * package path lives in `provision-run.ts`. Both implementations require the `servers.provision` permission.
  *
  * The platform can override the flag: a package whose privileged account is the administrator login (Unraid)
  * cannot be provisioned by the legacy path, which would create a separate service account instead.
@@ -117,11 +118,10 @@ export async function POST(request: NextRequest) {
 }
 
 async function legacyProvision(request: NextRequest) {
-    // Require admin role
     const auth = await requireAuth(request);
     if (auth instanceof NextResponse) return auth;
-    const roleCheck = requireRole(auth as any, 'admin');
-    if (roleCheck) return roleCheck;
+    const denied = await requirePermission(auth, 'servers.provision');
+    if (denied) return denied;
 
     try {
         const body = await request.json();
@@ -153,6 +153,9 @@ async function legacyProvision(request: NextRequest) {
         // name is being changed this is where the old key has to be retired from.
         let previousAccount: string | null = null;
         if (targetServerId) {
+            // Re-provisioning a server the caller may not see (a group denies servers.view for it) is refused.
+            const hidden = await requirePermission(auth, 'servers.view', targetServerId);
+            if (hidden) return hidden;
             const rec = await rqlite.query('SELECT s.hostname, s.ssh_port, s.platform, s.ssh_user, s.shell_user, k.name FROM servers s LEFT JOIN ssh_keys k ON k.id = s.ssh_key_id WHERE s.id = ?', [targetServerId]);
             const row = rec.values?.[0] as (string | number | null)[] | undefined;
             if (!row) return NextResponse.json({ error: { message: 'Server not found', code: 'NOT_FOUND' } }, { status: 404 });

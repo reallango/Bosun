@@ -40,6 +40,15 @@ describe('validateGrants', () => {
     expect(validateGrants([{ permission: 'dashboards.edit', scope: { type: 'all' } }]).ok).toBe(true);
   });
 
+  it('accepts servers.provision for everything, the way a permission group grants it to a lab controller', () => {
+    expect(validateGrants([{ permission: 'servers.provision', scope: { type: 'all' } }])).toEqual({
+      ok: true, value: [{ permission: 'servers.provision', scope: { type: 'all' } }],
+    });
+    expect(validateGrants([{ permission: 'servers.provision' }]).ok).toBe(true);
+    expect(validateGrants([{ permission: 'servers.provision', scope: { type: 'server', id: 's1' } }]))
+      .toMatchObject({ ok: false, error: expect.stringContaining('only be granted for everything') });
+  });
+
   it('accepts permissions registered by an installed widget, and only then', () => {
     const extra = [{ id: 'pkg.thing.run', label: 'Run a thing', description: 'Runs the thing on the host.', group: 'Thing', source: 'package:thing',
       defaultLevel: 'operator' as const, risk: 'low' as const, scope: 'server' as const }];
