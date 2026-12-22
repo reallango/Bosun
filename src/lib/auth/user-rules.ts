@@ -84,3 +84,36 @@ export function checkUserChange(users: UserForGuard[], actorId: string, targetId
   }
   return null;
 }
+
+export interface LocalAdminGuardUser {
+  id: string;
+  role: string;
+  disabled: boolean;
+  hasPassword: boolean;
+}
+
+export type LocalAdminChange =
+  | { kind: 'delete' }
+  | { kind: 'update'; role?: Role; disabled?: boolean; removePassword?: boolean };
+
+/**
+ * While OIDC-only mode is on, at least one enabled local administrator with a
+ * usable password must remain: that is the documented way back in if the
+ * provider breaks (guide R4, section 8).
+ */
+export function checkLastLocalAdmin(users: LocalAdminGuardUser[], targetId: string, change: LocalAdminChange): string | null {
+  const target = users.find(u => u.id === targetId);
+  if (!target) return null;
+  const isLocalAdmin = target.role === 'admin' && !target.disabled && target.hasPassword;
+  if (!isLocalAdmin) return null;
+  const removesLocalAdmin =
+    change.kind === 'delete' ||
+    change.disabled === true ||
+    (change.role !== undefined && change.role !== 'admin') ||
+    change.removePassword === true;
+  if (!removesLocalAdmin) return null;
+  const remaining = users.filter(u => u.id !== targetId && u.role === 'admin' && !u.disabled && u.hasPassword).length;
+  return remaining === 0
+    ? 'OIDC-only sign-in is on: keep at least one enabled local administrator with a password. Add another local admin first, or turn OIDC-only mode off.'
+    : null;
+}

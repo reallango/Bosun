@@ -11,6 +11,7 @@ import AppSettingsCard from '@/components/settings/AppSettingsCard';
 import CollectionModeCard from '@/components/settings/CollectionModeCard';
 import WakeOnLanCard from '@/components/settings/WakeOnLanCard';
 import SmtpSettingsCard from '@/components/settings/SmtpSettingsCard';
+import OidcSettingsCard from '@/components/settings/OidcSettingsCard';
 import ProvisioningModeCard from '@/components/settings/ProvisioningModeCard';
 import { readJson } from '@/lib/api/readJson';
 import { channelName } from '@/lib/channels';
@@ -66,6 +67,8 @@ export default function SettingsPage() {
         {user?.role === 'admin' && <ProvisioningModeCard />}
 
         {user?.role === 'admin' && <SmtpSettingsCard />}
+
+        {user?.role === 'admin' && <OidcSettingsCard />}
       </div>
     </>
   );

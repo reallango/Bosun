@@ -114,4 +114,8 @@ export const AuditActions = {
   GATE_STOP: 'gate.stop',
   GATE_START: 'gate.start',
   GATE_PAUSE: 'gate.pause',
+  OIDC_START: 'auth.oidc_start',
+  OIDC_LOGIN_FAILED: 'auth.oidc_login_failed',
+  OIDC_LINK: 'auth.oidc_link',
+  OIDC_TEST: 'auth.oidc_test',
 } as const;

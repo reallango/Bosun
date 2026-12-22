@@ -8,8 +8,8 @@ describe('secrets migration', () => {
   it('is the secrets migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(37);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(42);
-    expect(SCHEMA_VERSION).toBe(42);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(43);
+    expect(SCHEMA_VERSION).toBe(43);
   });
 
   it('adds an optional expiry in V38', () => {
