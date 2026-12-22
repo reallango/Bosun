@@ -41,6 +41,23 @@ interface Secret {
 interface Server { id: string; name: string }
 interface PermissionGroup { id: string; name: string }
 
+/** A standing grant: a group may use a grant-only sink for secrets whose name matches the pattern, until it expires. */
+interface StandingGrant {
+  id: string;
+  group_id: string;
+  group_name: string | null;
+  sink: string;
+  name_pattern: string;
+  server_id: string | null;
+  expires_at: string;
+  created_by: string;
+  created_at: string;
+}
+
+/** The sinks a person must grant; a standing grant is the way to allow one in advance for unattended work. */
+const GRANT_ONLY_SINK_OPTIONS = ['terminal.send'];
+const STANDING_GRANT_MAX_DAYS = 30;
+
 /** How a secret's use policy reads in the table and in the small-screen list. */
 function policyLabel(secret: Secret): string {
   if (secret.use_by === 'group') return `Group: ${secret.use_group?.name ?? secret.use_group?.id ?? '(deleted)'}`;
@@ -244,6 +261,109 @@ function NewSecretDialog({ open, onOpenChange, servers, groups, onCreated }: {
   );
 }
 
+function NewStandingGrantDialog({ open, onOpenChange, groups, servers, onCreated }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  groups: PermissionGroup[];
+  servers: Server[];
+  onCreated: () => void;
+}) {
+  const [groupId, setGroupId] = useState('');
+  const [sink, setSink] = useState(GRANT_ONLY_SINK_OPTIONS[0]);
+  const [pattern, setPattern] = useState('');
+  const [serverId, setServerId] = useState('');
+  const [days, setDays] = useState('7');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setGroupId(''); setSink(GRANT_ONLY_SINK_OPTIONS[0]); setPattern(''); setServerId(''); setDays('7'); setError(null);
+  }, [open]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const trimmed = pattern.trim();
+    if (!trimmed) { setError('A name pattern is required, for example lab/*.'); return; }
+    if (!trimmed.replace(/\*/g, '')) { setError('A pattern cannot be only "*": name at least part of the secret name, for example lab/*.'); return; }
+    const count = Number(days);
+    if (!Number.isInteger(count) || count < 1 || count > STANDING_GRANT_MAX_DAYS) {
+      setError(`Days must be a whole number from 1 to ${STANDING_GRANT_MAX_DAYS}.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      await apiAction(fetchWithAuth, '/api/secret-standing-grants', 'POST', {
+        group: groupId, sink, name_pattern: trimmed, server_id: serverId || undefined, days: count,
+      });
+      onCreated();
+      onOpenChange(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <form onSubmit={submit}>
+          <DialogHeader>
+            <DialogTitle>New standing grant</DialogTitle>
+            <DialogDescription>
+              Let a permission group use a grant-only sink for matching secrets, without a person granting each use.
+              It lasts at most {STANDING_GRANT_MAX_DAYS} days and never changes who may use a secret.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="grant-group">Group</Label>
+              {groups.length > 0 ? (
+                <select id="grant-group" className="form-select" value={groupId} onChange={e => setGroupId(e.target.value)} required>
+                  <option value="">Pick a group</option>
+                  {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                </select>
+              ) : (
+                <Input id="grant-group" value={groupId} onChange={e => setGroupId(e.target.value)} placeholder="Group name or id" required autoComplete="off" />
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="grant-sink">Sink</Label>
+              <select id="grant-sink" className="form-select" value={sink} onChange={e => setSink(e.target.value)}>
+                {GRANT_ONLY_SINK_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <p className="text-xs text-muted-foreground">Only sinks that need a person&apos;s grant appear here.</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="grant-pattern">Name pattern</Label>
+              <Input id="grant-pattern" value={pattern} onChange={e => setPattern(e.target.value)} placeholder="lab/*" required autoComplete="off" />
+              <p className="text-xs text-muted-foreground">A secret name with &quot;*&quot; wildcards. &quot;*&quot; alone is refused.</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="grant-server">Server</Label>
+              <select id="grant-server" className="form-select" value={serverId} onChange={e => setServerId(e.target.value)}>
+                <option value="">Any server</option>
+                {servers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="grant-days">Lasts for (days, 1 to {STANDING_GRANT_MAX_DAYS})</Label>
+              <Input id="grant-days" type="number" min={1} max={STANDING_GRANT_MAX_DAYS} value={days} onChange={e => setDays(e.target.value)} />
+            </div>
+            {error && <p className="text-sm text-destructive">{error}</p>}
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" disabled={saving || !groupId}>{saving ? 'Creating…' : 'Create grant'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function SecretsPage() {
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [servers, setServers] = useState<Server[]>([]);
@@ -262,8 +382,14 @@ export default function SecretsPage() {
   const [expiryHours, setExpiryHours] = useState('');
   const [expiryError, setExpiryError] = useState<string | null>(null);
   const [savingExpiry, setSavingExpiry] = useState(false);
+  const [grants, setGrants] = useState<StandingGrant[]>([]);
+  const [grantsLoading, setGrantsLoading] = useState(true);
+  const [grantOpen, setGrantOpen] = useState(false);
+  const [grantToDelete, setGrantToDelete] = useState<StandingGrant | null>(null);
+  const [deletingGrant, setDeletingGrant] = useState(false);
   const { toast } = useToast();
   const { user, can, canAny } = useAuth();
+  const isAdmin = user?.role === 'admin';
 
   const fetchSecrets = useCallback(async () => {
     try {
@@ -276,7 +402,19 @@ export default function SecretsPage() {
     }
   }, [toast]);
 
+  const fetchGrants = useCallback(async () => {
+    try {
+      const data = await apiAction(fetchWithAuth, '/api/secret-standing-grants', 'GET') as { grants?: StandingGrant[] };
+      setGrants(data?.grants ?? []);
+    } catch (err) {
+      toast('Failed to load standing grants', { variant: 'error', description: err instanceof Error ? err.message : undefined });
+    } finally {
+      setGrantsLoading(false);
+    }
+  }, [toast]);
+
   useEffect(() => { fetchSecrets(); }, [fetchSecrets]);
+  useEffect(() => { if (isAdmin) fetchGrants(); }, [isAdmin, fetchGrants]);
   useEffect(() => {
     apiAction(fetchWithAuth, '/api/servers', 'GET')
       .then(data => setServers((data as { servers?: Server[] })?.servers ?? []))
@@ -374,6 +512,21 @@ export default function SecretsPage() {
       setTermError(err instanceof Error ? err.message : String(err));
     } finally {
       setTermBusy(false);
+    }
+  };
+
+  const removeGrant = async () => {
+    if (!grantToDelete) return;
+    setDeletingGrant(true);
+    try {
+      await apiAction(fetchWithAuth, `/api/secret-standing-grants/${grantToDelete.id}`, 'DELETE');
+      toast('Standing grant deleted', { variant: 'success' });
+      setGrantToDelete(null);
+      fetchGrants();
+    } catch (err) {
+      toast('Failed to delete standing grant', { variant: 'error', description: err instanceof Error ? err.message : undefined });
+    } finally {
+      setDeletingGrant(false);
     }
   };
 
@@ -505,7 +658,46 @@ export default function SecretsPage() {
         </CardContent>
       </Card>
 
+      {isAdmin && (
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle>Standing grants</CardTitle>
+              <Button size="sm" variant="outline" onClick={() => setGrantOpen(true)}><Plus />New standing grant</Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <p className="mb-3 text-sm text-muted-foreground">
+              Let a permission group use a grant-only sink (for example terminal.send) for secrets whose name matches a
+              pattern, so unattended work does not need a person to grant each use. It never changes who may use a secret.
+            </p>
+            {grantsLoading ? <LoadingSpinner /> : grants.length === 0 ? (
+              <p className="py-4 text-center text-sm text-muted-foreground">No standing grants.</p>
+            ) : (
+              <ul className="divide-y">
+                {grants.map(g => (
+                  <li key={g.id} className="flex items-start gap-3 py-3">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="truncate text-sm font-medium">{g.group_name ?? g.group_id}</div>
+                      <div className="text-xs text-muted-foreground">
+                        <span className="font-mono">{g.sink}</span> for <span className="font-mono">{g.name_pattern}</span>
+                        {' · '}{g.server_id ? servers.find(x => x.id === g.server_id)?.name ?? g.server_id : 'Any server'}
+                        {' · '}expires {when(g.expires_at)}
+                      </div>
+                    </div>
+                    <Button variant="ghost" size="icon-lg" onClick={() => setGrantToDelete(g)}
+                      aria-label={`Delete standing grant for ${g.group_name ?? g.group_id}`}><Trash2 className="text-destructive" /></Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       <NewSecretDialog open={newOpen} onOpenChange={setNewOpen} servers={servers} groups={groups} onCreated={handle => { setCreatedHandle(handle); fetchSecrets(); }} />
+
+      <NewStandingGrantDialog open={grantOpen} onOpenChange={setGrantOpen} groups={groups} servers={servers} onCreated={fetchGrants} />
 
       <Dialog open={!!createdHandle} onOpenChange={open => !open && setCreatedHandle(null)}>
         <DialogContent>
@@ -598,6 +790,16 @@ export default function SecretsPage() {
         loading={deleting}
         onOpenChange={open => !open && setToDelete(null)}
         onConfirm={remove}
+      />
+
+      <DeleteConfirmDialog
+        title="Delete standing grant?"
+        confirmLabel="Delete"
+        widgetTitle={grantToDelete ? `${grantToDelete.sink} for ${grantToDelete.name_pattern}` : ''}
+        open={!!grantToDelete}
+        loading={deletingGrant}
+        onOpenChange={open => !open && setGrantToDelete(null)}
+        onConfirm={removeGrant}
       />
     </>
   );

@@ -10,6 +10,7 @@ import {
   principalInfo, createSecret, listSecrets, listMyGroupSharing, deleteSecret, updateSecretExpiry, setSecretGroupShare,
   SECRET_DEFAULT_CHARSET,
 } from './store';
+import { listMyStandingGrants } from './standing';
 import { SECRET_DEFAULT_LENGTH, SECRET_MAX_LENGTH, SECRET_MIN_LENGTH, SecretError, secretHandle } from './generate';
 
 export interface SecretToolContext { auth: TokenPayload; ip?: string }
@@ -22,11 +23,12 @@ export interface SecretToolDeps {
   update: typeof updateSecretExpiry;
   remove: typeof deleteSecret;
   share: typeof setSecretGroupShare;
+  listStandingGrants: typeof listMyStandingGrants;
 }
 
 const defaultDeps: SecretToolDeps = {
   create: createSecret, list: listSecrets, listMyGroups: listMyGroupSharing, update: updateSecretExpiry,
-  remove: deleteSecret, share: setSecretGroupShare,
+  remove: deleteSecret, share: setSecretGroupShare, listStandingGrants: listMyStandingGrants,
 };
 
 export function secretTools(): CatalogTool[] {
@@ -113,6 +115,15 @@ export function secretTools(): CatalogTool[] {
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       routes: ['PATCH secrets/[...name]'],
+    },
+    {
+      kind: 'core', coreName: 'secret_standing_grants_list', name: 'secret_standing_grants_list',
+      title: 'Secrets: my standing grants',
+      description: 'The standing grants you may rely on. A person with Full access sets one up in advance for a permission group: '
+        + 'the group may use a grant-only sink (such as terminal.send) for secrets whose name matches the pattern, on the optional server, until the expiry. '
+        + 'Only grants for groups you belong to are listed. Read-only: only a signed-in person with Full access can create or delete one.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      annotations: { readOnlyHint: true, openWorldHint: false },
     },
     {
       kind: 'core', coreName: 'secret_delete', name: 'secret_delete',
@@ -238,6 +249,19 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
           ? `Stopped sharing secret ${meta.name}. Only its creator may use it now.`
           : `Shared secret ${meta.name} with the group ${meta.use_group?.name ?? group}.`;
         return textResult(text, { name: meta.name, use_by: meta.use_by, use_group: meta.use_group });
+      }
+      case 'secret_standing_grants_list': {
+        const grants = await deps.listStandingGrants(ctx.auth);
+        const lines = grants.map(g => {
+          const server = g.server_id ? `server ${g.server_id}` : 'any server';
+          return `  ${g.group_name ?? g.group_id}  ${g.sink}  ${g.name_pattern}  ${server}  expires ${g.expires_at}`;
+        });
+        return textResult(
+          lines.length
+            ? `Standing grants you may use:\n${lines.join('\n')}`
+            : 'No standing grants for your groups. A person with Full access can add one in Settings → Secrets.',
+          { grants },
+        );
       }
       case 'secret_delete': {
         if (args.confirm !== true) return errorResult('Confirmation required: send confirm: true to delete the secret.');

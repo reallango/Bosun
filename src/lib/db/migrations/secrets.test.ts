@@ -34,8 +34,8 @@ describe('secrets migration', () => {
   it('is the secrets migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(37);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(44);
-    expect(SCHEMA_VERSION).toBe(44);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(46);
+    expect(SCHEMA_VERSION).toBe(46);
   });
 
   it('adds an optional expiry in V38', () => {
@@ -53,6 +53,19 @@ describe('secrets migration', () => {
     expect(sharingSql).toContain('ALTER TABLE secrets ADD COLUMN use_group_id TEXT');
     expect(sharingSql).toContain('CREATE INDEX IF NOT EXISTS idx_secrets_use_group ON secrets(use_group_id)');
     expect(sharingSql).not.toContain('DROP TABLE');
+  });
+
+  it('adds standing grants for grant-only sinks in V46', () => {
+    const standing = MIGRATIONS.find(m => m.name === 'secret_standing_grants');
+    expect(standing).toBeDefined();
+    expect(standing!.version).toBe(46);
+    const standingSql = standing!.statements.join('\n');
+    expect(standingSql).toContain('CREATE TABLE IF NOT EXISTS secret_standing_grants');
+    expect(standingSql).toContain('name_pattern TEXT NOT NULL');
+    expect(standingSql).toContain('expires_at DATETIME NOT NULL');
+    expect(standingSql).toContain('CREATE INDEX IF NOT EXISTS idx_secret_standing_grants_sink_group ON secret_standing_grants(sink, group_id)');
+    expect(standingSql).not.toContain('value_enc');
+    expect(CORE_TABLES).toContain('secret_standing_grants');
   });
 
   it('creates the secrets table with encrypted values and a unique name', () => {
@@ -108,6 +121,35 @@ describeIfSqlite('V44 secret_group_sharing migration', () => {
       { name: 'old/one', use_by: 'creator', use_group_id: null },
     ]);
     expect(() => db.exec("UPDATE secrets SET use_by = 'group' WHERE id = 's1'")).toThrow(/CHECK constraint failed/);
+    db.close();
+  });
+});
+
+describeIfSqlite('V46 secret_standing_grants migration', () => {
+  it('creates the table and index on a fresh database', () => {
+    const db = open();
+    applyFrom(db, 1, 46);
+    expect(columns(db, 'secret_standing_grants')).toEqual([
+      'id', 'group_id', 'sink', 'name_pattern', 'server_id', 'expires_at', 'created_by', 'created_at',
+    ]);
+    expect(indexes(db, 'secret_standing_grants')).toContain('idx_secret_standing_grants_sink_group');
+    db.close();
+  });
+
+  it('creates the table on a database migrated from V44 and leaves the secrets rows alone', () => {
+    const db = open();
+    applyFrom(db, 1, 44);
+    db.exec("INSERT INTO servers (id, name, hostname, ssh_user, platform) VALUES ('srv-1', 'one', 'one.test', 'root', 'linux')");
+    db.exec(`INSERT INTO secrets (id, name, value_enc, created_by, use_by)
+      VALUES ('s1', 'lab/one', 'enc', '{"type":"user","id":"u1","name":"alice"}', 'creator')`);
+
+    applyFrom(db, 46, 46);
+
+    expect(columns(db, 'secret_standing_grants')).toContain('name_pattern');
+    expect(db.prepare('SELECT name, value_enc FROM secrets').all()).toEqual([{ name: 'lab/one', value_enc: 'enc' }]);
+    db.exec(`INSERT INTO secret_standing_grants (id, group_id, sink, name_pattern, expires_at, created_by)
+      VALUES ('g1', 'grp-1', 'terminal.send', 'lab/*', '2030-01-01 00:00:00', 'u1')`);
+    expect(db.prepare('SELECT name_pattern, created_at FROM secret_standing_grants').all()).toHaveLength(1);
     db.close();
   });
 });

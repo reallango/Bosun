@@ -9,8 +9,8 @@ describe('cross-server transfer migration', () => {
   it('is the newest migration and the schema version the build expects', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(42);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(44);
-    expect(SCHEMA_VERSION).toBe(44);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(46);
+    expect(SCHEMA_VERSION).toBe(46);
   });
 
   it('creates the transfers table with the job state and result columns', () => {
