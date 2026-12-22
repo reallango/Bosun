@@ -966,7 +966,7 @@ esac`;
     const ownDeploy = (cfg: string, extra = '', opts: Parameters<typeof labelFake>[1] = {}) => {
       fs.writeFileSync(path.join(bin, 'owncfg.json'), cfg);
       fake(labelFake('user:1', opts) + extra);
-      return parseScriptOutput(deploy({}, ownEnv).stdout);
+      return parseScriptOutput(deploy({ env: '' }, ownEnv).stdout);
     };
 
     it.skipIf(!hasSh)('deploys an allowed stack and stamps every service, network and volume', () => {
@@ -1020,6 +1020,12 @@ esac`;
     it.skipIf(!hasSh)('refuses an image that carries bosun.own.* labels', () => {
       const r = ownDeploy(ownCfg('', topNet), '', { imageLabels: 'bosun.own.id' });
       expect(r.error).toMatch(/carries bosun\.own\.\* labels, which are reserved for Bosun/);
+    });
+
+    it.skipIf(!hasSh)('refuses a .env file supplied under docker.own', () => {
+      fake(labelFake('user:1'));
+      const r = parseScriptOutput(deploy({ env: 'FOO=bar' }, ownEnv).stdout);
+      expect(r.error).toContain('A .env file is not available under docker.own');
     });
 
     const stackFake = (owner = 'user:1', containers = 'c1', networks = 'n1', volumes = 'v1', opts: Parameters<typeof labelFake>[1] = {}) => {

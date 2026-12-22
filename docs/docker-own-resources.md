@@ -4,8 +4,8 @@
 It is a separate permission from `docker.manage`, `docker.delete`, `docker.containers.control` and
 `docker.privileged`; holding it never implies any of them, and it is never implied by them.
 
-The design centres on **standalone containers**, because most Unraid containers are standalone. Stacks are
-not offered under `docker.own` in this release (see [Limits](#limits)).
+The design centres on **standalone containers**, because most Unraid containers are standalone. A
+conservative stack subset is also available; see [Limits](#limits).
 
 ## The label is the only source of truth
 
@@ -60,7 +60,7 @@ hidden `Type="Label"` row, so Unraid puts them back when it recreates the contai
 | logs, shell, lists | unchanged (`docker.logs`, `docker.view`, `docker.exec`) |
 | own cleanup of one instance | yes: only the caller's own, non-risky objects (a `docker.delete` holder removes all) |
 | `*_privileged` variants, prune | no: they keep their own permissions |
-| stack deploy / start / stop / restart / remove | no in this release (full permission only) |
+| stack deploy / start / stop / restart / remove | yes, for a stack that is entirely the caller's |
 
 Own mode refuses **risky** objects, on act and on create: privileged, `NetworkMode` host or `container:*`,
 Pid/Ipc/Userns host or `container:*`, any bind mount (own mode creates named volumes only), a `docker.sock`
@@ -129,7 +129,11 @@ risky container. `dry_run` reports what would go without changing anything.
   `cap_add`, devices, weakening security options, `volumes_from`, links, bind mounts or the Docker
   socket, `build`, `env_file`, `include`, `extends` with a file, `configs`/`secrets` from host files,
   profiles, `tmpfs`, unsafe `sysctls` or host-affecting `deploy` keys; unknown top-level or service keys
-  are refused rather than ignored. Every service must use an image without `bosun.own.*` labels. Named
+  are refused rather than ignored. Compose consumes and drops some keys before the resolved output, and
+  it reads a `.env` file or the host environment while starting a stack, so own mode also scans the raw
+  YAML and refuses `env_file`, `label_file`, `include`, `extends`, `build`, `develop`, `provider`,
+  `configs`, `secrets`, YAML tags, merge keys and any `$` that is not the `$$` escape, and it never
+  writes a `.env` file from user input. Every service must use an image without `bosun.own.*` labels. Named
   volumes and networks may be project-created (Bosun labels them) or external only when the caller
   already owns them. A stack name that is an existing project not owned by the caller is refused with
   the same message as any other unowned object. Hosts without the compose plugin get a clear error.
@@ -138,6 +142,9 @@ risky container. `dry_run` reports what would go without changing anything.
   or foreign project is refused. `stack_remove` removes only that project and passes `--volumes` only
   when the caller asks and the volumes are its own. The `stacks` and `stack_get` data reads keep their
   existing `docker.view`/`docker.manage` permissions; this release does not add an own-mode data read.
+- **The ownership scan needs the Docker widget on the server.** The poller finds packages through the
+  server's widget rows, so a server without a Docker widget has no ownership report, no re-attach
+  suggestions and no orphan sweep. `own_cleanup` still works there: it reads the labels directly.
 - **Images are shared.** Own mode can pull an image but not remove or prune one.
 - **Privileged is separate.** `docker.own` never implies `docker.privileged`, and a privileged or risky
   object is refused even when the caller owns it.

@@ -39,8 +39,8 @@ describe('script action arguments reach the script environment', () => {
         const text = scriptText(script);
         const args = resolveScriptArgs({ ...variant, args: variant.args ?? {} }, script, { param });
         const required = new Set<string>();
-        for (const m of text.matchAll(/\$\{?BOSUN_PARAM_([A-Za-z0-9_]+)(?![A-Za-z0-9_])(?!:-)(?!-)/g)) required.add(m[1]);
-        for (const name of required) expect(args[name], `${action.id}/${variant.script} needs ${name}`).toBeDefined();
+        Array.from(text.matchAll(/\$\{?BOSUN_PARAM_([A-Za-z0-9_]+)(?![A-Za-z0-9_])(?!:-)(?!-)/g)).forEach((m) => required.add(m[1]));
+        required.forEach((name) => expect(args[name], `${action.id}/${variant.script} needs ${name}`).toBeDefined());
       }
     }
   });
