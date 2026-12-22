@@ -672,14 +672,25 @@ Tools:
   argument (pass exactly one of `text` and `secret`): Bosun resolves it
   server-side and types it, auditing `display.input` as
   `typed secret <name> (<n> characters)`. The tool result never contains the value or its characters, and a driver
-  error is reduced to "the secret could not be typed". By default only the creator may use a secret; an API key must
+  error is reduced to "the secret could not be typed". By default only the creator may use a secret; for every sink
+  except `server.login`, an API key must
   pass `server_id`, and a secret a person creates under **Settings → Secrets** is usable by an API key only after
   they tick *Allow AI/API-key use* and pick that server, or share it with a group the key belongs to. Every use is audited (`secret.use`), capped (5/minute,
   30/hour, plus optional `max_uses`) and can notify the creator; refused uses are audited as `secret.use_denied`, and
-  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`) and
-  answering a password prompt in an MCP terminal session (`terminal.send`, below). Widget action
+  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`),
+  answering a password prompt in an MCP terminal session (`terminal.send`, below) and the administrator login of a
+  provisioning run (`server.login`, below). Widget action
   parameters, dataset arguments and `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands,
   schedules, notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+- **Secrets in provisioning (`server.login`).** `POST /api/servers/provision` and `server_provision` accept
+  `admin_password_secret` (a handle `secret:<name>` or a bare name) instead of `admin_password`; exactly one of the
+  two is required. Bosun resolves the handle for the host being provisioned, uses the value in memory only for the
+  SSH login, and never puts it in the response, job log, audit details or a stored record. The audit entry records
+  the secret's name and length only, and every use is a normal `secret.use` with sink `server.login`. A host that is
+  not a Bosun server yet has no server id, so a server-less secret may be used here by an API key even though every
+  other sink requires a server-limited secret; the provisioning route's own authorization still runs first (it is
+  Full access only), and the creator, group, expiry, `max_uses` and rate-limit rules are unchanged. A server-limited
+  secret is still accepted only when re-provisioning that same server id.
 - **Secrets in terminal sessions (`terminal.send`).** `terminal_send` takes `secret` (a handle) instead of `input`, plus
   optional `submit` (default true, presses Enter). It is off for every secret until a signed-in person with
   `secrets.manage` allows it for 1..24 hours (**Settings → Secrets → terminal icon**, or `PATCH /api/secrets/{name}` with

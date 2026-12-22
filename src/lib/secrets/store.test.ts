@@ -6,7 +6,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import { decrypt } from '@/lib/crypto/keys';
 import {
-  SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError, setSecretGroupShare, setSecretSinkGrant,
+  SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, DEFAULT_SECRET_SINKS, SecretError, setSecretGroupShare, setSecretSinkGrant,
   createSecret, deleteSecret, isSecretSink, isoTimestamp, listMyGroupSharing, listSecrets, resolveSecretRef, revealSecret,
   updateSecretExpiry,
 } from './store';
@@ -273,10 +273,12 @@ describe('creator binding and API-key use', () => {
 });
 
 describe('the sink allowlist', () => {
-  it('knows exactly display.type and terminal.send', () => {
-    expect(SECRET_SINKS).toEqual(['display.type', 'terminal.send']);
+  it('knows exactly display.type, terminal.send and server.login', () => {
+    expect(SECRET_SINKS).toEqual(['display.type', 'terminal.send', 'server.login']);
+    expect(DEFAULT_SECRET_SINKS).toEqual(['display.type', 'server.login']);
     expect(isSecretSink('display.type')).toBe(true);
     expect(isSecretSink('terminal.send')).toBe(true);
+    expect(isSecretSink('server.login')).toBe(true);
     for (const sink of ['server.command', 'server.exec', 'terminal', 'widget.action', 'widget.script', 'dataset', 'stack.env', 'schedule', 'notification', 'webhook', 'http', 'file.write']) {
       expect(isSecretSink(sink)).toBe(false);
     }
@@ -303,12 +305,77 @@ describe('the sink allowlist', () => {
   });
 });
 
+describe('the server.login sink', () => {
+  const login = (serverId: string | null = null, principal: TokenPayload = user) =>
+    ({ sink: 'server.login', serverId, target: 'new-host.test', principal });
+
+  it('is on for a new secret by default', async () => {
+    await make('login/default', 'Zq7!login-value');
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type', 'server.login']);
+  });
+
+  it('lets an API key use its own server-less secret, which every other sink still refuses', async () => {
+    await createSecret({ principal: apiKey, name: 'login/key', value: 'Zq7!login-value' });
+    await expect(resolveSecretRef('login/key', login(null, apiKey))).resolves.toMatchObject({ value: 'Zq7!login-value' });
+    await expect(resolveSecretRef('login/key', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: apiKey }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('server_required');
+  });
+
+  it('accepts a server-limited secret only for that same server', async () => {
+    await make('login/one', 'Zq7!login-value', { serverId: 'srv-1' });
+    await expect(resolveSecretRef('login/one', login('srv-1'))).resolves.toMatchObject({ value: 'Zq7!login-value' });
+    await expect(resolveSecretRef('login/one', login(null))).rejects.toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('server');
+    await expect(resolveSecretRef('login/one', login('srv-2'))).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('fails closed for another creator', async () => {
+    await make('login/other', 'Zq7!login-value');
+    const err = await resolveSecretRef('login/other', login(null, otherUser)).catch(e => e);
+    expect(err).toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('principal');
+    expect(err.message).not.toContain('Zq7!login-value');
+  });
+
+  it('fails closed when expired', async () => {
+    await make('login/expired', 'Zq7!login-value', { expiresInHours: 1 });
+    db.secrets[0].expires_at = sqlTime(Date.now() - 1000);
+    await expect(resolveSecretRef('login/expired', login())).rejects.toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('expired');
+  });
+
+  it('fails closed when the use cap is exhausted', async () => {
+    await make('login/capped', 'Zq7!login-value', { maxUses: 1 });
+    await expect(resolveSecretRef('login/capped', login())).resolves.toBeTruthy();
+    await expect(resolveSecretRef('login/capped', login())).rejects.toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('max_uses');
+  });
+
+  it('fails closed when the sink is not on the row', async () => {
+    await make('login/row', 'Zq7!login-value');
+    db.secrets[0].allowed_sinks = '["display.type"]';
+    await expect(resolveSecretRef('login/row', login())).rejects.toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('sink');
+  });
+
+  it('audits the sink, target, name and length but never the value', async () => {
+    await make('login/audit', 'Zq7!login-value');
+    await resolveSecretRef('login/audit', login());
+    const entry = auditCalls(AuditActions.SECRET_USE)[0];
+    expect(entry.details).toContain('server.login');
+    expect(entry.details).toContain('new-host.test');
+    expect(entry.details).toContain('"length":15');
+    expect(entry.details).not.toContain('Zq7!login-value');
+  });
+});
+
 describe('the terminal.send grant', () => {
   const term = { sink: 'terminal.send', serverId: 'srv-1', target: 'sess-1' };
 
   it('is off for a new secret, and for the creator, until a person grants it', async () => {
     await make('term/one', 'Zq7!term-value');
-    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type']);
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type', 'server.login']);
     await expect(resolveSecretRef('term/one', { ...term, principal: user })).rejects.toMatchObject({ status: 403 });
     expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"sink"');
   });
@@ -316,7 +383,7 @@ describe('the terminal.send grant', () => {
   it('is refused to an API key, which cannot grant itself a use', async () => {
     await make('term/two', 'Zq7!term-value', { serverId: 'srv-1' });
     await expect(setSecretSinkGrant('term/two', 'terminal.send', 1, apiKey)).rejects.toMatchObject({ status: 403 });
-    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type']);
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type', 'server.login']);
   });
 
   it('needs secrets.manage and a known grant-only sink and a sane duration', async () => {
@@ -333,7 +400,7 @@ describe('the terminal.send grant', () => {
     await make('term/four', 'Zq7!term-value', { serverId: 'srv-1' });
     const meta = await setSecretSinkGrant('term/four', 'terminal.send', 2, user);
     expect(meta.sink_grants).toHaveLength(1);
-    expect(meta.allowed_sinks).toEqual(['display.type', 'terminal.send']);
+    expect(meta.allowed_sinks).toEqual(['display.type', 'server.login', 'terminal.send']);
     const left = Date.parse(meta.sink_grants[0].expires_at) - Date.now();
     expect(left).toBeGreaterThan(1.9 * 3_600_000);
     expect(left).toBeLessThanOrEqual(2 * 3_600_000);

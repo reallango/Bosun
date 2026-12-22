@@ -10,7 +10,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getMasterKey } from '@/lib/secrets';
-import { requireAuth, requireRole } from '@/lib/auth/middleware';
+import { requireAuth, requireRole, clientIp } from '@/lib/auth/middleware';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { encrypt } from '@/lib/crypto/keys';
 import { generateSSHKeyPair } from '@/lib/ssh/keygen';
@@ -19,6 +19,7 @@ import { DEFAULT_SHELL_ACCOUNT, SHELL_ACCOUNT_RE, parseShellVerification } from 
 import { parseWindowsShellVerification } from '@/lib/ssh/windows-shell-account';
 import { sshExec, sshExecWithKey, pinnedHostKey, stripSudo, asRootCommand, elevationProbeCommand, parseElevationProbe, SUDO_ELEVATION, type ElevationMethod, type SshAuth } from '@/lib/ssh/admin-exec';
 import { DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_RE } from '@/lib/ssh/service-account';
+import { provisionLoginSource, resolveProvisionLogin } from '@/lib/ssh/provision-login';
 import { parseProvisionKeysInput } from '@/lib/ssh/provision-keys-input';
 import { execScript } from '@/lib/collect/windows';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
@@ -475,7 +476,7 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
       service_account = DEFAULT_SERVICE_ACCOUNT,
       shell_account = DEFAULT_SHELL_ACCOUNT,
     } = body;
-    const { admin_username, admin_password, replace_keys = true, create_shell_account = true } = body;
+    const { admin_username, replace_keys = true, create_shell_account = true } = body;
     const platformCheck = validatePlatformInput(platform);
     if (!platformCheck.ok) return fail(platformCheck.message, 'VALIDATION_ERROR', 400);
     platform = platformCheck.id;
@@ -501,9 +502,12 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
       if (body.shell_account === undefined) shell_account = row[4] ? String(row[4]) : DEFAULT_SHELL_ACCOUNT;
     }
 
-    if (!hostname || !admin_username || !admin_password) {
-      return fail('hostname, admin_username, and admin_password required', 'VALIDATION_ERROR', 400);
+    if (!hostname || !admin_username) {
+      return fail('hostname and admin_username required', 'VALIDATION_ERROR', 400);
     }
+
+    const source = provisionLoginSource(body);
+    if (!source.ok) return fail(source.message, 'VALIDATION_ERROR', 400);
 
     const { adapter, section } = getProvisioningSection(platform);
     const privilegedAccount = service_account;
@@ -513,6 +517,14 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
     if (create_shell_account !== false && (typeof shell_account !== 'string' || !SHELL_ACCOUNT_RE.test(shell_account) || shell_account === privilegedAccount)) {
       return fail('shell_account must be a lowercase unix account name (1-20 characters: letters, digits, dash, underscore) different from the service account', 'VALIDATION_ERROR', 400);
     }
+
+    // Resolve the login after every other request check, so a malformed request never counts a secret use.
+    const login = await resolveProvisionLogin({
+      source: source.source, hostname, serverId: targetServerId, principal: auth, ip: clientIp(request) ?? undefined,
+    });
+    if (!login.ok) return fail(login.message, login.code, login.status);
+    const admin_password = login.login.password;
+    const adminPasswordSecret = login.login.secret;
 
     const sshConfig: SshAuth = {
       host: hostname, port, username: admin_username, password: admin_password,
@@ -695,7 +707,7 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
 
     await rqlite.execute(
       'INSERT INTO audit_log (id, user_id, action, category, details, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ steps, service_account: privilegedAccount, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null }), now],
+      [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ steps, service_account: privilegedAccount, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null, admin_password_secret: adminPasswordSecret }), now],
     );
 
     return NextResponse.json({

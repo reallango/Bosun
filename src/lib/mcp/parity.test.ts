@@ -178,6 +178,14 @@ describe('MCP parity with the REST API', () => {
     expect(tools.find(t => t.name === 'server_provision')!.description).toContain('server_create');
   });
 
+  it('offers server_provision a plaintext or a secret-handle administrator password, but not both', () => {
+    const provision = allDeclaredTools().find(t => t.name === 'server_provision')!;
+    expect(provision.inputSchema.required).toEqual(['name', 'hostname', 'admin_username', 'confirm']);
+    expect(provision.inputSchema.required).not.toContain('admin_password');
+    expect(JSON.stringify(provision.inputSchema.properties)).toContain('admin_password_secret');
+    expect(provision.inputSchema.oneOf).toEqual([{ required: ['admin_password'] }, { required: ['admin_password_secret'] }]);
+  });
+
   it('declares the package-secret tool without ever returning a value', () => {
     const secret = allDeclaredTools().find(t => t.name === 'widget_package_secret_set');
     expect(secret).toBeTruthy();
