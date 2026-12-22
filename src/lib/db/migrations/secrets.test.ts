@@ -34,8 +34,8 @@ describe('secrets migration', () => {
   it('is the secrets migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(37);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(43);
-    expect(SCHEMA_VERSION).toBe(43);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(44);
+    expect(SCHEMA_VERSION).toBe(44);
   });
 
   it('adds an optional expiry in V38', () => {
@@ -45,10 +45,10 @@ describe('secrets migration', () => {
     expect(expiry!.statements.join('\n')).toContain('ALTER TABLE secrets ADD COLUMN expires_at DATETIME');
   });
 
-  it('adds one optional permission group in V43 without rebuilding the table', () => {
+  it('adds one optional permission group in V44 without rebuilding the table', () => {
     const sharing = MIGRATIONS.find(m => m.name === 'secret_group_sharing');
     expect(sharing).toBeDefined();
-    expect(sharing!.version).toBe(43);
+    expect(sharing!.version).toBe(44);
     const sharingSql = sharing!.statements.join('\n');
     expect(sharingSql).toContain('ALTER TABLE secrets ADD COLUMN use_group_id TEXT');
     expect(sharingSql).toContain('CREATE INDEX IF NOT EXISTS idx_secrets_use_group ON secrets(use_group_id)');
@@ -81,10 +81,10 @@ describe('secrets migration', () => {
   });
 });
 
-describeIfSqlite('V43 secret_group_sharing migration', () => {
+describeIfSqlite('V44 secret_group_sharing migration', () => {
   it('adds the column and index to a fresh database', () => {
     const db = open();
-    applyFrom(db, 1, 43);
+    applyFrom(db, 1, 44);
     expect(columns(db, 'secrets')).toContain('use_group_id');
     expect(indexes(db, 'secrets')).toContain('idx_secrets_use_group');
     expect(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'secrets'").get().sql)
@@ -92,15 +92,15 @@ describeIfSqlite('V43 secret_group_sharing migration', () => {
     db.close();
   });
 
-  it('adds the column to a database migrated from V42 and keeps existing rows creator-only', () => {
+  it('adds the column to a database migrated from V43 and keeps existing rows creator-only', () => {
     const db = open();
-    applyFrom(db, 1, 42);
+    applyFrom(db, 1, 43);
     expect(columns(db, 'secrets')).not.toContain('use_group_id');
     db.exec("INSERT INTO servers (id, name, hostname, ssh_user, platform) VALUES ('srv-1', 'one', 'one.test', 'root', 'linux')");
     db.exec(`INSERT INTO secrets (id, name, value_enc, created_by, use_by)
       VALUES ('s1', 'old/one', 'enc', '{"type":"user","id":"u1","name":"alice"}', 'creator')`);
 
-    applyFrom(db, 43, 43);
+    applyFrom(db, 44, 44);
 
     expect(columns(db, 'secrets')).toContain('use_group_id');
     expect(indexes(db, 'secrets')).toContain('idx_secrets_use_group');

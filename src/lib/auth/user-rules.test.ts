@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { checkUserChange, validateEmail, validatePassword, validateRole, validateUsername, type UserForGuard } from './user-rules';
+import {
+  checkLastLocalAdmin, checkUserChange, validateEmail, validatePassword, validateRole, validateUsername,
+  type LocalAdminGuardUser, type UserForGuard,
+} from './user-rules';
 
 const users: UserForGuard[] = [
   { id: 'a1', role: 'admin', disabled: false },
@@ -66,5 +69,40 @@ describe('validators', () => {
     expect(validateEmail('nope')).not.toBeNull();
     expect(validateRole('operator')).toBeNull();
     expect(validateRole('root')).not.toBeNull();
+  });
+});
+
+
+describe('checkLastLocalAdmin (OIDC-only keeps a way back in)', () => {
+  const admins: LocalAdminGuardUser[] = [
+    { id: 'a1', role: 'admin', disabled: false, hasPassword: true },
+    { id: 'a2', role: 'admin', disabled: false, hasPassword: false },
+    { id: 'a3', role: 'admin', disabled: true, hasPassword: true },
+    { id: 'o1', role: 'operator', disabled: false, hasPassword: true },
+  ];
+
+  it('protects the only enabled local admin with a password', () => {
+    expect(checkLastLocalAdmin(admins, 'a1', { kind: 'delete' })).toMatch(/at least one enabled local administrator/);
+    expect(checkLastLocalAdmin(admins, 'a1', { kind: 'update', disabled: true })).toMatch(/local administrator/);
+    expect(checkLastLocalAdmin(admins, 'a1', { kind: 'update', role: 'operator' })).toMatch(/local administrator/);
+    expect(checkLastLocalAdmin(admins, 'a1', { kind: 'update', removePassword: true })).toMatch(/local administrator/);
+  });
+
+  it('allows changes once another local admin with a password remains', () => {
+    const more = [...admins, { id: 'a4', role: 'admin', disabled: false, hasPassword: true }];
+    expect(checkLastLocalAdmin(more, 'a1', { kind: 'delete' })).toBeNull();
+    expect(checkLastLocalAdmin(more, 'a1', { kind: 'update', role: 'viewer' })).toBeNull();
+  });
+
+  it('does not protect admins without a usable password, disabled admins or other roles', () => {
+    expect(checkLastLocalAdmin(admins, 'a2', { kind: 'delete' })).toBeNull();
+    expect(checkLastLocalAdmin(admins, 'a3', { kind: 'delete' })).toBeNull();
+    expect(checkLastLocalAdmin(admins, 'o1', { kind: 'delete' })).toBeNull();
+    expect(checkLastLocalAdmin(admins, 'missing', { kind: 'delete' })).toBeNull();
+  });
+
+  it('allows harmless updates to the last local admin', () => {
+    expect(checkLastLocalAdmin(admins, 'a1', { kind: 'update', role: 'admin' })).toBeNull();
+    expect(checkLastLocalAdmin(admins, 'a1', { kind: 'update', disabled: false })).toBeNull();
   });
 });

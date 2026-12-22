@@ -70,11 +70,16 @@ export function setAccessCookie(response: NextResponse, token: string) {
   response.cookies.set('access_token', token, cookieOptions(ACCESS_MAX_AGE));
 }
 
+export interface SessionTokens {
+  accessToken: string;
+  refreshToken: string;
+}
+
 /**
- * Create a session for a fully authenticated user (sessions row, access and
- * refresh cookies, last_login, audit) and answer with the user.
+ * The session itself (sessions row, last_login, audit) plus the cookie values.
+ * Shared by every way in: password login, MFA step 2, password reset and OIDC.
  */
-export async function startSession(request: NextRequest, user: Pick<AuthUser, 'id' | 'username' | 'role'>, auditDetails?: string): Promise<NextResponse> {
+export async function establishSession(request: NextRequest, user: Pick<AuthUser, 'id' | 'username' | 'role'>, auditDetails?: string): Promise<SessionTokens> {
   const ip = clientIp(request);
   const accessToken = await createAccessToken(user.id, user.username, user.role);
   const refreshToken = generateRefreshToken();
@@ -85,9 +90,23 @@ export async function startSession(request: NextRequest, user: Pick<AuthUser, 'i
     [crypto.randomUUID(), user.id, hashToken(refreshToken), ip, userAgent, expiresAt]);
   await rqlite.execute('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
   await logAudit({ userId: user.id, action: AuditActions.LOGIN, status: 'success', ipAddress: ip, details: auditDetails });
+  return { accessToken, refreshToken };
+}
+
+/** Set the session cookies on any response (JSON or the OIDC callback's HTML page). */
+export function applySessionCookies(response: NextResponse, tokens: SessionTokens): void {
+  setAccessCookie(response, tokens.accessToken);
+  response.cookies.set('refresh_token', tokens.refreshToken, cookieOptions(REFRESH_MAX_AGE));
+}
+
+/**
+ * Create a session for a fully authenticated user (sessions row, access and
+ * refresh cookies, last_login, audit) and answer with the user.
+ */
+export async function startSession(request: NextRequest, user: Pick<AuthUser, 'id' | 'username' | 'role'>, auditDetails?: string): Promise<NextResponse> {
+  const tokens = await establishSession(request, user, auditDetails);
   const response = NextResponse.json({ data: { user: { id: user.id, username: user.username, role: user.role } } });
-  setAccessCookie(response, accessToken);
-  response.cookies.set('refresh_token', refreshToken, cookieOptions(REFRESH_MAX_AGE));
+  applySessionCookies(response, tokens);
   return response;
 }
 

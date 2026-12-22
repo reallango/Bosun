@@ -227,6 +227,31 @@
       "route": "POST settings/notifications/revoke-links",
       "reason": "never for API keys",
       "note": "Phone notification settings hold the ntfy token/password and mint Approve/Deny links; the route refuses API keys (requireUserSession) and only the Settings page uses it."
+    },
+    {
+      "route": "GET auth/methods",
+      "reason": "browser-only auth flow",
+      "note": "Public login-page discovery: display name and whether single sign-on is on. Not a function for scripts."
+    },
+    {
+      "route": "GET auth/oidc/start",
+      "reason": "browser-only auth flow",
+      "note": "Starts the browser authorization-code flow with a sealed transaction cookie."
+    },
+    {
+      "route": "GET auth/oidc/callback",
+      "reason": "browser-only auth flow",
+      "note": "Provider callback; sets the browser session cookies on a 200 HTML page."
+    },
+    {
+      "route": "GET settings/oidc",
+      "reason": "never for API keys",
+      "note": "Single sign-on settings include the sealed client secret; the route is admin-only and only the Settings page uses it."
+    },
+    {
+      "route": "PUT settings/oidc",
+      "reason": "never for API keys",
+      "note": "Single sign-on settings include the sealed client secret; the route is admin-only and only the Settings page uses it."
     }
   ]
 }

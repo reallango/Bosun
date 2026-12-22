@@ -31,7 +31,16 @@ function ErrorBox({ children }: { children: React.ReactNode }) {
   );
 }
 
-export default function LoginForm() {
+export interface LoginFormProps {
+  /** Present when single sign-on is configured and on; its presence adds the provider button. */
+  oidc?: { display_name: string; only: boolean } | null;
+  /** A server-side message for /login?error=<code> (already escaped by React when rendered). */
+  errorMessage?: string;
+  /** Validated relative path to continue to after an OIDC sign-in. */
+  next?: string;
+}
+
+export default function LoginForm({ oidc = null, errorMessage, next = '/' }: LoginFormProps = {}) {
   const router = useRouter();
   const { refresh } = useAuth();
   const [username, setUsername] = useState('');
@@ -188,6 +197,8 @@ export default function LoginForm() {
     );
   }
 
+  const shownError = error || errorMessage || '';
+
   return (
     <Card>
       <CardHeader>
@@ -195,7 +206,26 @@ export default function LoginForm() {
       </CardHeader>
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
-          {error && <ErrorBox>{error}</ErrorBox>}
+          {shownError && <ErrorBox>{shownError}</ErrorBox>}
+          {oidc && (
+            <div className="space-y-2">
+              <Button asChild size="lg" variant="outline" className="w-full">
+                <a href={`/api/auth/oidc/start?next=${encodeURIComponent(next)}`}>
+                  Sign in with {oidc.display_name}
+                </a>
+              </Button>
+              <p className="text-center text-xs text-muted-foreground">
+                {oidc.only
+                  ? 'Single sign-on is the default. A local account still works below.'
+                  : 'Use your company account, or sign in with a local account below.'}
+              </p>
+              <p className="text-center text-xs">
+                <a href="/login?local=1" className="text-muted-foreground underline underline-offset-2 hover:text-foreground">
+                  Use a local account
+                </a>
+              </p>
+            </div>
+          )}
           <div className="space-y-2">
             <Label htmlFor="username">Username</Label>
             <Input
