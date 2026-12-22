@@ -8,6 +8,7 @@
  */
 import type { CatalogTool, HttpMethod, ObjectJsonSchema, RestQueryParam } from './types';
 import { listAdapters } from '@/lib/os/registry';
+import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 
 type Schema = Record<string, unknown>;
 
@@ -288,6 +289,7 @@ export function restTools(): CatalogTool[] {
         keep_key_id: str('Existing key to keep.'), fingerprints: arr('Host key fingerprints to accept.', { type: 'string' }),
         replace_keys: bool('Replace existing Bosun keys.'), create_shell_account: bool('Create the non-admin shell account.'),
         server_id: SERVER_ID,
+        instance_id: str('Optional test-lab instance id to stamp on the audit entry of this run (a label only: it changes no permission).', { pattern: INSTANCE_ID_PATTERN, minLength: 1, maxLength: 64 }),
       },
       required: ['name', 'hostname', 'admin_username', 'admin_password'],
     }),
@@ -655,11 +657,11 @@ export function restTools(): CatalogTool[] {
     // ---- Audit, permissions and groups -----------------------------------------------------------------------
     def({
       name: 'audit_logs_list', title: 'Audit log', method: 'GET', route: 'audit-logs',
-      query: ['user_id', 'action', 'category', 'instance', 'limit', 'offset'], readOnly: true,
-      description: 'Audit log entries, newest first. Full access only. Pass instance to see only the entries of one test-lab instance (secret audit details carry instance_id).',
+      query: ['user_id', 'action', 'category', 'instance_id', 'limit', 'offset'], readOnly: true,
+      description: 'Audit log entries, newest first. Full access only. Pass instance_id to see only the entries stamped with one test-lab instance id (secret, widget action and server provisioning entries carry instance_id in their details).',
       properties: {
         user_id: str('Filter by user id.'), action: str('Filter by action.'), category: str('Filter by category.'),
-        instance: str('Filter by the instance_id in a secret entry\'s details.'),
+        instance_id: str('Filter by the exact instance_id in an entry\'s details.', { pattern: INSTANCE_ID_PATTERN, minLength: 1, maxLength: 64 }),
         limit: int('Page size (default 100).', { minimum: 1, maximum: 500 }), offset: int('Rows to skip.', { minimum: 0 }),
       },
     }),

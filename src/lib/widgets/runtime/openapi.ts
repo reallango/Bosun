@@ -5,6 +5,7 @@
  */
 import type { ParamSpec, WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { CATALOG } from '@/lib/permissions/catalog';
+import { INSTANCE_ID_PATTERN } from '@/lib/audit/instance';
 import { targetLabel } from '@/lib/widgets/runtime/resources';
 import { FILES_PERMISSIONS } from '@/lib/transfer/files-package';
 
@@ -311,6 +312,9 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
       const props: Json = { ...(names.length ? { params: { type: 'object', ...(requiredNames.length ? { required: requiredNames } : {}), additionalProperties: false, properties: Object.fromEntries(names.map(n => [n, paramSchema(a.params[n])])) } } : {}) };
       if (a.confirm || a.kind === 'power') props.confirm = { type: 'boolean', enum: [true], description: a.confirm ? 'Must be true: this action asks for confirmation in the widget' : 'Must be true: the server will restart and this action is logged' };
       if (a.kind === 'script') props.widgetId = { type: 'string', description: 'The widget (instance) whose settings the action reads, when it uses any' };
+      if (a.kind === 'script' || a.kind === 'command' || a.kind === 'power') {
+        props.instance_id = { type: 'string', pattern: INSTANCE_ID_PATTERN, minLength: 1, maxLength: 64, description: 'Optional test-lab instance id, stamped on the audit entries of this run. A label only: it changes no permission.' };
+      }
       const required = [...(requiredNames.length ? ['params'] : []), ...((a.confirm || a.kind === 'power') ? ['confirm'] : [])];
       const permissionLabel = w.permissionLabels[a.permission] ?? CATALOG.find(d => d.id === a.permission)?.label ?? a.permission;
       paths[`/api/servers/{serverId}/widget-actions/${w.type}/${a.id}`] = {

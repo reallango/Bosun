@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-type Call = { kind: 'exec' | 'execWithKey' | 'query' | 'execute'; sql?: string; cmd?: string };
+type Call = { kind: 'exec' | 'execWithKey' | 'query' | 'execute'; sql?: string; cmd?: string; params?: unknown[] };
 type Row = Record<string, any>;
 
 const h = vi.hoisted(() => ({
@@ -68,7 +68,7 @@ vi.mock('@/lib/db/rqlite-client', () => ({
       return { values: [] };
     },
     execute: async (sql: string, params: unknown[] = []) => {
-      h.calls.push({ kind: 'execute', sql });
+      h.calls.push({ kind: 'execute', sql, params });
       if (sql.startsWith('INSERT INTO ssh_keys')) {
         h.sshKeys.push({ id: params[0], name: params[1], public_key: params[3] });
       } else if (sql.startsWith('UPDATE servers SET ssh_key_id')) {
@@ -205,5 +205,29 @@ describe('POST /api/servers/provision key replacement order', () => {
     expect(res.status).toBe(200);
     expect((await res.json()).data.test_success).toBe(false);
     expect(h.servers[0].ssh_key_id).toBe('oldkey');
+  });
+});
+
+describe('POST /api/servers/provision instance label', () => {
+  const auditEntry = () => h.calls.find(c => c.kind === 'execute' && c.sql?.startsWith('INSERT INTO audit_log'));
+  const auditDetails = () => JSON.parse(String(auditEntry()?.params?.[4]));
+
+  it('stamps the instance id on the audit entry of the run', async () => {
+    const res = await provision(body({ instance_id: 'lab-a' }));
+    expect(res.status).toBe(200);
+    expect(auditDetails()).toMatchObject({ instance_id: 'lab-a', platform: 'windows' });
+  });
+
+  it('adds nothing when no instance id is given', async () => {
+    await provision(body());
+    expect(auditDetails()).not.toHaveProperty('instance_id');
+  });
+
+  it('refuses a malformed instance id before touching the host', async () => {
+    const res = await provision(body({ instance_id: 'Lab A' }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(auditEntry()).toBeUndefined();
+    expect(h.calls.filter(c => c.kind === 'exec' || c.kind === 'execWithKey')).toEqual([]);
   });
 });

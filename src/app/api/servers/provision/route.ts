@@ -15,6 +15,7 @@ import { findAdapter } from '@/lib/os/registry';
 import { unknownPlatformMessage, validatePlatformInput } from '@/lib/os/platforms';
 import { getProvisioningMode, provisioningModeFor } from '@/lib/os/provisioning-mode';
 import { provisionFromPackages } from '@/lib/os/provision-run';
+import { instanceDetail, instanceIdProblem } from '@/lib/audit/instance';
 
 /** Setup steps that start with this are shown as warnings, not successes. */
 const WARNING = 'Warning: ';
@@ -123,6 +124,12 @@ async function legacyProvision(request: NextRequest) {
 
     try {
         const body = await request.json();
+        // An optional test-lab instance label, stamped on this run's audit entry. It changes no permission.
+        const instanceProblem = instanceIdProblem(body.instance_id);
+        if (instanceProblem) return NextResponse.json({
+            error: { message: instanceProblem, code: 'VALIDATION_ERROR' },
+        }, { status: 400 });
+        const instanceId: string | null = typeof body.instance_id === 'string' ? body.instance_id : null;
         let {
             hostname,
             port = 22,
@@ -423,7 +430,7 @@ async function legacyProvision(request: NextRequest) {
         // Log to audit
         await rqlite.execute(
             'INSERT INTO audit_log (id, user_id, action, category, details, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-            [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ steps, service_account, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null }), now]
+            [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ ...instanceDetail(instanceId), steps, service_account, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null }), now]
         );
 
         return NextResponse.json({

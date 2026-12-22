@@ -91,9 +91,11 @@ describe('buildOpenApi', () => {
     expect(op.description).toMatch(/Control containers/);
   });
 
-  it('has no request body for an action without parameters or confirmation', () => {
+  it('has only the optional instance label in the body of an action without parameters or confirmation', () => {
     const op = doc.paths['/api/servers/{serverId}/widget-actions/dk_w/prune'].post;
-    expect(op.requestBody).toBeUndefined();
+    expect(op.requestBody.required).toBe(false);
+    expect(Object.keys(op.requestBody.content['application/json'].schema.properties)).toEqual(['instance_id']);
+    expect(op.requestBody.content['application/json'].schema.required).toBeUndefined();
     expect(op['x-bosun-runs-as']).toBe('shell');
   });
 
