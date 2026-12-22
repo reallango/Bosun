@@ -112,10 +112,10 @@ settings="name=$P-clean
 image=busybox:latest
 command=sleep 300"
 run container_create BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestclean BOSUN_PARAM_settings="$settings" BOSUN_PARAM_allow_risky=false >/dev/null
-out=$(ownrun own_cleanup BOSUN_PARAM_instance=owntestclean BOSUN_PARAM_dry_run=true)
+out=$(run own_cleanup BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestclean BOSUN_PARAM_instance=owntestclean BOSUN_PARAM_dry_run=true)
 DESC='cleanup dry run counts without removing'; check contains "$out" 'would remove 1'
 DESC='cleanup dry run kept the container'; check test -n "$($D ps -aq --filter name=$P-clean)"
-out=$(ownrun own_cleanup BOSUN_PARAM_instance=owntestclean BOSUN_PARAM_dry_run=false)
+out=$(run own_cleanup BOSUN_PRINCIPAL_ID="$OWN" BOSUN_OWN_PRINCIPAL="$OWN" BOSUN_OWN_INSTANCE=owntestclean BOSUN_PARAM_instance=owntestclean BOSUN_PARAM_dry_run=false)
 DESC='cleanup removes the owned container'; check contains "$out" 'removed 1'
 
 if $D compose version >/dev/null 2>&1; then
