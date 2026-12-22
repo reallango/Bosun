@@ -10486,6 +10486,7 @@
         },
         "ownership": {
           "scan": "own_scan",
+          "remove": "own_remove",
           "intervalSec": 300
         }
       }

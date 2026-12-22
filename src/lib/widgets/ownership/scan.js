@@ -20,6 +20,13 @@ function parseJson(v) {
   try { return JSON.parse(v); } catch { return null; }
 }
 
+/** A widget config from the database: `widgets.config` is a JSON object, but a string that itself holds JSON is accepted. */
+function configFrom(v) {
+  let config = parseJson(v);
+  for (let i = 0; i < 2 && typeof config === 'string'; i++) config = parseJson(config);
+  return config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+}
+
 /**
  * The ownership scanners of the widgets in `rows` (their type, spec and stored file map), one per widget type. A
  * malformed spec or a missing script is skipped.
@@ -39,7 +46,7 @@ function scannersFrom(rows) {
     const sec = Math.max(MIN_INTERVAL_SEC, Number(o.intervalSec) || DEFAULT_INTERVAL_SEC);
     have.add(type);
     out.push({
-      type, script: src, remove, config: parseJson(row.config) || {},
+      type, script: src, remove, config: configFrom(row.config),
       intervalMs: sec * 1000, timeoutMs: Math.min(900, Math.max(1, src.timeoutSec || 60)) * 1000,
     });
   }

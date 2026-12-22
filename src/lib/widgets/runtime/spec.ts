@@ -351,6 +351,8 @@ export interface WidgetSpec {
  */
 export interface OwnershipSpec {
   scan: string;
+  /** Optional script the poller runs to remove one object the orphan sweep selected. */
+  remove?: string;
   intervalSec?: number;
 }
 
@@ -1532,9 +1534,16 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     if (!isObj(raw.ownership)) return fail('"ownership" must be an object');
     if (typeof raw.ownership.scan !== 'string' || !(raw.ownership.scan in scripts.value)) return fail('ownership.scan must name one of the package scripts');
     if (Object.keys(scripts.value[raw.ownership.scan].params).length) return fail('ownership.scan must be a script without parameters');
+    if (raw.ownership.remove !== undefined && (typeof raw.ownership.remove !== 'string' || !(raw.ownership.remove in scripts.value))) {
+      return fail('ownership.remove must name one of the package scripts');
+    }
     const intervalSec = raw.ownership.intervalSec === undefined ? undefined : intIn(raw.ownership.intervalSec, 30, 86400, 300);
     if (intervalSec === null) return fail('ownership.intervalSec must be 30-86400');
-    ownership = { scan: raw.ownership.scan, ...(intervalSec !== undefined ? { intervalSec } : {}) };
+    ownership = {
+      scan: raw.ownership.scan,
+      ...(raw.ownership.remove !== undefined ? { remove: raw.ownership.remove } : {}),
+      ...(intervalSec !== undefined ? { intervalSec } : {}),
+    };
   }
   let metrics: MetricSpec[] | undefined;
   if (raw.metrics !== undefined) {

@@ -536,28 +536,51 @@ class HostAgent {
    * them through the package's ownership remove script. Every removal is audited with `deleted_own` and `orphan`.
    */
   async sweepOrphans(scanner, now, exec) {
-    const policy = String((scanner.config && (scanner.config.orphanPolicy || scanner.config.orphan_policy)) || 'off');
+    const config = scanner.config && typeof scanner.config === 'object' ? scanner.config : {};
+    const policy = String(config.orphan_policy ?? config.orphanPolicy ?? 'off').trim().toLowerCase();
     if (policy !== 'report' && policy !== 'remove') return;
     const rows = await query(
       "SELECT * FROM owned_objects WHERE server_id = ? AND owner IS NOT NULL AND status IN ('active', 'missing')", [this.id]);
-    if (!rows.length) return;
+    if (!rows.length) {
+      warn(`${this.row.name}: ${scanner.type} orphan sweep: no candidate rows (policy ${policy})`);
+      return;
+    }
     const exists = await this.principalExistsMap(rows.map(r => r.owner));
-    const configured = Number(scanner.config && (scanner.config.graceHours ?? scanner.config.grace_hours));
+    const rawGrace = config.grace_hours ?? config.graceHours;
+    const configured = rawGrace === undefined || rawGrace === null || rawGrace === '' ? 24 : Number(rawGrace);
     const graceHours = Number.isFinite(configured) && configured >= 0 ? configured : 24;
     const plan = orphanPlan(rows, { now, graceHours, exists, policy });
-    const statements = [];
-    for (const row of plan.report) {
-      statements.push({
+    const candidates = plan.report.length + plan.remove.length;
+    if (!candidates) {
+      warn(`${this.row.name}: ${scanner.type} orphan sweep: no candidates (policy ${policy}, grace ${graceHours}h)`);
+      return;
+    }
+    log(`${this.row.name}: ${scanner.type} orphan sweep: ${candidates} candidate(s) (policy ${policy})`);
+    if (policy === 'report') {
+      await executeBatch(plan.report.map((row) => ({
         sql: "UPDATE owned_objects SET orphan = 1, note = 'orphan: the owner no longer exists' WHERE id = ? AND server_id = ?",
         params: [row.id, this.id],
-      });
+      })));
+      return;
     }
-    if (policy === 'report') { await executeBatch(statements); return; }
+    if (!scanner.remove) {
+      warn(`${this.row.name}: ${scanner.type} orphan sweep: policy is remove but the package has no ownership remove script; ${plan.remove.length} candidate(s) left in place`);
+      await executeBatch(plan.remove.map((row) => ({
+        sql: 'UPDATE owned_objects SET orphan = 1, note = ? WHERE id = ? AND server_id = ?',
+        params: ['orphan: removal unavailable: the package has no ownership remove script', row.id, this.id],
+      })));
+      return;
+    }
+    const statements = [];
     for (const row of plan.remove) {
-      if (!scanner.remove) break;
-      const result = await ownershipScan.runRemove(scanner, this.platform, exec, {
-        kind: row.kind, name: row.name, owner: row.owner, id: row.id,
-      });
+      let result;
+      try {
+        result = await ownershipScan.runRemove(scanner, this.platform, exec, {
+          kind: row.kind, name: row.name, owner: row.owner, id: row.id,
+        });
+      } catch (err) {
+        result = { ok: false, error: String((err && err.message) || err) };
+      }
       if (result.ok) {
         statements.push({
           sql: "UPDATE owned_objects SET orphan = 1, note = 'orphan: removed' WHERE id = ? AND server_id = ?",
@@ -568,10 +591,13 @@ class HostAgent {
           params: [crypto.randomUUID(), null, this.id, 'ownership.orphan_remove', 'widgets',
             JSON.stringify({ deleted_own: true, orphan: true, kind: row.kind, name: row.name, owner: row.owner, label_id: row.id }).slice(0, 900), 'success'],
         });
+        log(`${this.row.name}: orphan sweep removed ${row.kind} ${row.name}`);
       } else {
+        const error = String(result.error || 'the removal failed').slice(0, 200);
+        warn(`${this.row.name}: orphan sweep could not remove ${row.kind} ${row.name}: ${error}`);
         statements.push({
-          sql: "UPDATE owned_objects SET orphan = 1, note = ? WHERE id = ? AND server_id = ?",
-          params: [`orphan: removal failed: ${String(result.error).slice(0, 200)}`, row.id, this.id],
+          sql: 'UPDATE owned_objects SET orphan = 1, note = ? WHERE id = ? AND server_id = ?',
+          params: [`orphan: removal failed: ${error}`, row.id, this.id],
         });
       }
     }

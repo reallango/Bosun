@@ -107,8 +107,13 @@ hand, so Unraid's next recreate keeps them.
 A widget setting `orphan_policy` (`off`, `report` or `remove`, default `off`) and `grace_hours` (default 24)
 covers objects whose owner principal no longer exists: a deleted API key or user. It never selects a
 privileged or risky object, and only rows past the grace period. `report` marks them in the report;
-`remove` removes them through `own_remove.sh`, containers first, then networks, then volumes, re-checking
-the labels on the host. Every removal is audited with `deleted_own` and `orphan` details.
+`remove` removes them through the package's declared `ownership.remove` script (`own_remove.sh`),
+containers first, then networks, then volumes, re-checking the labels on the host. Every removal is
+audited with `deleted_own` and `orphan` details and logged once as
+`[Poller] <server>: orphan sweep removed <kind> <name>`. The poller also logs the candidate count, and
+warns once per scan when there are no candidates or when remove mode has no remove script. A failed
+removal (including a thrown error) writes an `orphan: removal failed: ...` note and a warning, so a
+sweep never fails silently.
 
 ## Cleaning up one instance
 

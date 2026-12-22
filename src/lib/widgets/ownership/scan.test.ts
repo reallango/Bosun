@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runScan } from './scan';
+import { runScan, scannersFrom } from './scan';
 
 const scanner = {
   type: 'docker',
@@ -14,6 +14,38 @@ const objects = {
     label_id: 'a'.repeat(32), owner: 'user:1', instance: 'inst1', stack: '', image_labels: false, tampered: false,
   }],
 };
+
+describe('scanner config from widgets.config', () => {
+  const row = (config: unknown) => [{
+    type: 'docker_containers', config,
+    spec: {
+      scripts: {
+        scan: { as: 'service', linux: 'scan.sh' },
+        remove: { as: 'service', linux: 'remove.sh', params: { kind: { type: 'string' } } },
+      },
+      ownership: { scan: 'scan', remove: 'remove', intervalSec: 300 },
+    },
+    files: { 'scan.sh': '#!/bin/sh\n', 'remove.sh': '#!/bin/sh\n' },
+  }];
+  const configOf = (config: unknown) => scannersFrom(row(config))[0].config;
+
+  it('accepts an object, JSON text and double-encoded JSON text', () => {
+    const expected = { orphan_policy: 'remove', grace_hours: 0 };
+    expect(configOf(expected)).toEqual(expected);
+    expect(configOf(JSON.stringify(expected))).toEqual(expected);
+    expect(configOf(JSON.stringify(JSON.stringify(expected)))).toEqual(expected);
+  });
+
+  it('accepts camelCase keys and string numbers as saved by a client', () => {
+    expect(configOf(JSON.stringify({ orphanPolicy: 'remove', graceHours: '0' })))
+      .toEqual({ orphanPolicy: 'remove', graceHours: '0' });
+  });
+
+  it('falls back to an empty object for an array or invalid JSON', () => {
+    expect(configOf([1, 2])).toEqual({});
+    expect(configOf('{')).toEqual({});
+  });
+});
 
 describe('the ownership scan collector', () => {
   it('reads the single JSON document own_scan.sh prints', async () => {
