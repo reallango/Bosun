@@ -420,12 +420,11 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'transfer_delete_source', title: 'Delete the source of a finished transfer', method: 'POST', route: 'transfers/[id]/delete-source',
       path: { id: 'transfer_id' }, destructive: true, keepConfirm: true,
-      confirmText: 'This permanently deletes source files. The "verified" scope removes only files whose three hashes agreed; "all" is only for a failed verification and needs acknowledge: "unverified".',
-      description: 'Explicitly delete the source of a finished copy or an un-deleted move. The verified scope removes only verified files; the all scope is allowed only when the copy failed verification, needs acknowledge: "unverified", and still deletes only manifest items one by one, never recursively. Needs delete access on the source and is audited on both servers with a warning for the all scope.',
+      confirmText: 'This permanently deletes source files whose copy was verified by content and is still at the destination.',
+      description: 'Explicitly delete the source of a finished copy or an un-deleted move. Only files whose three hashes agreed are named, each is read once more before it is deleted, and a file whose verified copy is no longer at the destination is skipped. Unverified source items are never deleted. Needs delete access on the source and is audited on both servers.',
       properties: {
         transfer_id: ID('Transfer'),
-        scope: str('verified or all.', { enum: ['verified', 'all'] }),
-        acknowledge: str('Required for scope all: unverified.', { enum: ['unverified'] }),
+        scope: str('verified: only files whose copy was verified by content.', { enum: ['verified'] }),
       },
       required: ['transfer_id', 'scope'],
     }),

@@ -74,7 +74,7 @@ describe('the transfer runner', () => {
 
   it('deletes only verified items with the verified scope', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
     const audits: AuditLogEntry[] = [];
@@ -88,16 +88,17 @@ describe('the transfer runner', () => {
     expect(audits.every(a => !(a.details ?? '').includes('"a"'))).toBe(true);
   });
 
-  it('allows the all scope only for a failed verification, and audits the warning', async () => {
+  it('refuses the all scope for a failed verification and touches nothing', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
     const destination = new FakePort({ serverId: 'destination' });
     const store = new MemoryTransferStore();
     const failedResult = result({ verified: false, verifiedRels: ['a.txt'], copied: 1, failed: [{ rel: 'b.txt', reason: 'hash mismatch', stage: 'verify' }] });
     const record = store.add(transferRecord({ status: 'failed', manifest, result: failedResult }));
-    const audits: AuditLogEntry[] = [];
-    const out = await deleteTransferSource(record.id, { scope: 'all', userId: 'user-1', deps: deps(store, source, destination, audits) });
-    expect(out.deleted.sort()).toEqual(['', 'a.txt', 'b.txt']);
-    expect(audits.filter(a => a.action === AuditActions.TRANSFER_DELETE_SOURCE).every(a => (a.details ?? '').includes('"warning":true'))).toBe(true);
+    await expect(deleteTransferSource(record.id, { scope: 'all', userId: 'user-1', deps: deps(store, source, destination, []) }))
+      .rejects.toMatchObject({ code: 'SCOPE_ALL_REFUSED' } as Partial<DeleteSourceError>);
+    expect(source.calls.deleteVerified).toBe(0);
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
   });
 
   it('refuses the all scope when the copy verified', async () => {
@@ -109,12 +110,23 @@ describe('the transfer runner', () => {
       .rejects.toMatchObject({ code: 'SCOPE_ALL_REFUSED' } as Partial<DeleteSourceError>);
   });
 
-  it('refuses a verified delete when no file verified', async () => {
+  it('refuses a verified delete when the copy is not verified', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data': { kind: 'dir' } } });
     const destination = new FakePort({ serverId: 'destination' });
     const store = new MemoryTransferStore();
     const failedResult = result({ verified: false, copied: 0, verifiedRels: [], failed: [{ rel: 'a.txt', reason: 'hash', stage: 'verify' }] });
     const record = store.add(transferRecord({ status: 'failed', manifest, result: failedResult }));
+    await expect(deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, []) }))
+      .rejects.toMatchObject({ code: 'COPY_NOT_VERIFIED' } as Partial<DeleteSourceError>);
+    expect(source.calls.deleteVerified).toBe(0);
+  });
+
+  it('refuses a verified delete when no file verified', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data': { kind: 'dir' } } });
+    const destination = new FakePort({ serverId: 'destination' });
+    const store = new MemoryTransferStore();
+    const emptyResult = result({ verified: true, copied: 0, verifiedRels: [], verifiedHashes: {}, failed: [] });
+    const record = store.add(transferRecord({ status: 'done', manifest, result: emptyResult }));
     await expect(deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, []) }))
       .rejects.toMatchObject({ code: 'NO_VERIFIED_ITEMS' } as Partial<DeleteSourceError>);
     expect(source.calls.deleteVerified).toBe(0);
@@ -163,10 +175,118 @@ describe('the transfer runner', () => {
   });
 });
 
+describe('a discarded folder copy never lets its source be deleted', () => {
+  const folderFiles = { '/data': { kind: 'dir' as const }, '/data/a.txt': 'a', '/data/b.txt': 'bb', '/data/c.txt': 'ccc' };
+
+  it('refuses delete-source after a cancelled folder transfer and keeps every source file', async () => {
+    const source = new FakePort({ serverId: 'source', initial: folderFiles, downloadDelayMs: 25 });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest': { kind: 'dir' } } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord());
+    const shared = deps(store, source, destination, []);
+    const controller = new AbortController();
+    const running = runTransferJob(record.id, {
+      signal: controller.signal,
+      deps: { ...shared, loadLimits: async () => ({ ...LIMITS, streams: 1 }) },
+    });
+    for (let i = 0; i < 2000; i += 1) {
+      const row = await store.get(record.id);
+      if ((row?.filesDone ?? 0) >= 1) break;
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    controller.abort();
+    await running;
+
+    const cancelled = await store.get(record.id);
+    expect(cancelled?.status).toBe('cancelled');
+    expect(cancelled?.result?.verified).toBe(false);
+    expect(cancelled?.result?.verifiedRels).toEqual([]);
+    expect(destination.nodes.has('/dest/data')).toBe(false);
+
+    await expect(deleteTransferSource(record.id, { scope: 'verified', deps: shared }))
+      .rejects.toMatchObject({ code: 'COPY_NOT_VERIFIED' } as Partial<DeleteSourceError>);
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
+    expect(source.nodes.has('/data/c.txt')).toBe(true);
+    expect(source.calls.deleteVerified).toBe(0);
+  });
+
+  it('refuses delete-source after one file of a folder copy failed, keeping the verified source file', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a', '/data/b.txt': 'bb' } });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest': { kind: 'dir' } }, corruptUpload: ['b.txt'] });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord());
+    const shared = deps(store, source, destination, []);
+    await runTransferJob(record.id, { deps: shared });
+
+    const failed = await store.get(record.id);
+    expect(failed?.status).toBe('failed');
+    expect(failed?.result?.verified).toBe(false);
+    expect(failed?.result?.verifiedRels).toEqual([]);
+
+    await expect(deleteTransferSource(record.id, { scope: 'verified', deps: shared }))
+      .rejects.toMatchObject({ code: 'COPY_NOT_VERIFIED' } as Partial<DeleteSourceError>);
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
+    expect(source.calls.deleteVerified).toBe(0);
+  });
+
+  it('refuses a stored record that claims verified files although its copy failed verification', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
+    // The stale record claims a.txt verified, and a copy of it is even at the destination; only result.verified may stop it.
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a' } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({
+      status: 'failed', manifest,
+      result: result({
+        verified: false, copied: 1,
+        failed: [{ rel: 'b.txt', reason: 'hash mismatch', stage: 'verify' }],
+      }),
+    }));
+    await expect(deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, []) }))
+      .rejects.toMatchObject({ code: 'COPY_NOT_VERIFIED' } as Partial<DeleteSourceError>);
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
+    expect(source.calls.deleteVerified).toBe(0);
+  });
+});
+
+describe('a manual delete rechecks the destination copy', () => {
+  it('skips a source file whose verified copy is missing at the destination', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
+    // Only a.txt is still at the destination; b.txt was removed there after the copy.
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a' } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+
+    const out = await deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, []) });
+
+    expect(out.deleted).toContain('a.txt');
+    expect(out.skipped).toContainEqual({ rel: 'b.txt', reason: 'the verified copy is no longer at the destination' });
+    expect(out.sourceKept).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
+    expect(source.nodes.has('/data/a.txt')).toBe(false);
+  });
+
+  it('skips a source file whose destination copy has a different size', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b plus more' } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+
+    const out = await deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, []) });
+
+    expect(out.deleted).toContain('a.txt');
+    expect(out.skipped).toContainEqual({ rel: 'b.txt', reason: 'the destination copy no longer has the verified size' });
+    expect(out.sourceKept).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
+  });
+});
+
 describe('the manual source delete as the admin account', () => {
   it('runs the service account for the verified scope, records it and audits it on both servers', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
     const audits: AuditLogEntry[] = [];
@@ -188,7 +308,7 @@ describe('the manual source delete as the admin account', () => {
 
   it('uses the widget account when no account is named', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
     const audits: AuditLogEntry[] = [];
@@ -199,7 +319,7 @@ describe('the manual source delete as the admin account', () => {
 
   it('refuses the all scope with the admin account and touches nothing', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a' } });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const failedResult = result({ verified: false, copied: 1, verifiedRels: [], failed: [{ rel: 'a.txt', reason: 'hash', stage: 'verify' }] });
     const record = store.add(transferRecord({ status: 'failed', manifest, result: failedResult }));
@@ -210,7 +330,7 @@ describe('the manual source delete as the admin account', () => {
 
   it('is idempotent: a second verified delete reports the removed items as already gone, never as failures', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
     const shared = deps(store, source, destination, []);
@@ -226,7 +346,7 @@ describe('the manual source delete as the admin account', () => {
 describe('a retry that finishes a partly refused delete', () => {
   it('clears the refused entry, reports the already deleted item as gone and marks the source removed', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' }, deletePartialFail: ['b.txt'] });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
     const shared = deps(store, source, destination, []);
@@ -275,7 +395,7 @@ describe('the folder order of a manual source delete', () => {
     const source = new FakePort({ serverId: 'source', initial: {
       '/data/sub/deeper': { kind: 'dir' }, '/data/a.txt': 'a', '/data/sub/b.txt': 'b',
     } });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/sub/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest: treeManifest, result: treeResult() }));
 
@@ -296,7 +416,7 @@ describe('the folder order of a manual source delete', () => {
     const source = new FakePort({ serverId: 'source', initial: {
       '/data/sub/deeper': { kind: 'dir' }, '/data/a.txt': 'a', '/data/sub/b.txt': 'b', '/data/keep/x.txt': 'x',
     } });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/sub/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest: treeManifest, result: treeResult() }));
 
@@ -325,7 +445,7 @@ describe('the job state after a manual delete', () => {
 
   it('turns a failed move into a finished one once the admin retry removed the rest', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' }, deletePartialFail: ['b.txt'] });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(refusedMove());
     const shared = deps(store, source, destination, []);
@@ -348,7 +468,7 @@ describe('the job state after a manual delete', () => {
 
   it('keeps the job failed after a partial retry, listing only what really remains', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' }, deletePartialFail: ['b.txt'] });
-    const destination = new FakePort({ serverId: 'destination' });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
     const store = new MemoryTransferStore();
     const record = store.add(refusedMove());
     const shared = deps(store, source, destination, []);
@@ -365,7 +485,7 @@ describe('the job state after a manual delete', () => {
     expect(saved?.result?.sourceKept).toBe(true);
   });
 
-  it('never turns a job whose copy failed into a success, even when the all scope removed every source item', async () => {
+  it('never turns a job whose copy failed into a success, because its source can never be deleted', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
     const destination = new FakePort({ serverId: 'destination' });
     const store = new MemoryTransferStore();
@@ -379,12 +499,14 @@ describe('the job state after a manual delete', () => {
       message: 'Failed: hash mismatch',
     }));
 
-    await deleteTransferSource(record.id, { scope: 'all', deps: deps(store, source, destination, []) });
+    await expect(deleteTransferSource(record.id, { scope: 'all', deps: deps(store, source, destination, []) }))
+      .rejects.toMatchObject({ code: 'SCOPE_ALL_REFUSED' } as Partial<DeleteSourceError>);
 
     const saved = await store.get(record.id);
     expect(saved?.status).toBe('failed');
-    expect(saved?.result?.sourceKept).toBe(false);
+    expect(saved?.result?.sourceKept).toBe(true);
     expect(saved?.result?.failed).toEqual([{ rel: 'b.txt', reason: 'hash mismatch', stage: 'verify' }]);
     expect(saved?.message).toBe('Failed: hash mismatch');
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
   });
 });

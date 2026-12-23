@@ -255,25 +255,23 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
   paths['/api/transfers/{id}/delete-source'] = {
     post: {
       operationId: 'deleteTransferSource', summary: 'Explicitly delete the source of a finished transfer', tags: ['Transfers'],
-      description: 'For a finished copy or an un-deleted move. scope "verified" removes only files whose three hashes agreed; scope "all" is allowed only when the copy failed verification, needs acknowledge: "unverified", and still deletes only manifest items one by one through deleteVerified (never recursively). Needs delete access on the source. account "service" is the explicit admin retry: it needs the File Manager admin permission on the source server as well, runs the package\'s delete_verified_service action, and is allowed only with scope "verified". Audited on both servers with the account used; the "all" scope is recorded with a loud warning flag.',
+      description: 'For a finished copy or an un-deleted move. Only scope "verified" is accepted: it removes only files whose three hashes agreed and whose verified copy is still at the destination (a file whose copy is gone or has a different size is skipped). Unverified source items are never deleted, so the old "all" scope is refused. Needs delete access on the source. account "service" is the explicit admin retry: it needs the File Manager admin permission on the source server as well and runs the package\'s delete_verified_service action. Audited on both servers with the account used.',
       parameters: [transferIdParam],
       requestBody: { required: true, content: { 'application/json': { schema: {
         type: 'object', required: ['confirm', 'scope'], additionalProperties: false,
         properties: {
           confirm: { type: 'boolean', enum: [true] },
-          scope: { type: 'string', enum: ['verified', 'all'] },
-          acknowledge: { type: 'string', enum: ['unverified'], description: 'Required for scope all' },
-          account: { type: 'string', enum: ['widget', 'service'], description: 'widget (the default) uses the widget\'s own account; service is the explicit admin retry and is refused with scope all' },
+          scope: { type: 'string', enum: ['verified'] },
+          account: { type: 'string', enum: ['widget', 'service'], description: 'widget (the default) uses the widget\'s own account; service is the explicit admin retry' },
         },
       } } } },
       responses: {
         '200': { description: 'deleted[], skipped[], failed[], sourceKept' },
-        '400': { description: 'Bad request (an unknown account, or scope all with account service: SCOPE_ALL_REFUSED)' },
-        '409': { description: 'The package has no delete_verified_service action (PACKAGE_OUTDATED)' },
+        '400': { description: 'Bad request (an unknown account, or the removed "all" scope: SCOPE_ALL_REFUSED)' },
+        '409': { description: 'The copy was not verified (COPY_NOT_VERIFIED), the transfer is not finished, or the package has no delete_verified_service action (PACKAGE_OUTDATED)' },
         ...errorResponses,
       },
       'x-bosun-permission': FILES_PERMISSIONS.delete,
-      'x-bosun-warning': 'scope all deletes source items that were not verified',
     },
   };
 

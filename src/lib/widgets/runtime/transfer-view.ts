@@ -310,7 +310,8 @@ export function deleteTrouble(job: TransferView): DeleteTrouble | null {
   const parts = [
     intro,
     `${plural(deleted, 'source item')} deleted; ${plural(remaining, 'item')} still there.`,
-    // The all scope was acknowledged as deleting unverified items, so it must not claim otherwise.
+    // A stored record from before the unverified delete was removed may still carry the old all scope, so it must not
+    // claim otherwise.
     job.result.manualDelete?.scope === 'all'
       ? 'Only the items this transfer listed were named, one at a time; no folder was removed recursively.'
       : 'Only files whose copy was verified were touched; nothing unverified was deleted.',
@@ -402,9 +403,7 @@ export function transferResultCard(job: TransferView, nameOf?: (serverId: string
 }
 
 export interface DeleteSourcePlan {
-  scope: 'verified' | 'all';
-  /** 'unverified' for the `all` scope, which the API refuses without it. */
-  acknowledge: 'unverified' | null;
+  scope: 'verified';
   title: string;
   intro: string;
   /** The exact source items the request will name. */
@@ -417,57 +416,25 @@ export interface DeleteSourcePlan {
 /**
  * When the explicit "Delete the source myself…" action may be offered and what its confirmation says.
  *
- * A verified job deletes only the files whose three hashes agreed. A job that failed verification may delete every
- * remaining item, but only with `acknowledge: 'unverified'` and a warning that says so. A running job never offers it.
+ * A source file may only be deleted while its verified copy is in place, so a job whose copy was not verified (a cancel,
+ * a failed file, a failed rename) never offers it. A verified job deletes only the files whose three hashes agreed.
  */
 export function deleteSourcePlan(job: TransferView): DeleteSourcePlan | null {
   if (isActiveTransfer(job.status) || !job.result || !job.deleteSourceAvailable) return null;
   const result = job.result;
+  // The copies of an unverified job may have been discarded; nothing of it is known to be at the destination.
+  if (!result.verified) return null;
   const deleted = new Set(result.deleted ?? []);
   const remaining = (result.verifiedRels ?? []).filter(rel => !deleted.has(rel));
-  if (result.verified) {
-    if (!remaining.length) return null;
-    return {
-      scope: 'verified',
-      acknowledge: null,
-      title: `Delete ${plural(remaining.length, 'verified source file')}?`,
-      intro: `This deletes ${plural(remaining.length, 'verified source file')} from ${result.sourceRoot}. Each file is read once more and deleted only when its size, modified time and SHA-256 still match the verified copy. Folders that are empty afterwards are removed; a folder that still holds anything stays.`,
-      items: remaining,
-      more: 0,
-      warning: 'Deletion cannot be undone; Bosun has no trash.',
-      confirmLabel: `Delete ${plural(remaining.length, 'verified file')}`,
-    };
-  }
-  if (job.status !== 'failed') {
-    // A cancelled transfer may still have verified files; the API refuses the "all" scope for it.
-    if (!remaining.length) return null;
-    return {
-      scope: 'verified',
-      acknowledge: null,
-      title: `Delete ${plural(remaining.length, 'verified source file')}?`,
-      intro: `This deletes only the ${plural(remaining.length, 'file')} whose copy was verified from ${result.sourceRoot}. Each file is read once more before it is deleted. Everything else in the source stays.`,
-      items: remaining,
-      more: 0,
-      warning: 'Deletion cannot be undone; Bosun has no trash.',
-      confirmLabel: `Delete ${plural(remaining.length, 'verified file')}`,
-    };
-  }
-  const known = Array.from(new Set([
-    ...(result.verifiedRels ?? []),
-    ...result.skipped.map(issue => issue.rel),
-    ...result.failed.map(issue => issue.rel),
-  ])).filter(rel => !deleted.has(rel));
-  if (!known.length) return null;
-  const remainingFiles = Math.max(0, result.filesTotal - deleted.size);
+  if (!remaining.length) return null;
   return {
-    scope: 'all',
-    acknowledge: 'unverified',
-    title: `Delete the source of a copy that failed verification?`,
-    intro: `This deletes the source folder ${result.sourceRoot} item by item: every one of the ${plural(remainingFiles, 'file')} the transfer listed that is still there, including files whose content was never verified. The files are deleted one at a time, never recursively.`,
-    items: known,
-    more: Math.max(0, remainingFiles - known.length),
-    warning: 'Warning: some of these files were never verified. Deleting them can lose data that is not on the destination. Only continue if you have checked the destination yourself.',
-    confirmLabel: 'Delete unverified source items',
+    scope: 'verified',
+    title: `Delete ${plural(remaining.length, 'verified source file')}?`,
+    intro: `This deletes ${plural(remaining.length, 'verified source file')} from ${result.sourceRoot}. Each file is read once more and deleted only when its size, modified time and SHA-256 still match the verified copy, and its verified copy is still at the destination. Folders that are empty afterwards are removed; a folder that still holds anything stays.`,
+    items: remaining,
+    more: 0,
+    warning: 'Deletion cannot be undone; Bosun has no trash.',
+    confirmLabel: `Delete ${plural(remaining.length, 'verified file')}`,
   };
 }
 
@@ -510,11 +477,10 @@ export function deleteSourceRetry(job: TransferView, canUseServiceAccount: boole
 export function deleteSourceBody(
   plan: DeleteSourcePlan,
   account: DeleteSourceAccount = 'widget',
-): { confirm: true; scope: 'verified' | 'all'; acknowledge?: 'unverified'; account?: 'service' } {
+): { confirm: true; scope: 'verified'; account?: 'service' } {
   return {
     confirm: true,
     scope: plan.scope,
-    ...(plan.acknowledge ? { acknowledge: plan.acknowledge } : {}),
     ...(account === 'service' ? { account: 'service' as const } : {}),
   };
 }

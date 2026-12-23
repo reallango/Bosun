@@ -62,9 +62,9 @@ export function parseTransferRequest(body: unknown): TransferRequest {
 }
 
 export interface DeleteSourceRequest {
-  scope: 'verified' | 'all';
+  /** Only a verified copy may have its source deleted; the unverified "all" scope was removed. */
+  scope: 'verified';
   confirm: true;
-  acknowledge?: 'unverified';
   /** `widget` (the default) is today's behaviour; `service` is the explicit admin retry. */
   account: DeleteSourceAccount;
 }
@@ -73,22 +73,13 @@ export function parseDeleteSourceRequest(body: unknown): DeleteSourceRequest {
   const root = object(body, 'The request');
   if (root.confirm !== true) throw new TransferApiError('Confirmation required: send { "confirm": true }');
   const scope = root.scope;
-  if (scope !== 'verified' && scope !== 'all') throw new TransferApiError('scope must be "verified" or "all"');
-  if (root.acknowledge !== undefined && root.acknowledge !== 'unverified') {
-    throw new TransferApiError('acknowledge must be "unverified" when it is sent');
+  if (scope === 'all') {
+    throw new TransferApiError('Unverified source items are never deleted; only a verified copy may have its source deleted, so use the "verified" scope', 400, 'SCOPE_ALL_REFUSED');
   }
+  if (scope !== 'verified') throw new TransferApiError('scope must be "verified"');
   const account = root.account === undefined ? 'widget' : root.account;
   if (account !== 'widget' && account !== 'service') {
     throw new TransferApiError('account must be "widget" or "service"');
   }
-  // The admin retry only ever runs the verified path: unverified items are never deleted as the service account.
-  if (account === 'service' && scope === 'all') {
-    throw new TransferApiError('The "all" scope cannot use the admin account; only verified items can be deleted as the admin account', 400, 'SCOPE_ALL_REFUSED');
-  }
-  return {
-    scope,
-    confirm: true,
-    account,
-    ...(root.acknowledge === 'unverified' ? { acknowledge: 'unverified' as const } : {}),
-  };
+  return { scope, confirm: true, account };
 }

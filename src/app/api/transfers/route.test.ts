@@ -255,11 +255,11 @@ describe('POST /api/transfers/:id/delete-source', () => {
     expect(response.status).toBe(400);
   });
 
-  it('requires acknowledge for the all scope', async () => {
+  it('refuses the removed all scope for every job', async () => {
     h.records = [record({ status: 'failed', result: { verified: false, copied: 1, failed: [{ rel: 'a.txt', reason: 'hash' }], verifiedRels: [] } })];
     const response = await deleteSourcePOST(post('http://localhost/api/transfers/transfer-1/delete-source', { confirm: true, scope: 'all' }), idParams);
     expect(response.status).toBe(400);
-    expect((await response.json()).error.code).toBe('ACKNOWLEDGE_REQUIRED');
+    expect((await response.json()).error.code).toBe('SCOPE_ALL_REFUSED');
   });
 
   it('refuses the all scope when the copy verified', async () => {

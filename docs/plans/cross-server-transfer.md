@@ -159,22 +159,25 @@ Stops both stream sessions and cleans staging. Returns `409 NOT_RUNNING` when th
 
 ### `POST /api/transfers/:id/delete-source`
 
-The explicit manual delete for a finished copy, an un-deleted move, or a cancelled transfer (which keeps
-any verified files it had already copied).
+The explicit manual delete for a finished copy or an un-deleted move.
 
 ```json
 {"confirm": true, "scope": "verified"}
 ```
 
+- Only `verified` is accepted. A job whose `result.verified` is not true is refused with `409 COPY_NOT_VERIFIED`:
+  its staged copies may have been discarded (a cancel, a failed file, a lost worker or a failed rename), so no
+  source file of it is known to exist at the destination. This also protects records stored before the engine
+  cleared `verifiedRels` when it discarded a staging folder.
 - `verified`: only files whose three hashes agreed (recorded in `result.verifiedRels` and
-  `result.verifiedHashes`). Empty manifest directories may be removed; unverified files keep their folder.
-  The manual delete passes the recorded hash, so the script re-checks the content once more before each unlink.
-- `all`: allowed only for a `failed` job whose copy failed verification. Requires
-  `{"confirm": true, "scope": "all", "acknowledge": "unverified"}`. It still deletes only manifest items
-  one by one through `deleteVerified`, never recursively. It is audited on both servers with a loud
-  warning flag.
+  `result.verifiedHashes`). Before each file is named, its destination counterpart is checked: a file whose copy
+  is missing or has a different size is skipped, never deleted. Empty manifest directories may be removed;
+  unverified files keep their folder. The manual delete passes the recorded hash, so the script re-checks the
+  content once more before each unlink.
+- The old `all` scope, which deleted unverified source items after an acknowledgement, was removed. Sending it
+  is refused with `400 SCOPE_ALL_REFUSED`.
 
-Both scopes need `files.delete` on the source. The response is
+The verified scope needs `files.delete` on the source. The response is
 `{deleted[], skipped[], failed[], sourceKept}`.
 
 ## Database

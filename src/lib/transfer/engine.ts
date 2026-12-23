@@ -671,8 +671,18 @@ async function hashedRef(port: TransferPort, path: string, rel: string, jail?: s
   }
 }
 
+/**
+ * A copy that is discarded (a cancel, a failed file, a lost worker or a failed rename) must never leave a file listed as
+ * verified: the staged bytes are removed, so no source file may later be deleted on the strength of that list.
+ */
+function discardVerified(state: EngineState): void {
+  state.result.verifiedRels = [];
+  state.result.verifiedHashes = {};
+}
+
 async function cleanupStaging(state: EngineState, staging: string, created: Array<{ rel: string; path: string }>, manifest: TransferManifest): Promise<void> {
   const { destination, request } = state.opts;
+  discardVerified(state);
   const files: TransferFileRef[] = [];
   let dirs = ['', ...manifest.entries.filter(e => e.kind === 'dir').map(e => e.rel)];
   try {
@@ -732,6 +742,7 @@ async function cleanupStaging(state: EngineState, staging: string, created: Arra
 
 async function cleanupDestinationFile(state: EngineState, path: string, existedBefore: boolean, expectedSha?: string): Promise<void> {
   const { destination, request } = state.opts;
+  discardVerified(state);
   try {
     const stat = await destination.stat(path, request.to.jail);
     if (stat && stat.kind === 'file') {

@@ -1,13 +1,10 @@
 /**
  * The explicit manual delete for a finished copy or an un-deleted move.
  *
- * `verified` removes only files whose three hashes agreed. `all` is allowed only when the copy failed verification,
- * needs `{ confirm: true, acknowledge: "unverified" }`, and still deletes only manifest items one by one through
- * `deleteVerified`; it is audited with a loud warning flag on both servers.
- *
- * `account: "service"` is the explicit admin retry: it needs the delete permission AND the admin permission on the
- * source server, is allowed only with the `verified` scope, and runs the package's `delete_verified_service` action. The
- * automatic move never uses it.
+ * Only `verified` is accepted: it removes only files whose three hashes agreed and whose verified copy is still at the
+ * destination. Unverified source items are never deleted, so the old `all` scope is refused. `account: "service"` is the
+ * explicit admin retry: it needs the delete permission AND the admin permission on the source server, runs the package's
+ * `delete_verified_service` action, and is allowed only with `verified`. The automatic move never uses it.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireAuth } from '@/lib/auth/middleware';
@@ -39,14 +36,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     if (record.status !== 'done' && record.status !== 'failed' && record.status !== 'cancelled') {
       return fail('The transfer has not finished yet', 409, 'TRANSFER_NOT_FINISHED');
-    }
-    if (parsed.scope === 'all') {
-      if (record.status !== 'failed' || record.result?.verified !== false) {
-        return fail('The "all" scope is only allowed when the copy failed verification; use "verified"', 400, 'SCOPE_ALL_REFUSED');
-      }
-      if (parsed.acknowledge !== 'unverified') {
-        return fail('The "all" scope deletes source items that were not verified; send { "confirm": true, "acknowledge": "unverified" }', 400, 'ACKNOWLEDGE_REQUIRED');
-      }
     }
     const denied = await requirePermission(auth, FILES_PERMISSIONS.delete, record.from.serverId);
     if (denied) return denied;
