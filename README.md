@@ -566,7 +566,7 @@ A denied request returns `403` with `{"error": {"code": "FORBIDDEN", "permission
 so a client (or an AI agent) can see exactly which permission is missing. `GET /api/auth/me`
 lists, for the signed-in user, each permission they hold and the server ids it covers
 (`"*"` = every server). Full access holds every permission, including ones added later.
-Permission groups are included in backups, as are users, secrets, and widget and OS packages with their configuration (encrypted values need the same `MASTER_KEY` on the host that restores them).
+Permission groups are included in backups, as are users, secrets, and widget and OS packages with their configuration (encrypted values need the same `MASTER_KEY` on the host that restores them). Short-lived state — one-time password-reset and MFA codes, live remote-display sessions and job records — is not backed up.
 
 **Users** (Settings → Users, admins): create accounts, change their level, disable
 them (signed-in sessions stop within 30 s), or reset their password. The last active

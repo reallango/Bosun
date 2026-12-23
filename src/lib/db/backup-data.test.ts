@@ -63,6 +63,9 @@ vi.mock('./rqlite-client', () => {
 vi.mock('@/lib/auth/user-status', () => ({ invalidateUserStatus: vi.fn() }));
 vi.mock('@/lib/auth/api-key-auth', () => ({ invalidateApiKeyCache: vi.fn() }));
 vi.mock('@/lib/permissions/store', () => ({ invalidatePermissionCache: vi.fn() }));
+// The app_config writers and the export both encrypt with the host master key; pin it so a ciphertext made by a writer
+// is recognised by the redacted export.
+vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'test-master-key-for-backup' }));
 
 import {
   BACKUP_TABLES,
@@ -170,12 +173,15 @@ describeIfSqlite('backup table coverage', () => {
     for (const table of [
       'secrets', 'secret_uses', 'secret_standing_grants', 'oidc_identities', 'os_packages', 'os_package_history',
       'widget_credentials', 'widget_repositories', 'widget_package_history', 'reachability_gates', 'transfers',
-      'owned_objects', 'package_jobs', 'password_resets', 'mfa_challenges', 'display_sessions',
+      'owned_objects',
     ]) {
       expect(backedUp.has(table), `${table} must be backed up`).toBe(true);
     }
-    // Purely transient/cache tables are deliberately excluded, never forgotten.
-    for (const table of ['screen_dataset_cache', 'registry_budget', 'registry_digests']) {
+    // Purely transient/cache tables and short-lived credentials are deliberately excluded, never forgotten.
+    for (const table of [
+      'screen_dataset_cache', 'registry_budget', 'registry_digests',
+      'password_resets', 'mfa_challenges', 'display_sessions', 'package_jobs',
+    ]) {
       expect(excluded.has(table), `${table} must be explicitly excluded`).toBe(true);
     }
 
@@ -264,8 +270,11 @@ describeIfSqlite('redacted JSON export', () => {
     expect(doc.tables.sessions[0].token_hash).toBe(REDACTED);
     expect(doc.tables.widget_credentials[0].secrets_enc).toBe(REDACTED);
     expect(doc.tables.notification_channels[0].config).toBe(REDACTED);
-    expect(doc.tables.display_sessions[0].password_enc).toBe(REDACTED);
-    expect(doc.tables.package_jobs[0].origin_enc).toBe(REDACTED);
+    // Short-lived credentials and live state are not in a backup at all.
+    expect(doc.tables.display_sessions).toBeUndefined();
+    expect(doc.tables.package_jobs).toBeUndefined();
+    expect(doc.tables.password_resets).toBeUndefined();
+    expect(doc.tables.mfa_challenges).toBeUndefined();
     const smtp = doc.tables.app_config.find(r => r.key === 'smtp.password_enc');
     expect(smtp?.value).toBe(REDACTED);
     // A non-secret config value survives.
@@ -308,5 +317,132 @@ describeIfSqlite('redacted replace-import keeps existing credentials', () => {
     // A table without redacted rows is still replaced: the server that was not in the backup is gone.
     expect(get('servers', 'id = ?', 's-old')).toBeUndefined();
     expect(get('servers', 'id = ?', 's1')?.name).toBe('host-one');
+  });
+});
+
+const TEST_MASTER_KEY = 'test-master-key-for-backup';
+
+describeIfSqlite('app_config credentials in a redacted export', () => {
+  beforeEach(async () => {
+    freshDb();
+    await runMigrations();
+  });
+
+  it('redacts every ciphertext a writer stores, even under a key it does not know', async () => {
+    const { setPackageSecret } = await import('@/lib/widgets/package-secrets');
+    const { saveConnection } = await import('@/lib/portainer/client');
+    const { setConfig } = await import('@/lib/db/migrations');
+    const { encrypt } = await import('@/lib/crypto/keys');
+
+    // Every encrypt() writer that stores into app_config:
+    //   widgets/package-secrets.ts -> pkgsecret.<package>.<id>
+    //   portainer/client.ts        -> portainer.<serverId>.key
+    //   cluster/control.ts         -> cluster.join_token.<id> = {"s": <encrypted>, "exp": ...}
+    //   api/settings/{smtp,oidc,notifications} -> *_enc through setConfig(key, encrypt(value, getMasterKey()))
+    await setPackageSecret('demo-pkg', 'token', 'package-token-plaintext');
+    await saveConnection('srv-1', { url: 'https://portainer.example', insecure: false, endpointId: null }, 'portainer-key-plaintext');
+    const settings: [string, string][] = [
+      ['smtp.password_enc', 'smtp-plaintext'],
+      ['oidc.client_secret_enc', 'oidc-plaintext'],
+      ['notifications.ntfy.token_enc', 'ntfy-token-plaintext'],
+      ['notifications.ntfy.password_enc', 'ntfy-password-plaintext'],
+    ];
+    for (const [key, value] of settings) await setConfig(key, encrypt(value, TEST_MASTER_KEY));
+    await setConfig('cluster.join_token.t1', JSON.stringify({ s: encrypt('join-plaintext', TEST_MASTER_KEY), exp: Date.now() + 1000 }));
+    // Keys this build does not list: only the successful decrypt may mark them secret, directly or inside JSON.
+    await setConfig('thirdparty.setting', encrypt('unknown-key-plaintext', TEST_MASTER_KEY));
+    await setConfig('thirdparty.blob', JSON.stringify({ wrapped: encrypt('nested-plaintext', TEST_MASTER_KEY) }));
+
+    const stored = (key: string) => String(get('app_config', 'key = ?', key)?.value);
+    const ciphertexts = [
+      stored('pkgsecret.demo-pkg.token'),
+      stored('portainer.srv-1.key'),
+      ...settings.map(([key]) => stored(key)),
+      JSON.parse(stored('cluster.join_token.t1')).s as string,
+      stored('thirdparty.setting'),
+      JSON.parse(stored('thirdparty.blob')).wrapped as string,
+    ];
+    for (const ciphertext of ciphertexts) expect(ciphertext.length).toBeGreaterThanOrEqual(44);
+
+    const exported = await exportDatabase({ format: 'json', includeSecrets: false });
+    const text = JSON.stringify(exported.body);
+    for (const ciphertext of ciphertexts) expect(text, `${ciphertext} must be redacted`).not.toContain(ciphertext);
+    for (const plaintext of [
+      'package-token-plaintext', 'portainer-key-plaintext', 'smtp-plaintext', 'oidc-plaintext',
+      'ntfy-token-plaintext', 'ntfy-password-plaintext', 'join-plaintext', 'unknown-key-plaintext', 'nested-plaintext',
+    ]) {
+      expect(text, `${plaintext} must not be exported`).not.toContain(plaintext);
+    }
+
+    const doc = exported.body as BackupDocument;
+    for (const key of [
+      'pkgsecret.demo-pkg.token', 'portainer.srv-1.key', 'cluster.join_token.t1',
+      'thirdparty.setting', 'thirdparty.blob', ...settings.map(([k]) => k),
+    ]) {
+      expect(doc.tables.app_config.find(r => r.key === key)?.value, `${key} must be redacted`).toBe(REDACTED);
+    }
+  });
+});
+
+describeIfSqlite('a placeholder in any column marks a row redacted', () => {
+  beforeEach(async () => {
+    freshDb();
+    await runMigrations();
+  });
+
+  it('never writes the placeholder over a real value', async () => {
+    insert('servers', { id: 's1', name: 'real-name', hostname: 'real.test', ssh_user: 'root' });
+    const doc = {
+      meta: { format: 'json', formatVersion: 1, schemaVersion: '48', includesSecrets: true },
+      tables: {
+        // `servers` has no column in this build's redaction list; another build may still have written the placeholder
+        // into an ordinary column. Any column at the placeholder must make the row untouchable.
+        servers: [{ id: 's1', name: REDACTED, hostname: 'backup.test', ssh_user: 'root' }],
+      },
+    } as unknown as BackupDocument;
+
+    const result = await importDatabase(new TextEncoder().encode(JSON.stringify(doc)), { replace: true });
+
+    expect(get('servers', 'id = ?', 's1')?.name).toBe('real-name');
+    expect(get('servers', 'id = ?', 's1')?.hostname).toBe('real.test');
+    expect(result.warnings.some(w => /servers: skipped 1 row\(s\) with redacted secrets/.test(w))).toBe(true);
+  });
+});
+
+describeIfSqlite('restoring a file that lacks tables', () => {
+  beforeEach(async () => {
+    freshDb();
+    await runMigrations();
+    seed();
+  });
+
+  it('names the tables a JSON backup does not contain', async () => {
+    const exported = await exportDatabase({ format: 'json', includeSecrets: true });
+    const doc = exported.body as BackupDocument;
+    delete doc.tables.secrets;
+
+    freshDb();
+    await runMigrations();
+    const result = await importDatabase(new TextEncoder().encode(JSON.stringify(doc)), { replace: true });
+
+    const warning = result.warnings.find(w => /does not contain 1 table\(s\) \(secrets\)/.test(w));
+    expect(warning).toBeTruthy();
+    expect(warning).toMatch(/those tables were left as they were/);
+    expect(warning).toMatch(/table selection|large tables/);
+  });
+
+  it('names the tables a SQL dump does not contain', async () => {
+    // A dump from a build that did not back up secrets: drop the table from the source before exporting.
+    state.db.exec('DROP TABLE secrets');
+    const dump = String((await exportDatabase({ format: 'sql' })).body);
+    expect(dump).not.toMatch(/DROP TABLE IF EXISTS secrets;/);
+
+    freshDb();
+    await runMigrations();
+    const result = await importDatabase(new TextEncoder().encode(dump), { replace: true });
+
+    const warning = result.warnings.find(w => /does not contain 1 table\(s\) \(secrets\)/.test(w));
+    expect(warning).toBeTruthy();
+    expect(warning).toMatch(/those tables were left as they were/);
   });
 });

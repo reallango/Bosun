@@ -14,17 +14,20 @@
  * tables that are deliberately left out are named in EXCLUDED_TABLES with a reason,
  * and a test fails when a schema table is in neither list.
  *
- * Secrets (encrypted SSH keys, password hashes, TOTP seeds, secret values and the
- * JSON credential blobs) are redacted by default in JSON exports on a per-table
- * basis. Opting in emits the *encrypted* ciphertext only - plaintext is never
- * exported. Redacted rows are skipped on import so a placeholder can never overwrite
- * a real credential, and a replace-restore never deletes a table's existing rows when
- * any of its incoming rows were redacted.
+ * Secrets (encrypted SSH keys, password hashes, TOTP seeds, secret values, the
+ * JSON credential blobs and app_config values whose key names a credential or whose
+ * ciphertext decrypts with this host's master key) are redacted by default in JSON
+ * exports on a per-table basis. Opting in emits the *encrypted* ciphertext only -
+ * plaintext is never exported. Redacted rows are skipped on import so a placeholder
+ * can never overwrite a real credential, and a replace-restore never deletes a
+ * table's existing rows when any of its incoming rows were redacted.
  */
 import { rqlite, rowsToObjects } from './rqlite-client';
 import { runMigrations } from './migrations';
 import { appVersion } from '@/lib/update/version';
 import { scaleWidgetGridRow } from './grid-scale';
+import { deriveKey, decryptsWithKey } from '@/lib/crypto/keys';
+import { getMasterKey } from '@/lib/secrets';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
 import { invalidateApiKeyCache } from '@/lib/auth/api-key-auth';
 import { invalidatePermissionCache } from '@/lib/permissions/store';
@@ -52,8 +55,6 @@ export const BACKUP_TABLES: string[] = [
   // Accounts, sessions and identity links.
   'users',
   'sessions',
-  'password_resets',
-  'mfa_challenges',
   'oidc_identities',
   'api_keys',
   // Permission groups: groups and server groups before the rows that reference them.
@@ -70,7 +71,6 @@ export const BACKUP_TABLES: string[] = [
   'widget_package_history',
   'widget_repositories',
   'metric_definitions',
-  'package_jobs',
   'os_packages',
   'os_package_history',
   // Secrets and the credentials of package widgets.
@@ -78,9 +78,8 @@ export const BACKUP_TABLES: string[] = [
   'secret_uses',
   'secret_standing_grants',
   'widget_credentials',
-  // Gates and remote displays.
+  // Gates.
   'reachability_gates',
-  'display_sessions',
   // Alerting, notifications and the approval links sent to a phone.
   'alert_rules',
   'notifications',
@@ -122,6 +121,22 @@ export const EXCLUDED_TABLES: { table: string; reason: string }[] = [
     table: 'registry_digests',
     reason: 'Rebuildable cache of registry digest lookups; refreshed from the registry.',
   },
+  {
+    table: 'password_resets',
+    reason: 'Short-lived one-time reset tokens (minutes); a restore must not resurrect them and they are useless after use.',
+  },
+  {
+    table: 'mfa_challenges',
+    reason: 'Short-lived one-time MFA codes (minutes); they expire long before a backup is restored.',
+  },
+  {
+    table: 'display_sessions',
+    reason: 'Live remote-display sessions and their per-session passwords; they end with the session and must not be replayed.',
+  },
+  {
+    table: 'package_jobs',
+    reason: "Job records pruned after a week; one may still say 'running' and must not be restarted or shown as live.",
+  },
 ];
 
 // Included tables that can grow very large; a JSON export can skip them on request.
@@ -139,20 +154,58 @@ const SECRET_COLUMNS: Record<string, string[]> = {
   sessions: ['token_hash'],
   ssh_keys: ['private_key_enc', 'passphrase_enc'],
   api_keys: ['key_hash'],
-  password_resets: ['token_hash'],
-  mfa_challenges: ['code_hash'],
   phone_links: ['token_hash'],
   secrets: ['value_enc'],
   widget_credentials: ['secrets_enc'],
-  display_sessions: ['password_enc'],
-  package_jobs: ['origin_enc'],
   // Webhook URLs and their credentials are the whole point of a channel's config.
   notification_channels: ['config'],
 };
 
-/** An app_config key whose value is a credential (all current ones end in `_enc`). */
+/**
+ * app_config keys known to hold a credential: the settings `*_enc` keys, package secrets and the Portainer key.
+ * The key name is only a hint; `valueDecrypts` below also decides on the ciphertext itself.
+ */
 function isSecretConfigKey(key: unknown): boolean {
-  return typeof key === 'string' && /(_enc$|password|secret|token|api[_-]?key)/i.test(key);
+  if (typeof key !== 'string') return false;
+  return /(_enc$|password|secret|token|api[_-]?key)/i.test(key)
+    || key.startsWith('pkgsecret.')
+    || /^portainer\..+\.key$/.test(key);
+}
+
+// encrypt() emits base64 of a 16-byte IV, a 16-byte GCM tag and the ciphertext: at least 44 base64 characters.
+const MIN_ENCRYPTED_BASE64 = 44;
+const BASE64_ONLY = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** Cheap filter before an authenticated decrypt: base64 shape and length. */
+function looksEncrypted(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= MIN_ENCRYPTED_BASE64 && BASE64_ONLY.test(value);
+}
+
+/** Every string inside a JSON value, so a ciphertext nested in an object (the cluster join token) is found too. */
+function stringsIn(value: unknown, depth = 0): string[] {
+  if (depth > 6) return [];
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(v => stringsIn(v, depth + 1));
+  if (value && typeof value === 'object') return Object.values(value).flatMap(v => stringsIn(v, depth + 1));
+  return [];
+}
+
+/** Could `value` hold a ciphertext, directly or as a string inside its JSON? */
+function mightHoldCiphertext(value: unknown): boolean {
+  if (looksEncrypted(value)) return true;
+  if (typeof value !== 'string') return false;
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return false; }
+  return stringsIn(parsed).some(looksEncrypted);
+}
+
+/** Does `value`, or any string inside it when it is JSON, decrypt with this host's master key? The plaintext is discarded. */
+function valueDecrypts(value: unknown, key: Buffer): boolean {
+  if (typeof value !== 'string') return false;
+  if (looksEncrypted(value) && decryptsWithKey(value, key)) return true;
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return false; }
+  return stringsIn(parsed).some(s => looksEncrypted(s) && decryptsWithKey(s, key));
 }
 
 const REDACTED_PLACEHOLDER = '__REDACTED__';
@@ -210,22 +263,35 @@ function secretColumnsOf(table: string): string[] {
 function redactRows(table: string, rows: Record<string, unknown>[]): Record<string, unknown>[] {
   const columns = secretColumnsOf(table);
   if (!columns.length && table !== 'app_config') return rows;
+  // Derive the key once, and only when a value actually looks like a ciphertext.
+  let derived: Buffer | null | undefined;
+  const masterKey = (): Buffer | null => {
+    if (derived === undefined) {
+      const raw = getMasterKey();
+      derived = raw ? deriveKey(raw) : null;
+    }
+    return derived;
+  };
   return rows.map(row => {
     const copy: Record<string, unknown> = { ...row };
     for (const col of columns) {
       if (copy[col] !== null && copy[col] !== undefined) copy[col] = REDACTED_PLACEHOLDER;
     }
-    if (table === 'app_config' && isSecretConfigKey(copy.key) && copy.value !== null && copy.value !== undefined) {
-      copy.value = REDACTED_PLACEHOLDER;
+    if (table === 'app_config' && copy.value !== null && copy.value !== undefined) {
+      let secret = isSecretConfigKey(copy.key);
+      if (!secret && mightHoldCiphertext(copy.value)) {
+        const key = masterKey();
+        secret = !!key && valueDecrypts(copy.value, key);
+      }
+      if (secret) copy.value = REDACTED_PLACEHOLDER;
     }
     return copy;
   });
 }
 
-/** Was this row redacted (so importing it would put a placeholder over a real credential)? */
-function rowIsRedacted(table: string, row: Record<string, unknown>): boolean {
-  if (secretColumnsOf(table).some(col => row[col] === REDACTED_PLACEHOLDER)) return true;
-  return table === 'app_config' && isSecretConfigKey(row.key) && row.value === REDACTED_PLACEHOLDER;
+/** Was this row redacted? Any column at the placeholder counts, so another build's file cannot overwrite a real value. */
+function rowIsRedacted(row: Record<string, unknown>): boolean {
+  return Object.values(row).some(value => value === REDACTED_PLACEHOLDER);
 }
 
 function timestamp(): string {
@@ -376,6 +442,23 @@ export function detectFormat(data: Uint8Array): BackupFormat {
   return 'sql';
 }
 
+/** Tables a SQL dump holds: buildSqlDump (and older builds) writes `DROP TABLE IF EXISTS <table>;` for each one. */
+function sqlDumpTables(text: string): Set<string> {
+  const tables = new Set<string>();
+  const re = /^DROP TABLE IF EXISTS (\w+);$/gm;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) tables.add(match[1]);
+  return tables;
+}
+
+/** One warning for the BACKUP_TABLES a file does not hold: those tables were left as they were. */
+function missingTablesWarning(missing: string[], format: 'json' | 'sql'): string {
+  const why = format === 'sql'
+    ? 'A dump from an older build does not have tables added since.'
+    : 'It may have been made with a table selection, without the large tables, or by an older build.';
+  return `This backup does not contain ${missing.length} table(s) (${missing.join(', ')}); those tables were left as they were. ${why}`;
+}
+
 /**
  * Restore a backup previously produced by {@link exportDatabase}.
  *
@@ -389,6 +472,8 @@ export async function importDatabase(
 ): Promise<ImportResult> {
   const format = detectFormat(data);
   const warnings: string[] = [];
+  // Which BACKUP_TABLES a SQL dump holds (read before it is loaded; the tables it lacks are left as they were).
+  const sqlPresent = format === 'sql' ? sqlDumpTables(Buffer.from(data).toString('utf8')) : null;
 
   // sqlite/sql replace the whole database, so they need the explicit replace flag (the route's contract). The loaded
   // database is then brought up to this build's schema (an older backup lacks newer tables and indexes).
@@ -398,6 +483,10 @@ export async function importDatabase(
     else await rqlite.load(Buffer.from(data).toString('utf8'), 'text/plain');
     await runMigrations();
     invalidateCaches();
+    if (sqlPresent) {
+      const missing = BACKUP_TABLES.filter(t => !sqlPresent.has(t));
+      if (missing.length) warnings.push(missingTablesWarning(missing, 'sql'));
+    }
     return { format, schemaVersion: null, counts: {}, warnings };
   }
 
@@ -438,7 +527,7 @@ export async function importDatabase(
     // A JSON export from before migration 31 stores the old grid units; convert its widget rows on the way in.
     const incomingRows = table === 'widgets' && oldGrid ? rows.map(row => scaleWidgetGridRow(row)) : rows;
     // Skip rows whose redacted secrets would overwrite real credentials with a placeholder.
-    const usableRows = incomingRows.filter(row => !rowIsRedacted(table, row));
+    const usableRows = incomingRows.filter(row => !rowIsRedacted(row));
     const redactedRows = rows.length - usableRows.length;
     if (redactedRows > 0) {
       warnings.push(
@@ -483,6 +572,10 @@ export async function importDatabase(
     }
     counts[table] = usableRows.length;
   }
+
+  const present = new Set(Object.keys(doc.tables));
+  const missing = BACKUP_TABLES.filter(t => !present.has(t));
+  if (missing.length) warnings.push(missingTablesWarning(missing, 'json'));
 
   invalidateCaches();  return { format, schemaVersion: doc.meta.schemaVersion, counts, warnings };
 }
