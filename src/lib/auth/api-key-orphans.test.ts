@@ -69,12 +69,22 @@ describe('the startup notice for API keys whose creator was deleted', () => {
       link: '/settings/api-access', dedupe_key: 'api-key-orphans:startup',
     });
     expect(String(notice.title)).toBe('2 API keys have no creator');
-    expect(String(notice.message)).toContain('full access level');
+    expect(String(notice.message)).toContain('they keep their own access levels, with nobody\'s level limiting them');
+    expect(String(notice.message)).not.toContain('full access level');
     expect(String(notice.message)).not.toContain('integration-billing');
 
     // A second node (or this one on its next start) passes the same dedupe key: the bell does not fill up.
     expect(await warnAboutApiKeysWithoutCreator()).toBe(2);
     expect(h.state.notifications).toHaveLength(1);
+  });
+
+  it('uses "has" and singular wording for one key', async () => {
+    h.state.keys = [key('only')];
+    expect(await warnAboutApiKeysWithoutCreator()).toBe(1);
+    const notice = h.state.notifications[0];
+    expect(String(notice.title)).toBe('1 API key has no creator');
+    expect(String(notice.message)).toContain('it keeps its own access level, with nobody\'s level limiting it');
+    expect(String(notice.message)).not.toContain('full access level');
   });
 
   it('stays quiet when every key without a creator is revoked or expired', async () => {

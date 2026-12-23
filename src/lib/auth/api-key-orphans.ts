@@ -22,7 +22,9 @@ export async function warnAboutApiKeysWithoutCreator(): Promise<number> {
     severity: 'warning',
     audience: 'admin',
     title: `${count} API key${plural} ${count === 1 ? 'has' : 'have'} no creator`,
-    message: `The account that created ${count === 1 ? 'it was' : 'them was'} deleted, so ${count === 1 ? 'it keeps its' : 'they keep their'} full access level. Review the keys in Settings → API Access and revoke any you do not recognise.`,
+    message: `The account that created ${count === 1 ? 'it was' : 'them was'} deleted, so ${count === 1
+      ? 'it keeps its own access level, with nobody\'s level limiting it'
+      : 'they keep their own access levels, with nobody\'s level limiting them'}. Review the keys in Settings → API Access and revoke any you do not recognise.`,
     link: '/settings/api-access',
     dedupeKey: NOTICE_DEDUPE_KEY,
   });
