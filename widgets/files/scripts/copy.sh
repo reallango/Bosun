@@ -6,6 +6,7 @@
 # <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
+REPLACE_MODE=copy
 replace_trap
 to=${BOSUN_PARAM_to:-}
 overwrite=${BOSUN_PARAM_overwrite:-false}
@@ -35,8 +36,11 @@ copy_one() {
     fi
     if [ -e "$dest" ] || [ -L "$dest" ]; then replace_begin "$dest" || die "$ERR"; fi
   fi
+  REPLACE_DEST=$dest
+  REPLACE_ACTIVE=1
   if ! priv cp -a -- "$src" "$dest"; then
-    replace_restore
+    replace_abandon copy
+    if [ -n "$REPLACE_NOTE" ]; then die "cannot copy $src; $REPLACE_NOTE"; fi
     die "cannot copy $src"
   fi
   replace_commit

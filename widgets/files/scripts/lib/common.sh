@@ -407,11 +407,33 @@ refuse_self_replace() { # $1 source, $2 destination, $3 verb for the message
   return 0
 }
 
+# Signal and EXIT cleanup. More than one helper may need to undo something (a replacement aside, a temporary file),
+# so hooks are registered by name and one trap runs them all; a later helper no longer hides an earlier trap.
+BOSUN_CLEANUP_HOOKS=
+
+cleanup_add() { # $1 function name, registered once
+  case " $BOSUN_CLEANUP_HOOKS " in
+    *" $1 "*) ;;
+    *) BOSUN_CLEANUP_HOOKS="$BOSUN_CLEANUP_HOOKS $1" ;;
+  esac
+}
+
+cleanup_run() {
+  for _hook in $BOSUN_CLEANUP_HOOKS; do "$_hook"; done
+}
+
+cleanup_trap() { trap 'cleanup_run; exit 1' 1 2 15; trap 'cleanup_run' 0; }
+
 # Replace an existing destination without ever losing it. The old item is renamed aside in its own folder, the new
-# one takes its place, and the aside copy is deleted only once the replacement is in place. A failure, a signal or a
-# partial cross-device copy restores the old item instead, so the person is never left with neither.
+# one takes its place, and the aside copy is deleted only once the replacement is in place. A failed move is never
+# deleted: it may hold the only copy of files the move already removed from the source, so it is kept under a
+# "(partial)" name (or where it is) and the old item is put back. A copy leaves the source untouched, so its partial
+# destination can be removed.
 REPLACE_ASIDE=
 REPLACE_DEST=
+REPLACE_ACTIVE=
+REPLACE_MODE=copy
+REPLACE_NOTE=
 
 replace_aside_name() { # $1 destination; sets REPLACE_ASIDE to a free sibling name
   _dir=${1%/*}
@@ -426,6 +448,20 @@ replace_aside_name() { # $1 destination; sets REPLACE_ASIDE to a free sibling na
   return 1
 }
 
+replace_sibling_name() { # $1 destination, $2 label; sets REPLACE_NAME to a free sibling
+  _dir=${1%/*}
+  [ -n "$_dir" ] || _dir=/
+  _base=${1##*/}
+  _n=0
+  REPLACE_NAME="$_dir/$_base ($2)"
+  while [ -e "$REPLACE_NAME" ] || [ -L "$REPLACE_NAME" ]; do
+    _n=$((_n + 1))
+    [ "$_n" -gt 999 ] && return 1
+    REPLACE_NAME="$_dir/$_base ($2 $_n)"
+  done
+  return 0
+}
+
 replace_begin() { # $1 existing destination
   replace_aside_name "$1" || return 1
   REPLACE_DEST=$1
@@ -438,6 +474,8 @@ replace_begin() { # $1 existing destination
 }
 
 replace_commit() {
+  REPLACE_ACTIVE=
+  REPLACE_DEST=
   [ -n "$REPLACE_ASIDE" ] || return 0
   _a=$REPLACE_ASIDE
   REPLACE_ASIDE=
@@ -446,15 +484,56 @@ replace_commit() {
   fi
 }
 
-replace_restore() {
-  [ -n "$REPLACE_ASIDE" ] || return 0
-  _a=$REPLACE_ASIDE; _d=$REPLACE_DEST
+# Undo a failed placement. A move keeps the new destination, because a cross-device move can copy everything and then
+# fail while removing the source. If the old item was moved aside, the partial copy is renamed to a free "(partial)"
+# name and the old item goes back to its name. A copy may remove its partial destination, since the source is intact.
+replace_abandon() { # $1 move|copy; sets REPLACE_NOTE
+  _mode=${1:-copy}
+  _dest=$REPLACE_DEST
+  _aside=$REPLACE_ASIDE
+  REPLACE_ACTIVE=
   REPLACE_ASIDE=
-  if [ -e "$_d" ] || [ -L "$_d" ]; then priv rm -rf -- "$_d" >/dev/null 2>&1 || true; fi
-  priv mv -- "$_a" "$_d" >/dev/null 2>&1 || true
+  REPLACE_DEST=
+  REPLACE_NOTE=
+  _partial=
+  _old=
+  _has_dest=false
+  if [ -n "$_dest" ]; then
+    if [ -e "$_dest" ] || [ -L "$_dest" ]; then _has_dest=true; fi
+  fi
+  if [ "$_mode" = copy ]; then
+    if [ "$_has_dest" = true ]; then
+      if ! priv rm -rf -- "$_dest" >/dev/null 2>&1; then _partial=$_dest; fi
+    fi
+  else
+    if [ "$_has_dest" = true ]; then
+      _partial=$_dest
+      if [ -n "$_aside" ] && replace_sibling_name "$_dest" partial; then
+        if priv mv -- "$_dest" "$REPLACE_NAME" >/dev/null 2>&1; then _partial=$REPLACE_NAME; fi
+      fi
+    fi
+  fi
+  if [ -n "$_aside" ]; then
+    if [ -z "$_dest" ]; then _old="kept at $_aside"
+    elif [ -n "$_partial" ] && [ "$_partial" = "$_dest" ]; then _old="kept at $_aside"
+    elif priv mv -- "$_aside" "$_dest" >/dev/null 2>&1; then _old="restored to $_dest"
+    else _old="kept at $_aside"
+    fi
+  fi
+  if [ -n "$_partial" ]; then REPLACE_NOTE="the partial copy was kept at $_partial"; fi
+  if [ -n "$_old" ]; then
+    if [ -n "$REPLACE_NOTE" ]; then REPLACE_NOTE="$REPLACE_NOTE; the old item was $_old"
+    else REPLACE_NOTE="the old item was $_old"; fi
+  fi
 }
 
-replace_trap() { trap 'replace_restore; exit 1' 1 2 15; trap 'replace_restore' 0; }
+replace_restore() {
+  [ -n "$REPLACE_ACTIVE" ] || return 0
+  replace_abandon "${REPLACE_MODE:-copy}"
+}
+
+replace_cleanup() { replace_restore; }
+replace_trap() { cleanup_add replace_cleanup; cleanup_trap; }
 
 # True when the caller sent one source path (`path`), rather than the newline-separated `paths` list. A single path may
 # contain a newline itself, so the scripts use this instead of trying to split `paths`.
@@ -938,9 +1017,12 @@ EOF
 }
 
 # One root pass records every blocked inode that exists, including glob matches anywhere under /boot.
+boot_cleanup() { rm -f "$BOOT_BLOCKED_INODES"; }
+
 boot_prepare() {
   BOOT_BLOCKED_INODES=$(mktemp 2>/dev/null) || die "cannot write a temporary file"
-  trap 'rm -f "$BOOT_BLOCKED_INODES"' 0 1 2 15
+  cleanup_add boot_cleanup
+  cleanup_trap
   # The list holds globs; keep the shell from expanding them while it splits the lines into arguments.
   set -f
   priv sh -c '

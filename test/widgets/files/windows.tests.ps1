@@ -582,6 +582,37 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   $moved = ((& ([scriptblock]::Create($moveText))) | Select-Object -First 1) | ConvertFrom-Json
   Check 'move moves the file' (($moved.ok) -and (Test-Path -LiteralPath (Join-Path $archive 'renamed.txt')) -and (-not (Test-Path -LiteralPath (Join-Path $backup 'renamed.txt'))))
 
+  # A failed move must never delete the destination: a cross-device move can copy everything and then fail while
+  # removing the source. The partial copy is kept under a "(partial)" name and the old item goes back.
+  $undoDir = Join-Path $root 'undo'
+  New-Item -ItemType Directory -Force -Path $undoDir | Out-Null
+  $undoDest = Join-Path $undoDir 'src'
+  $undoAside = Join-Path $undoDir '.bosun-replace.test'
+  New-Item -ItemType Directory -Force -Path $undoDest | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $undoDest 'new.txt') -Value 'new'
+  New-Item -ItemType Directory -Force -Path $undoAside | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $undoAside 'old.txt') -Value 'old'
+  $undoNote = Undo-BosunFailedMove $undoDest $undoAside
+  Check 'a failed move keeps the partial copy and restores the old item' (
+    (Test-Path -LiteralPath (Join-Path $undoDest 'old.txt')) -and
+    (Test-Path -LiteralPath (Join-Path (Join-Path $undoDir 'src (partial)') 'new.txt')) -and
+    (-not (Test-Path -LiteralPath $undoAside)) -and
+    ($undoNote -like '*partial*') -and ($undoNote -like '*restored*')
+  )
+  $copyDest = Join-Path $undoDir 'copy'
+  $copyAside = Join-Path $undoDir '.bosun-replace.copy'
+  New-Item -ItemType Directory -Force -Path $copyDest | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $copyDest 'new.txt') -Value 'new'
+  New-Item -ItemType Directory -Force -Path $copyAside | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $copyAside 'old.txt') -Value 'old'
+  $copyNote = Undo-BosunFailedCopy $copyDest $copyAside
+  Check 'a failed copy removes its partial copy and restores the old item' (
+    (Test-Path -LiteralPath (Join-Path $copyDest 'old.txt')) -and
+    (-not (Test-Path -LiteralPath (Join-Path $copyDest 'new.txt'))) -and
+    (-not (Test-Path -LiteralPath $copyAside)) -and
+    ($copyNote -like '*restored*')
+  )
+
   $deleteText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'delete.ps1'))
   $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $archive 'renamed.txt')) + ',"jail":' + $quoted + '}'
   $deleted = ((& ([scriptblock]::Create($deleteText))) | Select-Object -First 1) | ConvertFrom-Json

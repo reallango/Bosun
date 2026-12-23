@@ -22,6 +22,7 @@ try {
     $aside = $null
     $placed = $false
     $dest = $null
+    $attempted = $false
     $touchedBefore = $touched.Count
     $skippedBefore = $skipped.Count
     try {
@@ -44,6 +45,7 @@ try {
         continue
       }
       if (Test-BosunExists $dest) { $aside = Move-BosunDestAside $dest }
+      $attempted = $true
       if (Test-BosunIsDir $src) {
         $fails = Copy-BosunTree -Source $src -Destination $dest -Skipped $skipped -Touched $touched -Results $results -ForceReadOnly:$force
         if ($fails -gt 0) { throw 'some items could not be copied' }
@@ -56,14 +58,15 @@ try {
       $placed = $true
     } catch {
       $failed++
+      $note = ''
+      if ($attempted) { $note = Undo-BosunFailedCopy $dest $aside -ForceReadOnly:$force }
       if ($touched.Count -gt $touchedBefore) { $touched.RemoveRange($touchedBefore, $touched.Count - $touchedBefore) }
       if ($skipped.Count -gt $skippedBefore) { $skipped.RemoveRange($skippedBefore, $skipped.Count - $skippedBefore) }
-      [void]$results.Add([ordered]@{ path = $line; ok = $false; error = (Get-BosunWriteError (Get-BosunInnerError $_)) })
+      $errorText = Get-BosunWriteError (Get-BosunInnerError $_)
+      if (-not [string]::IsNullOrEmpty($note)) { $errorText = $errorText + '; ' + $note }
+      [void]$results.Add([ordered]@{ path = $line; ok = $false; error = $errorText })
     } finally {
-      if ($null -ne $aside) {
-        if ($placed) { Remove-BosunDestAside $aside -ForceReadOnly:$force }
-        else { Restore-BosunDest $aside $dest -ForceReadOnly:$force }
-      }
+      if ($placed -and $null -ne $aside) { Remove-BosunDestAside $aside -ForceReadOnly:$force }
     }
   }
 

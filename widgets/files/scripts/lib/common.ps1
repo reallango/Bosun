@@ -1115,12 +1115,76 @@ function Remove-BosunDestAside([string]$aside, [switch]$ForceReadOnly) {
   try { Remove-BosunItem $aside -Recursive -ForceReadOnly:$ForceReadOnly } catch { }
 }
 
-function Restore-BosunDest([string]$aside, [string]$path, [switch]$ForceReadOnly) {
-  if ($null -eq $aside -or $aside.Length -eq 0) { return }
+function Get-BosunFreeSibling([string]$path, [string]$label) {
+  $dir = Get-BosunParentPath $path
+  $base = Get-BosunLeafName $path
+  $name = $base + ' (' + $label + ')'
+  for ($i = 1; $i -le 1000; $i++) {
+    $candidate = Join-BosunPath $dir $name
+    if (-not (Test-BosunExists $candidate) -and -not (Test-BosunLink $candidate)) { return $candidate }
+    $name = $base + ' (' + $label + ' ' + [string]$i + ')'
+  }
+  return $null
+}
+
+function New-BosunUndoNote([string]$partial, [string]$old) {
+  $parts = New-Object System.Collections.Generic.List[string]
+  if (-not [string]::IsNullOrEmpty($partial)) { [void]$parts.Add('the partial copy was kept at ' + $partial) }
+  if (-not [string]::IsNullOrEmpty($old)) { [void]$parts.Add('the old item was ' + $old) }
+  return ($parts -join '; ')
+}
+
+# A failed move may have copied everything and then failed while removing the source, so the destination is never
+# deleted: it is renamed to a free "(partial)" name when the old item must go back to its name. A failed copy leaves
+# the source intact, so its partial destination can be removed.
+function Undo-BosunFailedMove([string]$Destination, [string]$Aside, [switch]$ForceReadOnly) {
+  $partial = $null
+  $old = ''
   try {
-    if ((Test-BosunExists $path) -or (Test-BosunLink $path)) { Remove-BosunItem $path -Recursive -ForceReadOnly:$ForceReadOnly }
-  } catch { }
-  try { Move-BosunPath $aside $path } catch { }
+    $hasDest = ((Test-BosunExists $Destination) -or (Test-BosunLink $Destination))
+    if ($hasDest) {
+      $partial = $Destination
+      if (-not [string]::IsNullOrEmpty($Aside)) {
+        $candidate = Get-BosunFreeSibling $Destination 'partial'
+        if ($null -ne $candidate) {
+          try { Move-BosunPath $Destination $candidate; $partial = $candidate } catch { $partial = $Destination }
+        }
+      }
+    }
+    if (-not [string]::IsNullOrEmpty($Aside)) {
+      if ([string]::IsNullOrEmpty($Destination) -or $partial -eq $Destination) {
+        $old = 'kept at ' + $Aside
+      } else {
+        try { Move-BosunPath $Aside $Destination; $old = 'restored to ' + $Destination }
+        catch { $old = 'kept at ' + $Aside }
+      }
+    }
+  } catch {
+    if (-not [string]::IsNullOrEmpty($Aside)) { $old = 'kept at ' + $Aside }
+    if ($null -eq $partial -and (Test-BosunExists $Destination)) { $partial = $Destination }
+  }
+  return (New-BosunUndoNote $partial $old)
+}
+
+function Undo-BosunFailedCopy([string]$Destination, [string]$Aside, [switch]$ForceReadOnly) {
+  $partial = $null
+  $old = ''
+  try {
+    if ((Test-BosunExists $Destination) -or (Test-BosunLink $Destination)) {
+      try { Remove-BosunItem $Destination -Recursive -ForceReadOnly:$ForceReadOnly } catch { $partial = $Destination }
+    }
+    if (-not [string]::IsNullOrEmpty($Aside)) {
+      if ($partial -eq $Destination) {
+        $old = 'kept at ' + $Aside
+      } else {
+        try { Move-BosunPath $Aside $Destination; $old = 'restored to ' + $Destination }
+        catch { $old = 'kept at ' + $Aside }
+      }
+    }
+  } catch {
+    if (-not [string]::IsNullOrEmpty($Aside)) { $old = 'kept at ' + $Aside }
+  }
+  return (New-BosunUndoNote $partial $old)
 }
 
 # A folder a script works in. A link is followed (the target must stay inside the jail) and must be a real folder.
