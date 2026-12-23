@@ -146,7 +146,10 @@ function buildContainerExec(platform: PlatformId, container: string, command: st
   const adapter = getAdapter(platform);
   if (adapter.family === 'powershell') {
     const encoded = Buffer.from(command, 'utf8').toString('base64');
-    return { line: `docker exec ${shq(container)} sh -c 'echo ${encoded}|base64 -d|sh'`, viaBase64: true };
+    // `set -f` and an empty IFS keep the decoded command one word for `sh -c` (no globbing, no word splitting).
+    // `&&` means a missing base64 runs nothing and exits non-zero; `exec` passes the command's exit code on and
+    // leaves it the container's stdin, which piping the script into `sh` would take for the rest of the script.
+    return { line: `docker exec ${shq(container)} sh -c 'set -f;IFS=;x=$(echo ${encoded}|base64 -d)&&exec sh -c $x'`, viaBase64: true };
   }
   if (adapter.family !== 'posix') {
     throw new CommandError(`A container command cannot be run on platform "${adapter.id}"`, 409, 'CONTAINER_COMMAND_UNSUPPORTED');
@@ -180,7 +183,13 @@ export async function runContainerCommand(opts: { serverId: string; container: s
     if (r.exitCode !== 0 && /executable file not found|no such file or directory: sh\b/i.test(r.stderr)) {
       throw new CommandError('This container has no POSIX shell (sh), so a command cannot be run in it', 409, 'CONTAINER_NO_SHELL');
     }
-    if (viaBase64 && r.exitCode !== 0 && /base64: (command )?not found|exec: "?base64"?:? executable file not found/i.test(r.stderr)) {
+    // A shell says "base64: not found" (dash, BusyBox) or "base64: command not found" (bash) and exits 127; the 127
+    // keeps a command that prints those words from being reported as a missing base64.
+    const noBase64 = viaBase64 && (
+      (r.exitCode === 127 && /base64: (command )?not found/i.test(r.stderr)) ||
+      /exec: "?base64"?:? executable file not found/i.test(r.stderr)
+    );
+    if (noBase64) {
       throw new CommandError('This container has no base64, which a command run on this platform is passed through; install it (coreutils or busybox)', 409, 'CONTAINER_NO_BASE64');
     }
     await logAudit({

@@ -1,7 +1,7 @@
 /** `runServerCommand`: the non-admin and service accounts, the same library calls as the REST exec routes, and audit. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -189,10 +189,70 @@ describe('runContainerCommand', () => {
   });
 });
 
+/** The `docker exec` line for a container, and the inner script that runs on a Windows host. */
+const CONTAINER_LINE_RE = /^docker exec '([^']+)' sh -c '(.+)'$/;
+/** `set -f;IFS=;x=$(echo <base64>|base64 -d)&&exec sh -c $x`, with the base64 captured. */
+const INNER_SCRIPT_RE = /^set -f;IFS=;x=\$\(echo ([A-Za-z0-9+/=]+)\|base64 -d\)&&exec sh -c \$x$/;
+
+/** The script between the outer single quotes: what the container's `sh -c` receives. */
+function innerScriptOf(line: string): string {
+  const m = CONTAINER_LINE_RE.exec(line);
+  if (!m) throw new Error(`not a docker exec line: ${line}`);
+  return m[2];
+}
+
+/** The command the inner script decodes and runs. */
+function commandOf(inner: string): string {
+  const m = INNER_SCRIPT_RE.exec(inner);
+  if (!m) throw new Error(`not the base64 inner script: ${inner}`);
+  return Buffer.from(m[1], 'base64').toString('utf8');
+}
+
+interface ShellRun { stdout: string; stderr: string; status: number | null }
+interface ShellRunner {
+  name: string;
+  /** The shell the container's `sh` stands for, for a PATH that has no base64. */
+  shell: string;
+  run(script: string, opts?: { input?: string; path?: string; cwd?: string }): ShellRun;
+}
+
+/**
+ * A shell that can be a container's `sh`. The generated inner script is run in each one that exists here: dash (Debian's
+ * sh), bash and BusyBox ash (the three a container is likely to have). BusyBox gets `sh` and `base64` symlinked to itself
+ * so its own applets run the command, not the host's.
+ */
+function shellRunners(): ShellRunner[] {
+  const busybox = spawnSync('sh', ['-c', 'command -v busybox'], { encoding: 'utf8' }).stdout?.trim() || '';
+  const hasBusybox = !!busybox && spawnSync(busybox, ['sh', '-c', 'exit 0'], { encoding: 'utf8' }).status === 0;
+  let busyboxPath = '';
+  if (hasBusybox) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bosun-busybox-'));
+    for (const applet of ['sh', 'base64']) symlinkSync(busybox, path.join(dir, applet));
+    busyboxPath = `${dir}:${process.env.PATH ?? ''}`;
+  }
+  const runner = (name: string, bin: string, prefix: string[], shell: string, defaultPath?: string): ShellRunner => ({
+    name,
+    shell,
+    run: (script, opts = {}) => {
+      const r = spawnSync(bin, [...prefix, script], {
+        encoding: 'utf8', input: opts.input ?? '', cwd: opts.cwd,
+        env: { ...process.env, PATH: opts.path ?? defaultPath ?? process.env.PATH },
+      });
+      return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', status: r.status };
+    },
+  });
+  const out: ShellRunner[] = [];
+  if (existsSync('/usr/bin/dash')) out.push(runner('dash', '/usr/bin/dash', ['-c'], '/usr/bin/dash'));
+  if (existsSync('/usr/bin/bash')) out.push(runner('bash', '/usr/bin/bash', ['-c'], '/usr/bin/bash'));
+  if (hasBusybox) out.push(runner('BusyBox ash', busybox, ['sh', '-c'], busybox, busyboxPath));
+  return out;
+}
+
 /**
  * A Windows host parses the `docker exec` line itself, in PowerShell, where `'\''` does not escape a quote. Whatever the
- * caller sends must therefore never appear in the PowerShell source. Where pwsh exists these run the real line with a
- * fake `docker` function and check what reaches it; where it does not, the shape of the line is checked instead.
+ * caller sends must therefore never appear in the PowerShell source: it is base64 and decoded inside the container.
+ * The inner script is run here in real shells (dash, bash, BusyBox ash) and, where pwsh exists, the whole line is run
+ * with a fake `docker` function.
  */
 describe('containerExecLine on a Windows host', () => {
   const pwsh = process.env.BOSUN_PWSH || 'pwsh';
@@ -232,19 +292,11 @@ describe('containerExecLine on a Windows host', () => {
     for (const payload of payloads) {
       const line = containerExecLine('windows', 'web-1', payload);
       // Only the container name and base64: no quotes, `$( )`, backticks, newlines or any other caller text.
-      expect(line).toMatch(/^docker exec 'web-1' sh -c 'echo [A-Za-z0-9+/=]+\|base64 -d\|sh'$/);
+      expect(line).toMatch(/^docker exec 'web-1' sh -c 'set -f;IFS=;x=\$\(echo [A-Za-z0-9+/=]+\|base64 -d\)&&exec sh -c \$x'$/);
       expect(line).not.toContain(payload);
       expect(line).not.toContain('HOSTINJECTED');
+      expect(commandOf(innerScriptOf(line))).toBe(payload);
     }
-  });
-
-  it('decodes the command inside the container and keeps its exit code', () => {
-    const line = containerExecLine('windows', 'web-1', "printf 'hi\\n'; exit 7");
-    const inner = /sh -c '(echo [^']+)'$/.exec(line)?.[1];
-    expect(inner).toBeTruthy();
-    const r = spawnSync('/bin/sh', ['-c', inner as string], { encoding: 'utf8' });
-    expect(r.stdout).toBe('hi\n');
-    expect(r.status).toBe(7);
   });
 
   it('leaves Linux, Unraid and FreeBSD as they are', () => {
@@ -258,6 +310,59 @@ describe('containerExecLine on a Windows host', () => {
     expect(() => containerExecLine('plan9', 'web-1', 'id')).toThrow(/Unknown platform/i);
   });
 
+  // Commands that only print: if the inner script split or expanded them, the output would differ.
+  const cases: Array<{ name: string; command: string; stdout: string }> = [
+    { name: 'spaces', command: "printf '%s\\n' 'a b  c'", stdout: 'a b  c\n' },
+    { name: 'glob characters', command: "printf '%s\\n' 'a*?[x]'", stdout: 'a*?[x]\n' },
+    { name: 'quotes', command: `printf '%s\\n' "d 'single'" '"double"'`, stdout: `d 'single'\n"double"\n` },
+    { name: '$ and backticks', command: "printf '%s\\n' '$HOME $(id) ${x} `id`'", stdout: '$HOME $(id) ${x} `id`\n' },
+    { name: 'typographic quotes', command: "printf '%s\\n' '‘a’ “b”'", stdout: '‘a’ “b”\n' },
+    { name: 'UTF-8', command: "printf '%s\\n' 'héllo ✓ 日本語'", stdout: 'héllo ✓ 日本語\n' },
+    { name: 'newlines', command: 'echo one\necho two', stdout: 'one\ntwo\n' },
+  ];
+
+  for (const runner of shellRunners()) {
+    describe(`the inner script under ${runner.name}`, () => {
+      it('runs the command with its spaces, globs, quotes, newlines, $, backticks, typographic quotes and UTF-8 intact', () => {
+        for (const c of cases) {
+          const inner = innerScriptOf(containerExecLine('windows', 'web-1', c.command));
+          expect(commandOf(inner)).toBe(c.command);
+          expect({ name: c.name, ...runner.run(inner) }).toEqual({ name: c.name, stdout: c.stdout, stderr: '', status: 0 });
+        }
+      });
+
+      it('passes the exit code on', () => {
+        const inner = innerScriptOf(containerExecLine('windows', 'web-1', "printf 'kept\\n'; exit 7"));
+        expect(runner.run(inner)).toEqual({ stdout: 'kept\n', stderr: '', status: 7 });
+      });
+
+      it('does not expand the command itself as a glob', () => {
+        const dir = mkdtempSync(path.join(tmpdir(), 'bosun-glob-'));
+        // A file named like the whole command: without `set -f` the outer shell would turn `echo a*` into its name.
+        for (const name of ['a1', 'a2', 'echo a1']) writeFileSync(path.join(dir, name), '');
+        const inner = innerScriptOf(containerExecLine('windows', 'web-1', 'echo a*'));
+        expect(runner.run(inner, { cwd: dir })).toEqual({ stdout: 'a1 a2\n', stderr: '', status: 0 });
+      });
+
+      it('gives the command the container\'s stdin, not the rest of the script', () => {
+        const cat = runner.run(innerScriptOf(containerExecLine('windows', 'web-1', 'cat')), { input: 'STDIN-MARKER\n' });
+        expect(cat).toEqual({ stdout: 'STDIN-MARKER\n', stderr: '', status: 0 });
+        const both = runner.run(innerScriptOf(containerExecLine('windows', 'web-1', 'cat\necho AFTER')), { input: 'payload-line\n' });
+        expect(both).toEqual({ stdout: 'payload-line\nAFTER\n', stderr: '', status: 0 });
+      });
+
+      it('exits 127 when base64 is missing, so a missing base64 cannot look like success', () => {
+        // A PATH with `sh` and nothing else: the command must not run and the caller must not be told it did.
+        const dir = mkdtempSync(path.join(tmpdir(), 'bosun-nob64-'));
+        symlinkSync(runner.shell, path.join(dir, 'sh'));
+        const r = runner.run(innerScriptOf(containerExecLine('windows', 'web-1', 'id')), { path: dir });
+        expect(r.stdout).toBe('');
+        expect(r.status).toBe(127);
+        expect(r.stderr).toMatch(/base64: (command )?not found/i);
+      });
+    });
+  }
+
   it.skipIf(!hasPwsh)('runs the line under pwsh: nothing reaches the host and the command arrives intact', () => {
     const script = dockerHook();
     const dir = path.dirname(script);
@@ -269,9 +374,7 @@ describe('containerExecLine on a Windows host', () => {
       expect(r.stdout).not.toContain('HOSTINJECTED');
       expect(existsSync(canary)).toBe(false);
       expect(argv.slice(0, 4)).toEqual(['exec', 'web-1', 'sh', '-c']);
-      const base64 = /^echo ([A-Za-z0-9+/=]+)\|base64 -d\|sh$/.exec(argv[4] ?? '')?.[1];
-      expect(base64).toBeTruthy();
-      expect(Buffer.from(base64 as string, 'base64').toString('utf8')).toBe(payload);
+      expect(commandOf(argv[4] ?? '')).toBe(payload);
     }
   });
 
@@ -282,8 +385,7 @@ describe('containerExecLine on a Windows host', () => {
     const r = spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-File', script, containerExecLine('windows', 'web-1', payload)], { encoding: 'utf8', timeout: 60_000 });
     expect(r.stdout).not.toContain('HOSTINJECTED');
     expect(existsSync(canary)).toBe(false);
-    const argv = argvOf(r.stdout);
-    expect(Buffer.from(/^echo ([A-Za-z0-9+/=]+)\|/.exec(argv[4] ?? '')?.[1] as string, 'base64').toString('utf8')).toBe(payload);
+    expect(commandOf(argvOf(r.stdout)[4] ?? '')).toBe(payload);
   });
 });
 
@@ -302,16 +404,19 @@ describe('runContainerCommand on a Windows host', () => {
     expect(encoded).toBeTruthy();
     const inner = Buffer.from(encoded as string, 'base64').toString('utf16le');
     expect(inner).toContain('docker exec');
-    expect(inner).toMatch(/sh -c 'echo [A-Za-z0-9+/=]+\|base64 -d\|sh'/);
+    const line = /docker exec 'web-1' sh -c '[^']+'/.exec(inner)?.[0] ?? '';
+    expect(commandOf(innerScriptOf(line))).toBe(payload);
     expect(inner).not.toContain('HOSTINJECTED');
     expect(r).toMatchObject({ exitCode: 0, as: 'service', account: 'service' });
     expect(String(h.audits[0].details)).toContain('docker exec web-1');
   });
 
-  it('reports a container without base64 instead of running anything on the host', async () => {
-    h.serviceResult = { stdout: '', stderr: 'sh: 1: base64: not found', exitCode: 127, timedOut: false };
-    await expect(runContainerCommand({ serverId: 'srv-1', container: 'web-1', command: 'id' }))
-      .rejects.toMatchObject({ code: 'CONTAINER_NO_BASE64' });
+  it('reports a container without base64 instead of a false success', async () => {
+    for (const stderr of ['sh: 1: base64: not found', 'sh: base64: not found', 'bash: line 1: base64: command not found']) {
+      h.serviceResult = { stdout: '', stderr, exitCode: 127, timedOut: false };
+      await expect(runContainerCommand({ serverId: 'srv-1', container: 'web-1', command: 'id' }))
+        .rejects.toMatchObject({ code: 'CONTAINER_NO_BASE64' });
+    }
     expect(h.audits[0]).toMatchObject({ action: 'server.exec', status: 'failure' });
   });
 
