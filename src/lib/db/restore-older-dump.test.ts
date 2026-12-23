@@ -1,5 +1,5 @@
 /**
- * A SQL dump holds only the tables BACKUP_TABLES had when it was taken, and it restores the schema_migrations rows of
+ * A SQL dump holds only the tables the build that made it backed up, and it restores the schema_migrations rows of
  * that time. Everything else - secrets, display sessions, package jobs, the gate tables - stays at the current shape,
  * so every migration after the dump's version runs again against tables that already have its work. That used to fail
  * on "duplicate column name: use_group_id" and every later start with it.
@@ -89,6 +89,19 @@ import { MIGRATIONS, SCHEMA_VERSION, runMigrations } from './migrations';
 
 const useDb = (db: unknown) => (rqlite as unknown as { use(next: unknown): void }).use(db);
 
+/**
+ * BACKUP_TABLES as it was before it grew (PR #278 adds the secrets, package, gate, display and transfer tables). A dump
+ * taken by an older build holds exactly this list, so these are the dumps a stuck install restored. Frozen on
+ * purpose: the current list grows, and a dump of version N does not contain a table its build did not back up.
+ */
+const PRE_278_BACKUP_TABLES = [
+  'ssh_keys', 'servers', 'dashboards', 'widgets', 'alert_rules', 'notifications', 'notification_channels',
+  'app_config', 'users', 'sessions', 'audit_log', 'host_snapshots', 'metric_rollups', 'metric_samples',
+  'custom_widgets', 'api_keys', 'permission_groups', 'permission_grants', 'server_groups', 'server_group_members',
+  'user_groups', 'api_key_groups', 'permission_definitions', 'widget_packages', 'metric_definitions',
+  'access_requests', 'task_dismissals', 'schedules', 'schedule_runs', 'notification_deliveries', 'phone_links',
+];
+
 function open(): any {
   const db = new DatabaseSync!(':memory:');
   // rqlite runs without -fk (see s6-overlay/s6-rc.d/rqlite/run), so a restore never trips a foreign key.
@@ -119,6 +132,25 @@ async function buildDatabase(upTo: number): Promise<any> {
 
 const tableNames = (db: any): string[] =>
   db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map((r: any) => r.name);
+
+/**
+ * The SQL dump of a database at `version`, taken by the real dump builder. With `tables` the builder runs with that
+ * table list instead of the current BACKUP_TABLES, which is how a dump of an older build looks.
+ */
+async function dumpAt(version: number, tables?: string[]): Promise<{ dump: string; source: any }> {
+  const source = await buildDatabase(version);
+  useDb(source);
+  const saved = tables ? BACKUP_TABLES.splice(0, BACKUP_TABLES.length, ...tables) : null;
+  try {
+    return { dump: String((await exportDatabase({ format: 'sql' })).body), source };
+  } finally {
+    if (saved) BACKUP_TABLES.splice(0, BACKUP_TABLES.length, ...saved);
+  }
+}
+
+/** The tables a dump replaces, read from its DROP TABLE lines. */
+const dumpTableNames = (dump: string): string[] =>
+  Array.from(dump.matchAll(/^DROP TABLE IF EXISTS (\w+);$/gm)).map(match => match[1]).sort();
 
 function sorted(value: unknown): unknown {
   return JSON.parse(JSON.stringify(value, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v)
@@ -249,14 +281,21 @@ beforeEach(() => {
 });
 
 describeIfSqlite('restoring a SQL dump taken before the current schema', () => {
+  it('keeps a frozen table list for the old dumps (not the growing current one)', () => {
+    // The list above is what an old dump holds. It must not follow BACKUP_TABLES when that grows (#278): a dump of
+    // version N does not contain a table its build did not back up, and this test is about restoring exactly such a
+    // dump.
+    expect(PRE_278_BACKUP_TABLES).not.toContain('secrets');
+    expect(PRE_278_BACKUP_TABLES).toContain('servers');
+    expect(new Set(PRE_278_BACKUP_TABLES).size).toBe(PRE_278_BACKUP_TABLES.length);
+  });
+
   it('is one transaction: a dump that fails halfway leaves the database as it was', async () => {
     const db = await currentDatabase();
     const before = snapshot(db);
 
     // A dump of a version-20 install, broken in the middle: without the transaction its first DROP TABLE would stay.
-    const source = await buildDatabase(20);
-    useDb(source);
-    const dump = String((await exportDatabase({ format: 'sql' })).body);
+    const { dump } = await dumpAt(20, PRE_278_BACKUP_TABLES);
     expect(dump).toMatch(/^-- Bosun SQL dump/);
     expect(dump).toContain('BEGIN TRANSACTION;');
     expect(dump.trimEnd().endsWith('COMMIT;')).toBe(true);
@@ -270,16 +309,17 @@ describeIfSqlite('restoring a SQL dump taken before the current schema', () => {
 
   it('runs the migrations after a restore of every older version, keeps the newer tables and is idempotent', async () => {
     for (let version = 1; version < SCHEMA_VERSION; version++) {
-      const source = await buildDatabase(version);
-      useDb(source);
-      const dump = String((await exportDatabase({ format: 'sql' })).body);
+      const { dump, source } = await dumpAt(version, PRE_278_BACKUP_TABLES);
 
-      // The dump holds exactly the tables of its time (the current BACKUP_TABLES it had) plus schema_migrations: a
-      // table the dump does not hold is what keeps its current shape after the restore.
-      const dumped = Array.from(dump.matchAll(/^DROP TABLE IF EXISTS (\w+);$/gm)).map(match => match[1]).sort();
-      const expected = [...BACKUP_TABLES, 'schema_migrations'].filter(t => tableNames(source).includes(t)).sort();
+      // The dump holds exactly the tables of its time (that era's BACKUP_TABLES) plus schema_migrations: a table the
+      // dump does not hold is what keeps its current shape after the restore.
+      const dumped = dumpTableNames(dump);
+      const expected = [...PRE_278_BACKUP_TABLES, 'schema_migrations']
+        .filter(t => tableNames(source).includes(t)).sort();
       expect(dumped, `at ${version}`).toEqual(expected);
-      if (version >= 37) expect(dumped, `secrets at ${version}`).not.toContain('secrets');
+      for (const table of NEWER_ROWS.map(row => row.table)) {
+        expect(dumped, `${table} at ${version}`).not.toContain(table);
+      }
 
       const db = await currentDatabase();
       useDb(db);
@@ -299,9 +339,7 @@ describeIfSqlite('restoring a SQL dump taken before the current schema', () => {
 
   it('recovers a database that failed on "duplicate column name: use_group_id"', async () => {
     // The reported state: a dump from V43 restored over the current install.
-    const source = await buildDatabase(43);
-    useDb(source);
-    const dump = String((await exportDatabase({ format: 'sql' })).body);
+    const { dump } = await dumpAt(43, PRE_278_BACKUP_TABLES);
 
     const db = await currentDatabase();
     useDb(db);
@@ -313,4 +351,32 @@ describeIfSqlite('restoring a SQL dump taken before the current schema', () => {
     expect(newerRows(db).secrets).toEqual(expectedNewerRows().secrets);
     expect(newerRows(db)['secret_standing_grants']).toEqual(expectedNewerRows()['secret_standing_grants']);
   });
+
+  it('restores a dump made with the current table list and migrates', async () => {
+    for (const version of [19, 30, 43, SCHEMA_VERSION]) {
+      const { dump, source } = await dumpAt(version);
+      const dumped = dumpTableNames(dump);
+      // The dump holds every current BACKUP_TABLE that exists at that version, plus schema_migrations.
+      const expected = Array.from(new Set([...BACKUP_TABLES, 'schema_migrations']))
+        .filter(t => tableNames(source).includes(t)).sort();
+      expect(dumped, `at ${version}`).toEqual(expected);
+
+      const db = await currentDatabase();
+      useDb(db);
+      await importDatabase(Buffer.from(dump), { replace: true });
+
+      expect(Number(db.prepare('SELECT MAX(version) FROM schema_migrations').get()['MAX(version)']), `after ${version}`).toBe(SCHEMA_VERSION);
+      expect(tableNames(db), `after ${version}`).not.toContain('container_gates');
+      // A table the dump holds was replaced by it (it has no rows for these); a table it does not hold keeps its rows:
+      // a restore never drops a table the dump does not know.
+      const found = newerRows(db);
+      for (const { table, rows } of NEWER_ROWS) {
+        expect(found[table], `${table} after ${version}`).toEqual(dumped.includes(table) ? rows.map(row => ({ missing: row })) : rows);
+      }
+
+      const before = snapshot(db);
+      await runMigrations();
+      expect(snapshot(db), `second run after ${version}`).toEqual(before);
+    }
+  }, 120_000);
 });
