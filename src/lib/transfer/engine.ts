@@ -413,15 +413,20 @@ async function preflight(state: EngineState): Promise<PreflightInfo> {
       const renamed = destinationProblems(manifest, targetName, request.to.dir, destination, manifest.kind === 'dir' ? stagingNameFor(state.opts.jobId) : undefined);
       if (renamed.length) throw new TransferPreflightError(renamed);
     } else if (request.conflict === 'overwrite') {
-      if (targetStat.kind === 'dir') {
+      const existing = targetStat.kind === 'dir' ? 'a folder'
+        : targetStat.kind === 'file' ? 'a file'
+        : targetStat.kind === 'link' ? 'a link'
+        : 'a special file';
+      if (manifest.kind === 'dir') {
+        // Whatever is already there, a folder is never replaced in place; the staging rename would refuse it only
+        // after the whole folder had been copied.
         throw new TransferPreflightError([
-          `the destination already has a folder named "${rootName}"; a folder is never replaced in place, use the rename or skip conflict policy`,
+          `the destination already has ${existing} named "${rootName}"; a folder is never replaced in place, use the rename or skip conflict policy`,
         ]);
       }
       if (targetStat.kind !== 'file') {
-        const what = targetStat.kind === 'link' ? 'a link' : 'a special file';
         throw new TransferPreflightError([
-          `the destination already has ${what} named "${rootName}"; only a regular file is replaced, use the rename or skip conflict policy`,
+          `the destination already has ${existing} named "${rootName}"; only a regular file is replaced, use the rename or skip conflict policy`,
         ]);
       }
       // An older File Manager package cannot replace a file at all, and finding that out after the bytes moved would
@@ -743,6 +748,8 @@ async function commitReplace(
     // A rename that failed may still have happened (a lost answer, a timeout). Trust the target, not the error.
     if (await targetHasVerifiedBytes(state, targetPath, entry.size, sha256)) {
       state.result.warnings.push('the rename reported an error, but the verified copy is in place at the target');
+      // The target may simply have held the same bytes already, so the temporary upload can still be there.
+      await cleanupDestinationFile(state, uploadPath, sha256, 'the leftover temporary upload');
       return true;
     }
     if (err instanceof TransferFatalError) throw err;
@@ -860,7 +867,7 @@ async function cleanupStaging(state: EngineState, staging: string, created: Arra
  * Remove the one file a failed copy wrote: the temporary upload of an overwrite, or the new target of a create.
  * The caller only passes a path this job created, so a file already at the destination is never touched.
  */
-async function cleanupDestinationFile(state: EngineState, path: string, expectedSha?: string): Promise<void> {
+async function cleanupDestinationFile(state: EngineState, path: string, expectedSha?: string, label = 'the failed destination file'): Promise<void> {
   const { destination, request } = state.opts;
   try {
     const stat = await destination.stat(path, request.to.jail);
@@ -868,16 +875,16 @@ async function cleanupDestinationFile(state: EngineState, path: string, expected
       const ref = await hashedRef(destination, path, '', request.to.jail)
         ?? (expectedSha ? { rel: '', size: stat.size, modified: stat.modified, sha256: expectedSha } : null);
       if (!ref) {
-        state.result.warnings.push(`the failed destination file could not be hashed for removal: ${path}`);
+        state.result.warnings.push(`${label} could not be hashed for removal: ${path}`);
       } else {
         const result = await destination.deleteVerified(path, [ref], [], request.to.jail);
         if (result.failed.length || result.skipped.length) {
-          state.result.warnings.push(`the failed destination file could not be removed: ${path}`);
+          state.result.warnings.push(`${label} could not be removed: ${path}`);
         }
       }
     }
   } catch (err) {
-    state.result.warnings.push(`the failed destination file could not be removed: ${messageOf(err)}`);
+    state.result.warnings.push(`${label} could not be removed: ${messageOf(err)}`);
   }
 }
 

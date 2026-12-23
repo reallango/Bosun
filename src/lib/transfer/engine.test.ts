@@ -307,6 +307,20 @@ describe('cross-server transfer engine', () => {
     expect(Array.from(destination.nodes.keys()).filter(key => key.includes('.bosun-transfer-'))).toEqual([]);
   });
 
+  it('refuses a whole folder move over an existing file with overwrite, before staging anything', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/data': 'a file' } },
+    );
+    const outcome = await run(source, destination, { mode: 'move', conflict: 'overwrite' });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.result.failed[0].reason).toContain('the destination already has a file named "data"');
+    expect(outcome.result.failed[0].reason).toContain('never replaced in place');
+    expect(destination.calls.mkdir).toBe(0);
+    expect(source.calls.openDownload).toBe(0);
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
+  });
+
   it('refuses a whole folder move to an existing folder with overwrite', async () => {
     const { source, destination } = pair({ initial: { '/data/a.txt': 'a' } }, { initial: { '/dest': { kind: 'dir' }, '/dest/data': { kind: 'dir' }, '/dest/data/old.txt': 'old' } });
     const outcome = await run(source, destination, { conflict: 'overwrite' });
@@ -533,6 +547,32 @@ describe('cross-server transfer engine', () => {
     expect(file(destination, '/dest/a.txt')).toBe('new bytes');
     expect(outcome.result.warnings.join(' ')).toContain('the rename reported an error, but the verified copy is in place');
     expect(tempFiles(destination)).toEqual([]);
+  });
+
+  it('removes the temporary upload when a failed rename finds the target already holds the verified bytes', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'same bytes' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'same bytes' }, fail: { rename: true } },
+    );
+    const outcome = await run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.warnings.join(' ')).toContain('the rename reported an error, but the verified copy is in place');
+    expect(tempFiles(destination)).toEqual([]);
+    expect(destination.deletes).toEqual([
+      { base: expect.stringContaining('/.bosun-transfer-'), files: [expect.objectContaining({ rel: '', size: 10 })], dirs: [] },
+    ]);
+    expect(file(destination, '/dest/a.txt')).toBe('same bytes');
+  });
+
+  it('warns but stays done when the leftover temporary upload cannot be removed', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'same bytes' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'same bytes' }, fail: { rename: true, delete: true } },
+    );
+    const outcome = await run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.warnings.join(' ')).toContain('the leftover temporary upload could not be removed');
+    expect(tempFiles(destination)).toHaveLength(1);
   });
 
   it('refuses an overwrite whose target is a link before any byte', async () => {
