@@ -570,8 +570,10 @@ Permission groups are included in backups.
 
 **Users** (Settings → Users, admins): create accounts, change their level, disable
 them (signed-in sessions stop within 30 s), or reset their password. The last active
-admin cannot be demoted or disabled. Everyone manages their own profile, password and
-two-step verification under **My Account**.
+admin cannot be demoted or disabled. Deleting a user revokes the API keys that user
+created. Keys with no recorded creator (from older versions) are left alone, so review
+and revoke any that should no longer work under Settings → API Access. Everyone manages
+their own profile, password and two-step verification under **My Account**.
 
 **API keys** (Settings → API Access, admins) let scripts and AI agents use the API
 without a browser session, for example to give an assistant read-only or
@@ -582,7 +584,9 @@ curl -H "Authorization: Bearer bosun_..." http://<host>:3042/api/servers
 ```
 
 The key is shown once; only its hash is stored. Keys can expire and be revoked, and
-are limited to 300 requests per minute. Keys never reach the web UI, terminals,
+are limited to 300 requests per minute. A key never holds more than the person who
+created it holds now: demoting them lowers the key, and deleting them revokes the keys
+they created. Keys never reach the web UI, terminals,
 user and key management, or cluster management (join codes contain the cluster
 secrets), whatever their level. The API Access page lists the endpoints per level.
 

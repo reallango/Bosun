@@ -801,8 +801,9 @@ export function restTools(): CatalogTool[] {
     }),
     def({
       name: 'user_delete', title: 'Delete a user', method: 'DELETE', route: 'users/[userId]',
-      path: { userId: 'user_id' }, destructive: true, confirmText: 'The account and its sessions are removed.',
-      description: 'Delete a user. Full access only (a Full access API key or a signed-in user). Requires confirm: true.',
+      path: { userId: 'user_id' }, destructive: true,
+      confirmText: 'The account and its sessions are removed, and the API keys it created are revoked.',
+      description: 'Delete a user and revoke the API keys they created. Full access only (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { user_id: ID('User') }, required: ['user_id'],
     }),
     def({

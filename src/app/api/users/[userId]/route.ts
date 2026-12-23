@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
+import { invalidateApiKeyCache } from '@/lib/auth/api-key-auth';
 import { hashPassword } from '@/lib/auth/password';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
+import { invalidatePermissionCache } from '@/lib/permissions/store';
 import {
   checkLastLocalAdmin, checkUserChange, validateDisplayName, validateEmail, validatePassword, validateRole,
   type LocalAdminGuardUser, type UserForGuard,
@@ -140,16 +142,23 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     }
 
     // Explicit cleanup: does not rely on SQLite foreign-key enforcement.
+    // Keys created by this user are revoked, not orphaned: a key with no creator keeps its own level, so setting
+    // created_by = NULL would let a key that was capped or blocked by this user come back at full strength.
     await rqlite.executeBatch([
       { sql: 'DELETE FROM sessions WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM password_resets WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM mfa_challenges WHERE user_id = ?', params: [userId] },
-      { sql: 'UPDATE api_keys SET created_by = NULL WHERE created_by = ?', params: [userId] },
+      { sql: 'UPDATE api_keys SET revoked_at = ? WHERE created_by = ? AND revoked_at IS NULL',
+        params: [new Date().toISOString(), userId] },
+      { sql: 'DELETE FROM api_key_groups WHERE api_key_id IN (SELECT id FROM api_keys WHERE created_by = ?)',
+        params: [userId] },
       { sql: 'DELETE FROM user_groups WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM oidc_identities WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM users WHERE id = ?', params: [userId] },
     ], { transaction: true });
     invalidateUserStatus();
+    invalidateApiKeyCache();
+    invalidatePermissionCache();
     await logAudit({
       userId: auth.userId, action: AuditActions.USER_DELETE, category: 'user', status: 'success',
       details: `Deleted ${target.username} (${roleLabel(target.role)})`, ipAddress: clientIp(request) ?? undefined,
