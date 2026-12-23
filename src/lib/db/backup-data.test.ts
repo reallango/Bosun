@@ -72,7 +72,7 @@ import {
   importDatabase,
   type BackupDocument,
 } from './backup';
-import { MIGRATIONS, runMigrations } from './migrations';
+import { runMigrations } from './migrations';
 
 const REDACTED = '__REDACTED__';
 
@@ -145,11 +145,13 @@ function seed(): void {
 }
 
 describeIfSqlite('backup table coverage', () => {
-  it('classifies every schema table in BACKUP_TABLES or EXCLUDED_TABLES', () => {
-    const db = new DatabaseSync!(':memory:');
-    db.exec('PRAGMA foreign_keys = OFF');
-    for (const migration of MIGRATIONS) for (const statement of migration.statements) db.exec(statement);
-    const schemaTables: string[] = db.prepare(
+  it('classifies every schema table in BACKUP_TABLES or EXCLUDED_TABLES', async () => {
+    // Build the schema the way the runner does: a migration's data step can drop or rebuild a table
+    // (V26 moves the old container_gates into a data step when an old dump is restored), so running only
+    // migration.statements would leave tables the real schema no longer has.
+    freshDb();
+    await runMigrations();
+    const schemaTables: string[] = state.db.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     ).all().map((row: any) => String(row.name));
 
