@@ -209,6 +209,7 @@ file_mode() { stat_read '%a' '%Lp' "$1"; }
 file_owner() { stat_read '%U' '%Su' "$1"; }
 file_group() { stat_read '%G' '%Sg' "$1"; }
 file_dev() { stat_read '%d' '%d' "$1"; }
+file_inode() { stat_read '%d:%i' '%d:%i' "$1"; }
 file_nlink() { stat_read '%h' '%l' "$1"; }
 
 # Result values for the JSON. A read that still fails becomes 0 (numbers) or "" (text) and records a warning, so a
@@ -386,6 +387,74 @@ refuse_destructive() {
   fi
   return 0
 }
+
+# Refuse a destination that would replace the source itself: the same item, an ancestor of it (the destination
+# contains the source), a path inside it, or another name for the same file. A real path catches a symlinked parent
+# and a symlink to the source; the device and inode catch a hard link. Call before anything is removed.
+refuse_self_replace() { # $1 source, $2 destination, $3 verb for the message
+  _s=$1; _d=$2; _v=${3:-changed}
+  _rs=$(real_path "$_s"); [ -n "$_rs" ] || _rs=$_s
+  _rd=$(real_path "$_d"); [ -n "$_rd" ] || _rd=$_d
+  case "$_rs" in //*) _rs=${_rs#/} ;; esac
+  case "$_rd" in //*) _rd=${_rd#/} ;; esac
+  if [ "$_rs" = "$_rd" ]; then ERR="the destination is the same file as the source"; return 1; fi
+  case "$_rs" in "$_rd"/*) ERR="the destination contains the item being $_v"; return 1 ;; esac
+  case "$_rd" in "$_rs"/*) ERR="a folder cannot be $_v into itself"; return 1 ;; esac
+  if [ -e "$_d" ] || [ -L "$_d" ]; then
+    _is=$(file_inode "$_s"); _id=$(file_inode "$_d")
+    if [ -n "$_is" ] && [ "$_is" = "$_id" ]; then ERR="the destination is the same file as the source"; return 1; fi
+  fi
+  return 0
+}
+
+# Replace an existing destination without ever losing it. The old item is renamed aside in its own folder, the new
+# one takes its place, and the aside copy is deleted only once the replacement is in place. A failure, a signal or a
+# partial cross-device copy restores the old item instead, so the person is never left with neither.
+REPLACE_ASIDE=
+REPLACE_DEST=
+
+replace_aside_name() { # $1 destination; sets REPLACE_ASIDE to a free sibling name
+  _dir=${1%/*}
+  [ -n "$_dir" ] || _dir=/
+  _i=0
+  while [ "$_i" -lt 100 ]; do
+    _i=$((_i + 1))
+    _cand="$_dir/.bosun-replace.$$.$_i"
+    if [ ! -e "$_cand" ] && [ ! -L "$_cand" ]; then REPLACE_ASIDE=$_cand; return 0; fi
+  done
+  ERR="cannot replace the destination"
+  return 1
+}
+
+replace_begin() { # $1 existing destination
+  replace_aside_name "$1" || return 1
+  REPLACE_DEST=$1
+  if ! priv mv -- "$1" "$REPLACE_ASIDE"; then
+    REPLACE_ASIDE=
+    ERR="cannot replace the destination"
+    return 1
+  fi
+  return 0
+}
+
+replace_commit() {
+  [ -n "$REPLACE_ASIDE" ] || return 0
+  _a=$REPLACE_ASIDE
+  REPLACE_ASIDE=
+  if [ -d "$_a" ] && [ ! -L "$_a" ]; then priv rm -rf -- "$_a" || true
+  else priv rm -f -- "$_a" || true
+  fi
+}
+
+replace_restore() {
+  [ -n "$REPLACE_ASIDE" ] || return 0
+  _a=$REPLACE_ASIDE; _d=$REPLACE_DEST
+  REPLACE_ASIDE=
+  if [ -e "$_d" ] || [ -L "$_d" ]; then priv rm -rf -- "$_d" >/dev/null 2>&1 || true; fi
+  priv mv -- "$_a" "$_d" >/dev/null 2>&1 || true
+}
+
+replace_trap() { trap 'replace_restore; exit 1' 1 2 15; trap 'replace_restore' 0; }
 
 # True when the caller sent one source path (`path`), rather than the newline-separated `paths` list. A single path may
 # contain a newline itself, so the scripts use this instead of trying to split `paths`.

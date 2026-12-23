@@ -6,6 +6,7 @@
 # <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
+replace_trap
 to=${BOSUN_PARAM_to:-}
 overwrite=${BOSUN_PARAM_overwrite:-false}
 conflict=${BOSUN_PARAM_conflict:-}
@@ -24,7 +25,7 @@ move_one() {
   dest=$CHECKED
   [ "$src" = "$dest" ] && return 0
   refuse_mixed_views "$src" "$dest" || die "$ERR"
-  case "$dest" in "$src"/*) die "a folder cannot be moved into itself" ;; esac
+  refuse_self_replace "$src" "$dest" moved || die "$ERR"
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ "$conflict" = skip ]; then return 0; fi
     if [ "$conflict" = keepboth ]; then
@@ -33,11 +34,13 @@ move_one() {
     else
       [ "$overwrite" = true ] || die "exists"
     fi
-    if [ -d "$dest" ] && [ ! -L "$dest" ]; then priv rm -rf -- "$dest" || die "cannot replace the destination"
-    else priv rm -f -- "$dest" || die "cannot replace the destination"
-    fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then replace_begin "$dest" || die "$ERR"; fi
   fi
-  priv mv -- "$src" "$dest" || die "cannot move $src"
+  if ! priv mv -- "$src" "$dest"; then
+    replace_restore
+    die "cannot move $src"
+  fi
+  replace_commit
   touched_add "$dest"
   n=$((n + 1))
 }

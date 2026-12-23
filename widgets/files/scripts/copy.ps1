@@ -19,12 +19,17 @@ try {
   $count = 0
   $failed = 0
   foreach ($line in $sources) {
+    $aside = $null
+    $placed = $false
+    $dest = $null
+    $touchedBefore = $touched.Count
+    $skippedBefore = $skipped.Count
     try {
       $src = Resolve-BosunItemPath $line $jail
       $name = Get-BosunLeafName $src
       $dest = Resolve-BosunDestPath (Join-BosunPath $folder $name) $jail
       if ([string]::Equals($src, $dest, [StringComparison]::OrdinalIgnoreCase)) { throw 'an item cannot be copied onto itself' }
-      if (Test-BosunInJail $dest $src) { throw 'a folder cannot be copied into itself' }
+      Refuse-BosunSelfReplace $src $dest 'copied'
       if (Test-BosunExists $dest) {
         if ($conflict -eq 'skip') { continue }
         if ($conflict -eq 'keepboth' -or $conflict -eq 'rename') {
@@ -33,23 +38,32 @@ try {
         } else {
           if (-not $overwrite) { throw 'exists' }
         }
-        if (Test-BosunExists $dest) { Remove-BosunItem $dest -Recursive -ForceReadOnly:$force }
       }
       if (Test-BosunLink $src) {
         [void]$skipped.Add([ordered]@{ path = $src; reason = 'link (not copied)' })
         continue
       }
+      if (Test-BosunExists $dest) { $aside = Move-BosunDestAside $dest }
       if (Test-BosunIsDir $src) {
         $fails = Copy-BosunTree -Source $src -Destination $dest -Skipped $skipped -Touched $touched -Results $results -ForceReadOnly:$force
-        if ($fails -gt 0) { $failed++ } else { $count++ }
+        if ($fails -gt 0) { throw 'some items could not be copied' }
+        $count++
       } else {
         Copy-BosunFileTo $src $dest -ForceReadOnly:$force
         [void]$touched.Add($dest)
         $count++
       }
+      $placed = $true
     } catch {
       $failed++
+      if ($touched.Count -gt $touchedBefore) { $touched.RemoveRange($touchedBefore, $touched.Count - $touchedBefore) }
+      if ($skipped.Count -gt $skippedBefore) { $skipped.RemoveRange($skippedBefore, $skipped.Count - $skippedBefore) }
       [void]$results.Add([ordered]@{ path = $line; ok = $false; error = (Get-BosunWriteError (Get-BosunInnerError $_)) })
+    } finally {
+      if ($null -ne $aside) {
+        if ($placed) { Remove-BosunDestAside $aside -ForceReadOnly:$force }
+        else { Restore-BosunDest $aside $dest -ForceReadOnly:$force }
+      }
     }
   }
 

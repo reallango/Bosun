@@ -6,6 +6,7 @@
 # <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
+replace_trap
 to=${BOSUN_PARAM_to:-}
 overwrite=${BOSUN_PARAM_overwrite:-false}
 conflict=${BOSUN_PARAM_conflict:-}
@@ -23,7 +24,7 @@ copy_one() {
   dest=$CHECKED
   [ "$src" = "$dest" ] && die "an item cannot be copied onto itself"
   refuse_mixed_views "$src" "$dest" || die "$ERR"
-  case "$dest" in "$src"/*) die "a folder cannot be copied into itself" ;; esac
+  refuse_self_replace "$src" "$dest" copied || die "$ERR"
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ "$conflict" = skip ]; then return 0; fi
     if [ "$conflict" = keepboth ]; then
@@ -32,11 +33,13 @@ copy_one() {
     else
       [ "$overwrite" = true ] || die "exists"
     fi
-    if [ -d "$dest" ] && [ ! -L "$dest" ]; then priv rm -rf -- "$dest" || die "cannot replace the destination"
-    else priv rm -f -- "$dest" || die "cannot replace the destination"
-    fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then replace_begin "$dest" || die "$ERR"; fi
   fi
-  priv cp -a -- "$src" "$dest" || die "cannot copy $src"
+  if ! priv cp -a -- "$src" "$dest"; then
+    replace_restore
+    die "cannot copy $src"
+  fi
+  replace_commit
   touched_add "$dest"
   n=$((n + 1))
 }

@@ -67,13 +67,18 @@ try {
   $count = 0
   $failed = 0
   foreach ($line in $sources) {
+    $aside = $null
+    $placed = $false
+    $dest = $null
+    $touchedBefore = $touched.Count
+    $skippedBefore = $skipped.Count
     try {
       $src = Resolve-BosunItemPath $line $jail
       Refuse-BosunDestructive $src $jail
       $name = Get-BosunLeafName $src
       $dest = Resolve-BosunDestPath (Join-BosunPath $folder $name) $jail
       if ([string]::Equals($src, $dest, [StringComparison]::OrdinalIgnoreCase)) { continue }
-      if (Test-BosunInJail $dest $src) { throw 'a folder cannot be moved into itself' }
+      Refuse-BosunSelfReplace $src $dest 'moved'
       if (Test-BosunExists $dest) {
         if ($conflict -eq 'skip') { continue }
         if ($conflict -eq 'keepboth' -or $conflict -eq 'rename') {
@@ -82,7 +87,7 @@ try {
         } else {
           if (-not $overwrite) { throw 'exists' }
         }
-        if (Test-BosunExists $dest) { Remove-BosunItem $dest -Recursive -ForceReadOnly:$force }
+        if (Test-BosunExists $dest) { $aside = Move-BosunDestAside $dest }
       }
       try {
         Move-BosunPath $src $dest
@@ -91,11 +96,19 @@ try {
         if (Test-BosunCrossDevice $ex) { Move-BosunAcrossVolumes -Source $src -Destination $dest -Skipped $skipped -Touched $touched -Results $results -ForceReadOnly:$force }
         else { throw ('cannot move ' + $src + ': ' + (Get-BosunWriteError $ex)) }
       }
+      $placed = $true
       [void]$touched.Add($dest)
       $count++
     } catch {
       $failed++
+      if ($touched.Count -gt $touchedBefore) { $touched.RemoveRange($touchedBefore, $touched.Count - $touchedBefore) }
+      if ($skipped.Count -gt $skippedBefore) { $skipped.RemoveRange($skippedBefore, $skipped.Count - $skippedBefore) }
       [void]$results.Add([ordered]@{ path = $line; ok = $false; error = (Get-BosunWriteError (Get-BosunInnerError $_)) })
+    } finally {
+      if ($null -ne $aside) {
+        if ($placed) { Remove-BosunDestAside $aside -ForceReadOnly:$force }
+        else { Restore-BosunDest $aside $dest -ForceReadOnly:$force }
+      }
     }
   }
 
