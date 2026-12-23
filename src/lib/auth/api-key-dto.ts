@@ -11,6 +11,8 @@ export interface ApiKeyDto {
   role: string;
   created_by: string | null;
   created_by_username: string | null;
+  /** True when the creator is gone: the key was orphaned by a user deletion before keys were revoked. */
+  creator_deleted: boolean;
   created_at: string | null;
   last_used_at: string | null;
   last_used_ip: string | null;
@@ -31,6 +33,7 @@ export function toApiKeyDto(row: Record<string, unknown>, now = Date.now()): Api
     role: String(row.role),
     created_by: str(row.created_by),
     created_by_username: str(row.created_by_username),
+    creator_deleted: str(row.created_by) === null,
     created_at: str(row.created_at),
     last_used_at: str(row.last_used_at),
     last_used_ip: str(row.last_used_ip),

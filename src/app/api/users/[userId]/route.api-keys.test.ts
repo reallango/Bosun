@@ -14,12 +14,14 @@ const state = vi.hoisted(() => {
     apiKeys: FakeApiKey[] = [];
     keyGroups: FakeKeyGroup[] = [];
     statements: { sql: string; params: unknown[] }[] = [];
+    audits: { action: string; details?: string }[] = [];
 
     reset(): void {
       this.users = [];
       this.apiKeys = [];
       this.keyGroups = [];
       this.statements = [];
+      this.audits = [];
     }
 
     async query(sql: string, params: unknown[] = []) {
@@ -37,6 +39,11 @@ const state = vi.hoisted(() => {
         const row = this.apiKeys.find(k => k.key_prefix === String(params[0]));
         return ok(['id', 'name', 'key_hash', 'role', 'expires_at', 'revoked_at', 'created_by'],
           row ? [[row.id, row.name, row.key_hash, row.role, row.expires_at, row.revoked_at, row.created_by]] : []);
+      }
+      if (/SELECT id, name, role, revoked_at, expires_at, created_by FROM api_keys WHERE id = \?/.test(sql)) {
+        const row = this.apiKeys.find(k => k.id === String(params[0]));
+        return ok(['id', 'name', 'role', 'revoked_at', 'expires_at', 'created_by'],
+          row ? [[row.id, row.name, row.role, row.revoked_at, row.expires_at, row.created_by]] : []);
       }
       return ok([], []);
     }
@@ -96,13 +103,14 @@ vi.mock('@/lib/auth/oidc/settings', () => ({
 }));
 vi.mock('@/lib/audit/logger', async () => {
   const actual = await vi.importActual<typeof import('@/lib/audit/logger')>('@/lib/audit/logger');
-  return { ...actual, logAudit: async () => undefined };
+  return { ...actual, logAudit: async (entry: { action: string; details?: string }) => { state.db.audits.push(entry); } };
 });
 
 import { DELETE } from './route';
 import { authenticateApiKey, invalidateApiKeyCache } from '@/lib/auth/api-key-auth';
 import { generateApiKey } from '@/lib/auth/api-keys';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
+import { requesterPayload } from '@/lib/access/requester';
 
 const db = () => state.db;
 const params = (userId: string) => ({ params: Promise.resolve({ userId }) });
@@ -197,6 +205,31 @@ describe('deleting a user', () => {
     const legacyAuth = await auth(legacy.full);
     expect(legacyAuth.ok).toBe(true);
     if (legacyAuth.ok) expect(legacyAuth.payload.role).toBe('viewer');
+  });
+
+  it('leaves no principal behind for an access request or schedule made by the deleted user\'s key', async () => {
+    user('actor', 'admin');
+    user('owner', 'operator');
+    const key1 = key('owner', 'admin');
+    expect((await auth(key1.full)).ok).toBe(true);
+
+    expect((await DELETE(request(), params('owner'))).status).toBe(200);
+    invalidateUserStatus();
+    await expect(requesterPayload('api_key', key1.id)).resolves.toBeNull();
+  });
+
+  it('reports how many keys it revoked in the response and the audit entry', async () => {
+    user('actor', 'admin');
+    user('owner', 'operator');
+    key('owner', 'operator', 'one');
+    key('owner', 'viewer', 'two');
+    key('actor', 'admin', 'somebody-else');
+    key(null, 'viewer', 'legacy');
+
+    const res = await DELETE(request(), params('owner'));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ data: { success: true, apiKeysRevoked: 2 } });
+    expect(db().audits.find(a => a.action === 'user.delete')?.details).toContain('API keys revoked: 2');
   });
 
   it('refreshes the key cache so a recreated account cannot revive the key', async () => {

@@ -17,6 +17,9 @@ export async function register() {
     const { startWhenDatabaseReady } = await import('@/lib/db/start-when-ready');
     // Retries the initialisation until it works, then starts the engines once (a failed first attempt used to leave them off).
     void startWhenDatabaseReady(ensureDatabase, async () => {
+        // API keys whose creator was deleted before user deletion revoked keys (lib/auth/api-key-orphans.ts).
+        const { warnAboutApiKeysWithoutCreator } = await import('@/lib/auth/api-key-orphans');
+        await warnAboutApiKeysWithoutCreator().catch(err => console.warn('[boot] checking API keys without a creator failed:', err));
         // Every node keeps the packages' files on its own disk, written from the database (see lib/widgets/materialize.ts).
         const { startPackageFileSync } = await import('@/lib/widgets/materialize-db');
         startPackageFileSync();

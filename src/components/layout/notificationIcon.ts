@@ -12,6 +12,7 @@ export const KIND_ICON: Record<string, { icon: typeof Info; className: string }>
   widget_update: { icon: PackagePlus, className: 'text-primary' },
   widget_upgraded: { icon: PackageCheck, className: 'text-success' },
   access_request: { icon: KeyRound, className: 'text-warning' },
+  api_key_orphan: { icon: KeyRound, className: 'text-warning' },
 };
 
 export function notificationIcon(kind: string, type: string) {
