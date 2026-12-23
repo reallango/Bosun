@@ -1530,6 +1530,12 @@ export async function getCurrentVersion(): Promise<number> {
 
 /** `ALTER TABLE <table> ADD COLUMN <column>`; both names are plain identifiers in these migrations. */
 const ADD_COLUMN = /^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?["'`[]?(\w+)["'`\]]?\s+ADD\s+(?:COLUMN\s+)?["'`[]?(\w+)/i;
+/** `CREATE TABLE [IF NOT EXISTS] <table>`; group 1 is the IF NOT EXISTS clause, group 2 the table. */
+const CREATE_TABLE = /^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?["'`[]?(\w+)/i;
+/** `ALTER TABLE <old> RENAME TO <new>`. */
+const RENAME_TABLE = /^\s*ALTER\s+TABLE\s+["'`[]?(\w+)["'`\]]?\s+RENAME\s+TO\s+["'`[]?(\w+)/i;
+/** `DROP TABLE [IF EXISTS] <table>`. */
+const DROP_TABLE = /^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?["'`[]?(\w+)/i;
 
 /** Columns of a table, or null when the table does not exist. */
 async function tableColumns(table: string): Promise<Set<string> | null> {
@@ -1545,31 +1551,78 @@ async function tableColumns(table: string): Promise<Set<string> | null> {
  * every later start with it, so such a statement is dropped when the column is already there. A table a later
  * migration has since dropped or renamed has nothing left to alter either.
  *
+ * The columns are read before the batch runs, so a table the batch itself creates (or renames to) is not in the schema
+ * yet: for those the ALTER is always kept, or its column would silently be missing from every fresh install. A
+ * `CREATE TABLE IF NOT EXISTS` may be a no-op on an existing table, so there the current columns still decide.
+ *
  * (The other statement kinds are already re-run safe: CREATE ... IF NOT EXISTS, CREATE INDEX IF NOT EXISTS, INSERT OR
  * IGNORE seeds, data steps that skip rows already in their new shape, and table rebuilds, which only run when the
  * table they rebuild is older than them - a table the dump replaced.)
  */
-async function skipAppliedAddColumns(statements: MigrationStatement[]): Promise<MigrationStatement[]> {
+export async function skipAppliedAddColumns(
+    statements: MigrationStatement[],
+    columnsOf: (table: string) => Promise<Set<string> | null> = tableColumns,
+): Promise<MigrationStatement[]> {
     const columns = new Map<string, Set<string> | null>();
+    /** Tables an earlier statement of this batch makes: true when the batch certainly creates it, false for IF NOT EXISTS. */
+    const made = new Map<string, boolean>();
+    const dropped = new Set<string>();
+    const known = async (table: string) => {
+        if (!columns.has(table)) columns.set(table, await columnsOf(table));
+        return columns.get(table)!;
+    };
     const kept: MigrationStatement[] = [];
     for (const statement of statements) {
+        const create = CREATE_TABLE.exec(statement.sql);
+        if (create) {
+            made.set(create[2], !create[1] || dropped.has(create[2]));
+            columns.delete(create[2]);
+            kept.push(statement);
+            continue;
+        }
+        const rename = RENAME_TABLE.exec(statement.sql);
+        if (rename) {
+            made.set(rename[2], true);
+            columns.delete(rename[1]);
+            columns.delete(rename[2]);
+            dropped.delete(rename[2]);
+            kept.push(statement);
+            continue;
+        }
+        const drop = DROP_TABLE.exec(statement.sql);
+        if (drop) {
+            made.delete(drop[1]);
+            dropped.add(drop[1]);
+            columns.delete(drop[1]);
+            kept.push(statement);
+            continue;
+        }
         const target = ADD_COLUMN.exec(statement.sql);
         if (!target) {
             kept.push(statement);
             continue;
         }
         const [, table, column] = target;
-        if (!columns.has(table)) columns.set(table, await tableColumns(table));
-        const known = columns.get(table)!;
-        if (known === null) {
+        const madeHere = made.get(table);
+        if (madeHere === true) {
+            kept.push(statement);
+            continue;
+        }
+        const current = await known(table);
+        if (madeHere === false && current === null) {
+            // CREATE TABLE IF NOT EXISTS makes it in this batch, and the columns read now do not know it yet.
+            kept.push(statement);
+            continue;
+        }
+        if (current === null) {
             console.log(`[db] skipping "${statement.sql.trim()}": table ${table} no longer exists`);
             continue;
         }
-        if (known.has(column)) {
+        if (current.has(column)) {
             console.log(`[db] skipping "${statement.sql.trim()}": ${table}.${column} already exists`);
             continue;
         }
-        known.add(column);
+        current.add(column);
         kept.push(statement);
     }
     return kept;

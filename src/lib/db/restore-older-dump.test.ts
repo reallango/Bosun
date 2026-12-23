@@ -71,6 +71,26 @@ vi.mock('@/lib/db/rqlite-client', () => {
         throw new Error(`rqlite load failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
+    // Mirrors rqlite /db/backup: the whole database as a SQL dump, which /db/load puts back (the restore path takes one
+    // before it writes and loads it back when something fails).
+    async backup() {
+      const literal = (v: unknown) => (v === null || v === undefined ? 'NULL'
+        : typeof v === 'number' || typeof v === 'bigint' ? String(v)
+          : `'${String(v).replace(/'/g, "''")}'`);
+      const lines = ['BEGIN TRANSACTION;'];
+      for (const table of db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()) {
+        lines.push(`DROP TABLE IF EXISTS ${table.name};`, `${table.sql};`);
+        for (const row of db.prepare(`SELECT * FROM "${table.name}"`).all()) {
+          const cols = Object.keys(row);
+          lines.push(`INSERT INTO ${table.name} (${cols.join(', ')}) VALUES (${cols.map((c: string) => literal(row[c])).join(', ')});`);
+        }
+      }
+      for (const index of db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name").all()) {
+        lines.push(`${index.sql};`);
+      }
+      lines.push('COMMIT;');
+      return new TextEncoder().encode(lines.join('\n'));
+    },
   };
   return {
     rqlite: client,
@@ -85,7 +105,7 @@ vi.mock('@/lib/permissions/store', () => ({ invalidatePermissionCache: () => {} 
 
 import { rqlite } from '@/lib/db/rqlite-client';
 import { BACKUP_TABLES, exportDatabase, importDatabase } from './backup';
-import { MIGRATIONS, SCHEMA_VERSION, runMigrations } from './migrations';
+import { MIGRATIONS, SCHEMA_VERSION, runMigrations, skipAppliedAddColumns } from './migrations';
 
 const selectDb = (db: unknown) => (rqlite as unknown as { use(next: unknown): void }).use(db);
 
@@ -279,6 +299,71 @@ async function currentDatabase(): Promise<any> {
 
 beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
+});
+
+/** Tables, their columns and their indexes - what a migration is allowed to change. */
+function schemaOf(db: any): unknown {
+  return sorted(tableNames(db).sort().map(table => ({
+    table,
+    sql: db.prepare('SELECT sql FROM sqlite_master WHERE type = ? AND name = ?').get('table', table).sql,
+    columns: db.prepare(`PRAGMA table_info(${table})`).all().map((c: any) => `${c.name} ${c.type} ${c.notnull} ${c.dflt_value}`),
+    indexes: db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? ORDER BY name").all(table),
+  })));
+}
+
+describeIfSqlite('the ADD COLUMN skipping', () => {
+  it('gives a fresh install exactly the schema it has without the skipping', async () => {
+    const skipped = open();
+    selectDb(skipped);
+    await runMigrations();
+    // buildDatabase() runs the statements of every migration as they are, i.e. with nothing skipped.
+    const plain = await buildDatabase(SCHEMA_VERSION);
+    expect(schemaOf(skipped)).toEqual(schemaOf(plain));
+  });
+
+  it('keeps an ADD COLUMN for a table the same batch creates or renames to', async () => {
+    // The columns are read before the batch runs, so a table this batch creates is not there yet: skipping would drop
+    // the column from every fresh install.
+    const columns = new Map<string, Set<string>>([
+      ['older', new Set(['a', 'b'])],
+      ['older_kept', new Set(['a', 'b'])],
+    ]);
+    const lookup = async (table: string) => columns.get(table) ?? null;
+    const kept = await skipAppliedAddColumns([
+      { sql: 'CREATE TABLE brand_new (a TEXT)' },
+      { sql: 'ALTER TABLE brand_new ADD COLUMN b TEXT' },
+      { sql: 'CREATE TABLE IF NOT EXISTS missing (a TEXT)' },
+      { sql: 'ALTER TABLE missing ADD COLUMN b TEXT' },
+      { sql: 'CREATE TABLE rebuild_v1 (a TEXT)' },
+      { sql: 'DROP TABLE older' },
+      { sql: 'ALTER TABLE rebuild_v1 RENAME TO older' },
+      { sql: 'ALTER TABLE older ADD COLUMN b TEXT' },
+      // IF NOT EXISTS on a table that is already there: the current columns still decide, so a re-run stays safe.
+      { sql: 'CREATE TABLE IF NOT EXISTS older_kept (a TEXT)' },
+      { sql: 'ALTER TABLE older_kept ADD COLUMN b TEXT' },
+    ], lookup);
+    expect(kept.map(s => s.sql)).toEqual([
+      'CREATE TABLE brand_new (a TEXT)',
+      'ALTER TABLE brand_new ADD COLUMN b TEXT',
+      'CREATE TABLE IF NOT EXISTS missing (a TEXT)',
+      'ALTER TABLE missing ADD COLUMN b TEXT',
+      'CREATE TABLE rebuild_v1 (a TEXT)',
+      'DROP TABLE older',
+      'ALTER TABLE rebuild_v1 RENAME TO older',
+      'ALTER TABLE older ADD COLUMN b TEXT',
+      'CREATE TABLE IF NOT EXISTS older_kept (a TEXT)',
+    ]);
+  });
+
+  it('still skips an ADD COLUMN whose table is gone or whose column is there', async () => {
+    const lookup = async (table: string) => (table === 'gone' ? null : new Set(['a', 'b']));
+    const kept = await skipAppliedAddColumns([
+      { sql: 'ALTER TABLE gone ADD COLUMN c TEXT' },
+      { sql: 'ALTER TABLE there ADD COLUMN b TEXT' },
+      { sql: 'ALTER TABLE there ADD COLUMN c TEXT' },
+    ], lookup);
+    expect(kept.map(s => s.sql)).toEqual(['ALTER TABLE there ADD COLUMN c TEXT']);
+  });
 });
 
 describeIfSqlite('restoring a SQL dump taken before the current schema', () => {

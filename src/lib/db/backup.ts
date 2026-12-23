@@ -287,33 +287,113 @@ export function detectFormat(data: Uint8Array): BackupFormat {
 }
 
 /**
- * Restore a backup previously produced by {@link exportDatabase}.
- *
- * `sqlite`/`sql` are handed to rqlite's `/db/load`, which replaces the entire
- * database - the caller is responsible for confirming that with the user.
- * `json` is merged row-by-row and only touches tables present in the document.
+ * The SQL statements of a dump, comments and blank lines removed. A `;` or `--` inside a quoted value must not split a
+ * statement or hide the rest of it, so the scanner follows quotes (a doubled quote stays inside the string).
  */
-export async function importDatabase(
-  data: Uint8Array,
-  options: ImportOptions = {},
-): Promise<ImportResult> {
-  const format = detectFormat(data);
-  const warnings: string[] = [];
-
-  // sqlite/sql restore through rqlite /db/load, so they need the explicit replace flag (the route's contract). A .sqlite
-  // file replaces the database; a SQL dump replaces the tables it holds and leaves every other table - secrets, display
-  // sessions, the gate and transfer tables - exactly as it is, while its schema_migrations says an older version. The
-  // run below brings the schema up from there; it tolerates tables that are already newer than that version.
-  // The load itself is one transaction (the dump opens it), so a failure changes nothing.
-  if (format === 'sqlite' || format === 'sql') {
-    if (!options.replace) throw new Error(`A ${format} backup replaces the whole database: confirm with replace=true`);
-    if (format === 'sqlite') await rqlite.load(data, 'application/octet-stream');
-    else await rqlite.load(Buffer.from(data).toString('utf8'), 'text/plain');
-    await runMigrations();
-    invalidateCaches();
-    return { format, schemaVersion: null, counts: {}, warnings };
+export function sqlStatements(text: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote) {
+        if (text[i + 1] === quote) current += text[++i];
+        else quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '-' && text[i + 1] === '-') {
+      while (i < text.length && text[i] !== '\n') i++;
+      current += '\n';
+      continue;
+    }
+    if (ch === ';') {
+      if (current.trim()) statements.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
   }
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+}
 
+/** The first keyword of a statement, upper case (`BEGIN`, `COMMIT`, ...). */
+function firstKeyword(statement: string): string {
+  return (/^[^A-Za-z]*([A-Za-z]+)/.exec(statement)?.[1] ?? '').toUpperCase();
+}
+
+/**
+ * Check an uploaded SQL dump before it is sent to rqlite, and make it atomic.
+ *
+ * rqlite's /db/load runs the text as it is. A dump that opens `BEGIN TRANSACTION;` must also commit: a file cut off
+ * after the BEGIN (a truncated download or upload) loads with HTTP 200 and no error, and leaves the node inside an open
+ * transaction - every later transactional write then fails with "cannot start a transaction within a transaction".
+ * Such a file is refused here, before anything is sent.
+ *
+ * A dump that does not open a transaction (every dump made before the SQL export started writing one) is wrapped in
+ * one, so a statement that fails halfway leaves the database as it was. Nothing can prove such a file is complete, so
+ * the result carries a warning saying so.
+ */
+export function prepareSqlDump(text: string, warnings: string[]): string {
+  const statements = sqlStatements(text);
+  if (!statements.length) {
+    throw new Error('This backup file is empty: it holds no SQL statements. The database was not changed.');
+  }
+  if (firstKeyword(statements[0]) === 'BEGIN') {
+    const last = firstKeyword(statements[statements.length - 1]);
+    if (last !== 'COMMIT' && last !== 'END') {
+      throw new Error('This backup file is incomplete: it starts a transaction (BEGIN) but never commits it (no COMMIT or END at the end), so it was probably cut off. The database was not changed.');
+    }
+    return text;
+  }
+  warnings.push('This SQL dump does not open a transaction of its own (it was made by an older build), so it was restored inside one: a statement that fails leaves the database as it was, but a copy that was cut off cannot be recognised up front.');
+  return `BEGIN TRANSACTION;\n${text}\nCOMMIT;`;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * A hot backup of the database as it is now, kept in memory for a rollback and never logged. A restore cannot be
+ * undone by rqlite (the load replaces the database, and the migrations after it can still fail), so no restore starts
+ * without one.
+ */
+async function takeSnapshot(): Promise<Uint8Array> {
+  let snapshot: Uint8Array;
+  try {
+    snapshot = new Uint8Array(await rqlite.backup());
+  } catch (err) {
+    throw new Error(`Refusing to restore: the database could not be backed up first, so a failed restore could not be undone (${errorMessage(err)})`);
+  }
+  if (!snapshot.length) {
+    throw new Error('Refusing to restore: rqlite returned an empty backup, so a failed restore could not be undone');
+  }
+  return snapshot;
+}
+
+/** Put the pre-restore snapshot back after a failed restore, and describe what happened. */
+async function putBack(snapshot: Uint8Array, cause: unknown): Promise<Error> {
+  const reason = errorMessage(cause);
+  try {
+    await rqlite.load(snapshot, 'application/octet-stream');
+  } catch (err) {
+    invalidateCaches();
+    return new Error(`The restore failed (${reason}) and the database could not be put back (${errorMessage(err)}), so it may be half-restored: load a backup or an earlier image before using it.`);
+  }
+  invalidateCaches();
+  return new Error(`The restore failed: ${reason}. The database was put back as it was before the restore.`);
+}
+
+function parseJsonBackup(data: Uint8Array): BackupDocument {
   const doc = JSON.parse(Buffer.from(data).toString('utf8')) as BackupDocument;
   if (!doc?.meta || !doc?.tables) {
     throw new Error('Invalid backup file: missing meta or tables');
@@ -326,7 +406,64 @@ export async function importDatabase(
   if (!EXPECTED_MIGRATIONS.includes(doc.meta.schemaVersion)) {
     throw new Error(`Backup schema version ${doc.meta.schemaVersion} is not recognised by this build`);
   }
+  return doc;
+}
 
+/**
+ * Restore a backup previously produced by {@link exportDatabase}.
+ *
+ * `sqlite`/`sql` are handed to rqlite's `/db/load`, which replaces the entire
+ * database - the caller is responsible for confirming that with the user.
+ * `json` is merged row-by-row and only touches tables present in the document.
+ *
+ * Every format is protected the same way: the database is backed up first, and a
+ * failure anywhere after that (the load, the migrations, the third table of a
+ * JSON replace) loads that snapshot back, so a restore either happens or leaves
+ * the database as it was.
+ */
+export async function importDatabase(
+  data: Uint8Array,
+  options: ImportOptions = {},
+): Promise<ImportResult> {
+  const format = detectFormat(data);
+  const warnings: string[] = [];
+
+  // Everything that can be checked without writing is checked before the snapshot, so a refused file touches nothing.
+  let sqlText: string | null = null;
+  let doc: BackupDocument | null = null;
+  if (format === 'sqlite' || format === 'sql') {
+    if (!options.replace) throw new Error(`A ${format} backup replaces the whole database: confirm with replace=true`);
+    if (format === 'sql') sqlText = prepareSqlDump(Buffer.from(data).toString('utf8'), warnings);
+  } else {
+    doc = parseJsonBackup(data);
+  }
+
+  const snapshot = await takeSnapshot();
+  try {
+    if (format === 'sqlite' || format === 'sql') {
+      if (format === 'sqlite') await rqlite.load(data, 'application/octet-stream');
+      else await rqlite.load(sqlText!, 'text/plain');
+      await runMigrations();
+      invalidateCaches();
+      return { format, schemaVersion: null, counts: {}, warnings };
+    }
+    const counts = await importJsonTables(doc!, options, warnings);
+    invalidateCaches();
+    return { format, schemaVersion: doc!.meta.schemaVersion, counts, warnings };
+  } catch (err) {
+    throw await putBack(snapshot, err);
+  }
+}
+
+/**
+ * The row-by-row part of a JSON import. Each table is one transaction; the caller puts the whole database back if any
+ * of them fails, so a replace never leaves the first tables restored and the rest not.
+ */
+async function importJsonTables(
+  doc: BackupDocument,
+  options: ImportOptions,
+  warnings: string[],
+): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   const replace = options.replace ?? false;
   const oldGrid = Number(doc.meta.schemaVersion) < 31;
@@ -340,8 +477,7 @@ export async function importDatabase(
         try {
           await rqlite.executeBatch([{ sql: `DELETE FROM ${table}`, params: [] as unknown[] }], { transaction: true });
         } catch (err) {
-          invalidateCaches();
-          throw new Error(`Emptying ${table} failed, so that table was left unchanged: ${err instanceof Error ? err.message : String(err)}`);
+          throw new Error(`Emptying ${table} failed: ${errorMessage(err)}`);
         }
         counts[table] = 0;
       }
@@ -376,7 +512,7 @@ export async function importDatabase(
     const placeholders = columns.map(() => '?').join(', ');
     const updates = columns.filter(c => !pk.includes(c)).map(c => `${c} = excluded.${c}`).join(', ');
     const upsert = pk.length
-      ? `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders}) ON CONFLICT(${pk.join(', ')}) DO ${updates ? `UPDATE SET ${updates}` : 'NOTHING'}`
+      ? `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders}) ON CONFLICT(${pk.join(',')}) DO ${updates ? `UPDATE SET ${updates}` : 'NOTHING'}`
       : `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders})`;
     const statements = [
       ...(replace ? [{ sql: `DELETE FROM ${table}`, params: [] as unknown[] }] : []),
@@ -386,13 +522,11 @@ export async function importDatabase(
     try {
       await rqlite.executeBatch(statements, { transaction: true });
     } catch (err) {
-      invalidateCaches();
-      throw new Error(`Restoring ${table} failed, so that table was left unchanged${Object.keys(counts).length ? ` (already restored: ${Object.keys(counts).join(', ')})` : ''}: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Restoring ${table} failed: ${errorMessage(err)}`);
     }
     counts[table] = usableRows.length;
   }
-
-  invalidateCaches();  return { format, schemaVersion: doc.meta.schemaVersion, counts, warnings };
+  return counts;
 }
 
 /** Users, API keys and permissions were possibly rewritten: drop the cached copies in this process.
