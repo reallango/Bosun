@@ -70,6 +70,13 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 $D compose version >/dev/null 2>&1 || fail 'Docker Compose (the docker compose plugin) is not installed on this host'
 [ "$UNRAID_FLASH" != 1 ] || D='sudo -n docker'
+if own_mode; then
+  case "$op" in
+    start|stop|restart) ;;
+    *) own_fail 'Only start, stop and restart are available on a stack under docker.own; use docker.manage for other stack operations' ;;
+  esac
+  so_project_guard "$name" 0
+fi
 DIR="$SDIR/$name"
 meta_get() { ufl cat "$DIR/bosun.meta" 2>/dev/null | while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done; }
 CF=''; PD=''; EF=''
@@ -104,12 +111,18 @@ trap 'rm -f "$errf"; rm -rf "$LOCK"' EXIT
 lastline() { tr -d '\r' < "$errf" | sed '/^$/d' | tail -n 3 | tr '\n' ' ' | cut -c1-400; }
 # the override file of a stack deployed with overrides (ports, volumes, networks, container name) belongs to every operation
 OF=''; if [ -n "$CF" ] && ufl test -f "$DIR/compose.override.yaml" 2>/dev/null; then OF="$DIR/compose.override.yaml"; fi
-dc() { # the compose file, the override file when there is one, the .env file when there is one
+# Bosun's ownership labels of the stack's services, written by stack_deploy and applied on every later operation.
+LF=''; if [ -n "$CF" ] && ufl test -f "$DIR/bosun.own.yaml" 2>/dev/null; then LF="$DIR/bosun.own.yaml"; fi
+dc() { # the compose file, the override and ownership files when they exist, and the .env file
   if [ -z "$CF" ]; then $D compose -p "$name" "$@"
-  elif [ -n "$EF" ] && [ -n "$OF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" -f "$OF" --env-file "$EF" "$@"
-  elif [ -n "$EF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" --env-file "$EF" "$@"
-  elif [ -n "$OF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" -f "$OF" "$@"
-  else $D compose -p "$name" --project-directory "$PD" -f "$CF" "$@"; fi
+  else
+    _df="-f $CF"
+    [ -z "$OF" ] || _df="$_df -f $OF"
+    [ -z "$LF" ] || _df="$_df -f $LF"
+    [ -z "$EF" ] || _df="$_df --env-file $EF"
+    # shellcheck disable=SC2086
+    $D compose -p "$name" --project-directory "$PD" $_df "$@"
+  fi
 }
 case "$op" in up|pull|update|guard_up|retag|update_images) registry_env ;; esac
 

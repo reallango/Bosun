@@ -173,7 +173,7 @@ ident_resolve() {
 }
 ident_resolve
 # <<< file identity
-S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0
+S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0; OWN_VOL_NAMES=''
 set --
 while IFS= read -r line; do
   lineno=$((lineno + 1))
@@ -218,8 +218,12 @@ while IFS= read -r line; do
       case "$vmode" in ''|ro|rw) ;; *) fail 'volume: the mode can only be ro or rw' ;; esac
       is_abs "$vdst" || fail 'volume: the target must be an absolute path'
       case "$vsrc" in
-        /*) is_abs "$vsrc" || fail 'volume: invalid host path'; host_path_risk "$vsrc" ;;
-        *) valid_name "$vsrc" || fail 'volume: the source must be a volume name or an absolute host path' ;;
+        /*) is_abs "$vsrc" || fail 'volume: invalid host path'
+          [ "${BOSUN_OWN_PRINCIPAL-}" = '' ] || fail 'own mode creates named volumes only (no host bind mounts)'
+          host_path_risk "$vsrc" ;;
+        *) valid_name "$vsrc" || fail 'volume: the source must be a volume name or an absolute host path'
+          case "$vsrc" in *[!A-Za-z0-9_.-]*) fail 'volume: invalid volume name' ;; esac
+          OWN_VOL_NAMES="$OWN_VOL_NAMES$vsrc$own_nl" ;;
       esac
       set -- "$@" "--volume=$v" ;;
     tmpfs) [ -n "$v" ] || continue
@@ -229,6 +233,7 @@ while IFS= read -r line; do
     label) [ -n "$v" ] || continue
       case "$v" in *=*) ;; *) fail 'label: use key=value' ;; esac
       case "${v%%=*}" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_./-]*) fail 'label: invalid key' ;; esac
+      case "${v%%=*}" in bosun.own.*) fail "label: the ${own_prefix}* prefix is reserved for Bosun" ;; esac
       set -- "$@" "--label=$v" ;;
     network) once network; [ -n "$v" ] || continue
       case "$v" in bridge|none) ;; host) add_risk 'host network' ;; *) valid_name "$v" || fail 'network: invalid network name' ;; esac
@@ -363,6 +368,8 @@ if [ "$ID_ACTIVE" -eq 1 ]; then
   set -- "$@" "--label=bosun.identity.mode=$ID_MODE" "--label=bosun.identity.preset=$ID_PRESET"
 fi
 if [ "$EPCLEAR" -eq 1 ]; then set -- "$@" '--entrypoint='; elif [ -n "$EPFIRST" ]; then set -- "$@" "--entrypoint=$EPFIRST"; fi
+# Own mode never creates a privileged or risky container, whatever allow_risky says: docker.privileged is separate.
+if [ -n "${BOSUN_OWN_PRINCIPAL-}" ]; then [ -z "$RISKY" ] || own_risky_refuse; fi
 case "$BOSUN_PARAM_allow_risky" in
   true) ;;
   *) [ -z "$RISKY" ] || fail "needs elevated container options ($RISKY)" ;;
@@ -378,6 +385,31 @@ errf=$(mktemp) || fail 'cannot create a temporary file'
 trap 'rm -f "$errf"' EXIT
 
 lastline() { tail -n 1 "$errf" | tr -d '\r' | cut -c1-300; }
+# Own mode: refuse before anything is touched. The old object must carry this caller's labels and must not be risky.
+own_guard_container "$OLD"
+# A named volume the new settings mount must not exist yet or be owned by this caller; a named network must be owned by
+# this caller or be bridge/none. A volume that does not exist yet is created here WITH the labels (never by -v name:/x).
+own_prepare_references() {
+  own_mode || return 0
+  while IFS= read -r _rv; do
+    [ -n "$_rv" ] || continue
+    if $D volume inspect "$_rv" >/dev/null 2>&1; then
+      own_guard volume "$_rv"
+    else
+      own_stamp_args || own_fail 'the caller identity is missing'
+      $D volume create $OWN_ARGS "$_rv" >/dev/null 2>"$errf" || fail "the volume $_rv could not be created: $(lastline)"
+    fi
+  done <<EOS
+$OWN_VOL_NAMES
+EOS
+  case "${S_NETWORK-}" in
+    ''|bridge|none) ;;
+    *)
+      $D network inspect "$S_NETWORK" >/dev/null 2>&1 || own_refuse
+      own_guard network "$S_NETWORK" ;;
+  esac
+  return 0
+}
 WAIT=${BOSUN_RECREATE_WAIT:-2}; is_num "$WAIT" || WAIT=2
 
 echo 'PROGRESS 1/6'; echo "[step] Reading the container $OLD"
@@ -405,7 +437,7 @@ fmt=$(printf '%s' "$fmt0" | sed "s/@T@/$tok/g")
 if ! facts=$($D inspect --type container --format "$fmt" "$OLD" 2>"$errf"); then
   fail "the container $OLD was not found or could not be inspected: $(lastline)"
 fi
-OLDID=''; WASRUN=false; OLDIMG=''; UNR_MAN=''; UNR_ENV=$nl; UNR_LBL=$nl; OLD_IDENT=0; OLD_GRP=$nl
+OLDID=''; WASRUN=false; OLDIMG=''; OLD_STACK=''; UNR_MAN=''; UNR_ENV=$nl; UNR_LBL=$nl; OLD_IDENT=0; OLD_GRP=$nl; OWN_LBL=$nl
 while IFS= read -r line; do
   case "$line" in "$tok "*) ;; *) continue ;; esac
   rest=${line#"$tok "}; t=${rest%% *}; val=${rest#* }
@@ -414,10 +446,12 @@ while IFS= read -r line; do
     RUN) WASRUN=$val ;;
     IMG) OLDIMG=$val ;;
     LBL) case "$val" in
+        com.docker.compose.project=*) OLD_STACK=${val#*=}; set -- "$@" "--label=$val" ;;
         com.docker.compose.*=*) set -- "$@" "--label=$val" ;;
         net.unraid.docker.managed=*) UNR_MAN=${val#*=}; UNR_LBL="$UNR_LBL$val$nl" ;;
         net.unraid.docker.*=*) UNR_LBL="$UNR_LBL$val$nl" ;;
         bosun.identity.*=*) OLD_IDENT=1 ;;
+        bosun.own.*=*) OWN_LBL="$OWN_LBL$val$nl" ;;
       esac ;;
     ENV) UNR_ENV="$UNR_ENV$val$nl" ;;
     DCR) case "$val" in *[![:alnum:]*:[:space:]]*|'') ;; *) set -- "$@" "--device-cgroup-rule=$val" ;; esac ;;
@@ -440,6 +474,15 @@ while IFS= read -r line; do
 done <<EOS
 $facts
 EOS
+# Only the labels on the container itself count, not the same keys merged in from its image (own_labels drops those),
+# and only values whose shape Bosun writes are copied back: a tampered label set is never written to the new container.
+if [ "$OWN_LBL" != "$nl" ]; then
+  _ownl=$(own_labels container "$OLD" 2>/dev/null) || _ownl=''
+  OWN_LBL=''
+  while IFS= read -r _okv; do [ -z "$_okv" ] || OWN_LBL="$OWN_LBL$_okv$nl"; done <<EOS
+$_ownl
+EOS
+fi
 # A container with a file identity has its groups written again from the settings (and a plain group_add in the settings wins);
 # any other container keeps the supplementary groups it already had, so an edit does not silently drop them.
 if [ "$OLD_IDENT" -eq 1 ]; then OLD_GRP=''; fi
@@ -487,6 +530,28 @@ if [ "$UNR_MAN" = dockerman ]; then
 $UNR_LBL
 EOS
 fi
+# Bosun's own labels are carried from the old object unchanged (id, owner and instance), so a recreate keeps ownership
+# and can never move an object to another principal. A container that predates them gets a fresh set from the caller.
+# A re-attach restore is the one exception: an unowned candidate gets the row's exact labels, after checking that it is
+# still the same unowned, non-risky object the suggestion was made for.
+RESTORE_ID=${BOSUN_PARAM_restore_id-}
+if [ -n "$RESTORE_ID" ]; then
+  [ "$OWN_LBL" = "$nl" ] || fail 'the container already carries bosun.own.* labels; there is nothing to restore'
+  [ "${BOSUN_PARAM_restore_name-}" = "$OLD" ] || fail 'the container no longer matches the suggestion (name)'
+  [ "${BOSUN_PARAM_restore_image-}" = "$OLDIMG" ] || fail 'the container no longer matches the suggestion (image)'
+  [ "${BOSUN_PARAM_restore_stack-}" = "$OLD_STACK" ] || fail 'the container no longer matches the suggestion (stack)'
+  own_container_risky "$OLD"
+  [ "$?" -eq 1 ] || fail 'the container is privileged or risky; own mode does not restore it'
+  own_restore_args || fail 'the restore labels are malformed'
+  set -- "$@" $OWN_ARGS
+elif [ -n "$OWN_LBL" ]; then
+  while IFS= read -r _okv; do [ -z "$_okv" ] || set -- "$@" "--label=$_okv"; done <<EOS
+$OWN_LBL
+EOS
+else
+  own_stamp_args || { [ -z "${BOSUN_OWN_PRINCIPAL-}" ] || fail 'the caller identity is missing'; }
+  [ -z "$OWN_ARGS" ] || set -- "$@" $OWN_ARGS
+fi
 set -- "$@" "--name=$NEWNAME" "$IMG"
 while IFS= read -r c; do
   case "$c" in +*) set -- "$@" "${c#+}" ;; esac
@@ -499,6 +564,7 @@ if ! $D image inspect --format '{{.Id}}' "$IMG" >/dev/null 2>&1; then
   echo "[step] Pulling $IMG"; registry_env "$IMG"; $D pull "$IMG" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $IMG failed (the old container was not changed): $msg$(registry_hint "$msg")"; }
 fi
 IMGREF=$IMG
+own_refuse_image_labels "$IMGREF"
 if [ "$ID_ACTIVE" -eq 1 ]; then
   ident_compat "$IMGREF"
   while IFS= read -r _icr; do [ -z "$_icr" ] || echo "[step] File identity: $_icr"; done <<EOS
@@ -526,6 +592,7 @@ rollback() {
 $D rename "$OLD" "$BACKUP" >/dev/null 2>"$errf" || fail "the container could not be renamed: $(lastline)"
 echo 'PROGRESS 3/6'; echo "[step] Creating the new container $NEWNAME"
 unraid_prepare_host_paths "$@"
+own_prepare_references
 NEWID=$($D create "$@" 2>"$errf") || { NEWID=''; rollback "creating the new container failed: $(lastline)"; }
 NEWID=$(printf '%s\n' "$NEWID" | tail -n 1)
 case "$NEWID" in ''|*[!0-9a-f]*) NEWID=''; rollback 'docker create gave an unexpected answer' ;; esac
@@ -540,6 +607,17 @@ state=$($D inspect --type container --format '{{.State.Running}} {{.State.Restar
 [ "$state" = 'true false' ] || rollback 'the new container did not stay running'
 echo '[step] Removing the old container'
 unraid_write_template "$NEWNAME"
+# A re-attach on a container whose template is Unraid's own: Bosun leaves that template alone (Unraid recreates from it),
+# so the three rows are returned for a person to add. The running container already carries the labels.
+if [ -n "$RESTORE_ID" ] && is_unraid; then
+  _rtf="$UNRAID_TEMPLATES/my-$NEWNAME.xml"
+  if [ -f "$_rtf" ] && ! grep -q "$UNRAID_MARK" "$_rtf" 2>/dev/null; then
+    echo 'NOTE Unraid owns this template; add these rows to it by hand or its next recreate loses the labels:'
+    echo "  <Config Name=\"bosun.own.id\" Target=\"bosun.own.id\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced-hide\" Required=\"false\" Mask=\"false\">$RESTORE_ID</Config>"
+    echo "  <Config Name=\"bosun.own.owner\" Target=\"bosun.own.owner\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced-hide\" Required=\"false\" Mask=\"false\">${BOSUN_PARAM_restore_owner-}</Config>"
+    echo "  <Config Name=\"bosun.own.instance\" Target=\"bosun.own.instance\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced-hide\" Required=\"false\" Mask=\"false\">${BOSUN_PARAM_restore_instance-}</Config>"
+  fi
+fi
 [ "$NEWNAME" = "$OLD" ] || { unraid_remove_template "$OLD"; unraid_forget_autostart "$OLD"; }
 unraid_sync_autostart "$NEWNAME"
 ident_audit_detach "$NEWNAME"

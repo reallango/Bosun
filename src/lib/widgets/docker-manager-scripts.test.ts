@@ -310,7 +310,7 @@ describe('container_create flow', () => {
     fake(`case "$1 $2" in "image inspect") exit 1 ;; "create "*) echo ${ID} ;; "inspect "*) echo /web ;; esac`);
     const r = parseScriptOutput(run('container_create.sh', p).stdout);
     expect(r.done).toBe('created web');
-    expect(verbs()).toEqual(['image inspect', 'pull nginx:1', 'create --name=web', 'start ' + ID, 'inspect --format']);
+    expect(verbs()).toEqual(['image inspect', 'pull nginx:1', 'image inspect', 'create --name=web', 'start ' + ID, 'inspect --format']);
     expect(r.progress).toMatchObject({ done: 4, total: 4 });
   });
 
@@ -360,15 +360,15 @@ exit 0`;
     // The background file identity probe may land in the log at any time; it is not part of the action's calls.
     const c = dockerCalls().filter((x) => !x.join(' ').includes('bosun.identity.uid'));
     expect(c.map((x) => x.slice(0, 2).join(' '))).toEqual([
-      'inspect --type', 'image inspect', 'inspect --type', 'rename web', 'create --env=A=1', 'stop web-bosun-old', 'start ' + NEW, 'inspect --type', 'rm -f',
+      'inspect --type', 'image inspect', 'image inspect', 'inspect --type', 'rename web', 'create --env=A=1', 'stop web-bosun-old', 'start ' + NEW, 'inspect --type', 'rm -f',
     ]);
-    expect(c[3]).toEqual(['rename', 'web', 'web-bosun-old']);
-    expect(c[4]).toEqual(expect.arrayContaining([
+    expect(c[4]).toEqual(['rename', 'web', 'web-bosun-old']);
+    expect(c[5]).toEqual(expect.arrayContaining([
       '--env=A=1', '--network=shop_default', '--label=com.docker.compose.project=shop', '--ulimit=nofile=100:200', '--shm-size=134217728', '--group-add=5', '--oom-score-adj=-100',
       '--restart=on-failure:4', '--name=web', 'nginx:new',
     ]));
-    expect(c[4]).not.toContain('--label=other=label');   // only the compose labels are copied; the others are the settings' business
-    expect(c[8]).toEqual(['rm', '-f', 'web-bosun-old']);
+    expect(c[5]).not.toContain('--label=other=label');   // only the compose labels are copied; the others are the settings' business
+    expect(c[9]).toEqual(['rm', '-f', 'web-bosun-old']);
   });
 
   it.skipIf(!hasSh)('keeps the current image and name when the settings do not give them; renaming is possible', () => {
@@ -384,7 +384,7 @@ exit 0`;
     fake(dockerBody({ createFails: true }));
     const r = out('container_recreate.sh', p('image=nginx:new'));
     expect(r.error).toMatch(/creating the new container failed: bad config \(the old container web was restored\)/);
-    expect(verbs().map((v, i) => (i === 4 ? 'create' : v))).toEqual(['inspect --type', 'image inspect', 'inspect --type', 'rename web', 'create', 'rename web-bosun-old', 'start web']);
+    expect(verbs().map((v) => (v.startsWith('create ') ? 'create' : v))).toEqual(['inspect --type', 'image inspect', 'image inspect', 'inspect --type', 'rename web', 'create', 'rename web-bosun-old', 'start web']);
     expect(dockerCalls().some((x) => x[0] === 'rm' && x.includes('web-bosun-old'))).toBe(false);
     expect(dockerCalls().at(-1)).toEqual(['start', 'web']);
   });
@@ -461,7 +461,7 @@ describe('container_update', () => {
     'MEMRES 0',
   ].join('\n');
   const IFACTS = ['ENV "PATH=/usr/bin"', 'CMDJ null', 'EPJ null', 'USER null', 'WORKDIR "/"', 'STOPSIG null', 'HEALTHJ null'].join('\n');
-  const updateFake = (opts: { image?: string; newId?: string; health?: string; backup?: boolean; createFails?: boolean } = {}) => {
+  const updateFake = (opts: { image?: string; newId?: string; health?: string; backup?: boolean; createFails?: boolean; imageLabels?: string } = {}) => {
     const image = opts.image ?? 'nginx:1';
     const newId = opts.newId ?? NEW;
     fs.writeFileSync(path.join(bin, 'facts.txt'), facts(image));
@@ -476,7 +476,7 @@ case "$*" in
   *'{{.Id}}'*) case "$*" in *web-bosun-old*) ${opts.backup ? 'echo x; exit 0' : 'exit 1'} ;; *) printf 'sha256:%s\\n' '${newId}'; exit 0 ;; esac ;;
 esac
 case "$1 $2" in
-  "image inspect") case "$*" in *'{{.Id}}'*) printf 'sha256:%s\\n' '${newId}' ;; *) cat "${sp(path.join(bin, 'ifacts.txt'))}" ;; esac; exit 0 ;;
+  "image inspect") case "$*" in *'Config.Labels'*) printf '%s\\n' '${opts.imageLabels ?? ''}' ;; *'{{.Id}}'*) printf 'sha256:%s\\n' '${newId}' ;; *) cat "${sp(path.join(bin, 'ifacts.txt'))}" ;; esac; exit 0 ;;
   "volume ls") exit 0 ;;
   "network ls") echo bridge; exit 0 ;;
 esac
@@ -547,6 +547,13 @@ exit 0`);
     expect(c.find((x) => x[0] === 'rename' && x[1] === 'web-bosun-old')).toEqual(['rename', 'web-bosun-old', 'web']);
     expect(c.at(-1)).toEqual(['start', 'web']);
     expect(c.some((x) => x[0] === 'rm' && x.includes('web-bosun-old'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('refuses an image that carries bosun.own.* labels for every principal', () => {
+    updateFake({ imageLabels: 'bosun.own.id' });
+    const r = out('container_update.sh', P, E);
+    expect(r.error).toMatch(/carries bosun\.own\.\* labels, which are reserved for Bosun/);
+    expect(dockerCalls().some((x) => ['rename', 'create', 'start'].includes(x[0]))).toBe(false);
   });
 
   it.skipIf(!hasSh)('refuses Bosun itself, a leftover backup and a bad timeout before pulling', () => {
@@ -636,6 +643,17 @@ describe('inspect (dataset)', () => {
     fake('case "$1" in inspect) exit 1 ;; esac');
     expect(run('inspect.sh', { name: 'zzz' }).status).toBe(1);
     expect(run('inspect.sh', { name: '../x' }).status).toBe(1);
+  });
+
+  it.skipIf(!hasSh)('never echoes the bosun.own.* labels into the edit form', () => {
+    fakeInspect(containerFacts + '\n' + [
+      `LABEL "bosun.own.id=${'1'.repeat(32)}"`, 'LABEL "bosun.own.owner=user:1"', 'LABEL "bosun.own.instance=inst1"',
+    ].join('\n'));
+    const r = run('inspect.sh', { name: 'web' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain('bosun.own.');
+    const j = JSON.parse(r.stdout);
+    expect(j.settings.label).toEqual(['mine=1']);
   });
 
   it.skipIf(!hasSh)('what inspect shows is accepted by container_recreate as it is (the round trip), risky parts need the permission', () => {
@@ -865,7 +883,7 @@ exit 0`);
     expect(fs.readFileSync(path.join(d, 'compose.yaml'), 'utf8')).toBe('services:\n  web:\n    image: nginx\n');
     expect(fs.readFileSync(path.join(d, '.env'), 'utf8')).toBe('FOO=bar\n');
     expect(fs.existsSync(path.join(d, 'compose.yaml.new'))).toBe(false);
-    expect(fs.readFileSync(path.join(d, 'bosun.meta'), 'utf8')).toMatch(/^source=editor\nrepo=\nbranch=\nfile=\ncredential=auto\nupdated=\d{4}-\d\d-\d\dT[\d:]+Z\n$/);
+    expect(fs.readFileSync(path.join(d, 'bosun.meta'), 'utf8')).toMatch(/^source=editor\nrepo=\nbranch=\nfile=\ncredential=auto\nupdated=\d{4}-\d\d-\d\dT[\d:]+Z\nowner=\nowner_id=\ninstance=\n$/);
     const c = dockerCalls().filter((x) => x[0] === 'compose' && x[1] !== 'version');
     expect(c[0]).toEqual(['compose', '-p', 'demo', '--project-directory', sd, '-f', sd + '/compose.yaml.new', '--env-file', sd + '/.env.new', 'config', '--format', 'json']);
     expect(c[1]).toEqual(['compose', '-p', 'demo', '--project-directory', sd, '-f', sd + '/compose.yaml', '--env-file', sd + '/.env', 'up', '-d', '--remove-orphans']);
@@ -875,6 +893,201 @@ exit 0`);
     deploy({ pull: 'true', env: '' });
     expect(fs.existsSync(path.join(d, '.env'))).toBe(false);
     expect(dockerCalls().filter((x) => x[1] === '-p').map((x) => x.slice(-1)[0] === 'json' ? 'config' : x[x.length - 1] === '--remove-orphans' ? 'up' : x.slice(-1)[0])).toEqual(['config', 'pull', 'up']);
+  });
+
+  it.skipIf(!hasSh)('stamps every service with the ownership labels in a separate compose file', () => {
+    composeFake(config('      "ports": []'), `case "$*" in *' config --services'*) printf 'web\\n' ;; esac`);
+    const r = parseScriptOutput(deploy({}, { BOSUN_PRINCIPAL_ID: 'user:1', BOSUN_PRINCIPAL_NAME: 'Alice', BOSUN_OWN_INSTANCE: 'inst1' }).stdout);
+    expect(r.error).toBeNull();
+    const d = stackDir('demo');
+    const own = fs.readFileSync(path.join(d, 'bosun.own.yaml'), 'utf8');
+    expect(own).toMatch(/^services:\n  "web":\n    labels:\n      bosun\.own\.id: "[0-9a-f]{32}"\n      bosun\.own\.owner: "user:1"\n      bosun\.own\.instance: "inst1"\n$/);
+    expect(fs.existsSync(path.join(d, 'bosun.own.yaml.new'))).toBe(false);
+    expect(fs.readFileSync(path.join(d, 'bosun.meta'), 'utf8')).toContain('owner=Alice\nowner_id=user:1\ninstance=inst1');
+    const c = dockerCalls().filter((x) => x[0] === 'compose' && x[1] !== 'version');
+    expect(c.find((x) => x.includes('up'))).toEqual(expect.arrayContaining(['-f', d + '/bosun.own.yaml']));
+  });
+
+  describe('docker.own stacks', () => {
+    const ownEnv = { BOSUN_PRINCIPAL_ID: 'user:1', BOSUN_OWN_PRINCIPAL: 'user:1', BOSUN_OWN_INSTANCE: 'inst1' };
+    const ownCfg = (svc = '', top = '') => `{
+  "name": "demo",
+  "services": {
+    "web": {
+      "image": "nginx"${svc}
+    }
+  }${top}
+}`;
+    const topNet = `,
+  "networks": {
+    "default": {
+      "name": "demo_default",
+      "labels": {
+        "com.docker.compose.project": "demo"
+      }
+    }
+  },
+  "volumes": {
+    "data": {
+      "name": "demo_data",
+      "labels": {
+        "com.docker.compose.project": "demo"
+      }
+    }
+  }`;
+    const S = (body: string) => `,\n${body}`;
+    const T = (body: string) => `,\n  ${body}`;
+    const labelFake = (owner = 'user:1', opts: { containers?: string; networks?: string; volumes?: string; existing?: string; imageLabels?: string; stack?: string; extraKey?: string } = {}) => `case "$1 $2" in "compose version") echo v2 ;; esac
+case "$*" in
+  *' config --format json'*) cat "${path.join(bin, 'owncfg.json')}" ;;
+  *' config --services'*) printf 'web\\n' ;;
+  *' config --images'*) printf 'nginx\\n' ;;
+  *' config --networks'*) printf 'default\\n' ;;
+  *' config --volumes'*) printf 'data\\n' ;;
+  'ps -aq --filter label=com.docker.compose.project=demo') echo ${opts.containers ?? ''} ;;
+  'network ls -q --filter label=com.docker.compose.project=demo') echo ${opts.networks ?? ''} ;;
+  'volume ls -q --filter label=com.docker.compose.project=demo') echo ${opts.volumes ?? ''} ;;
+  'image inspect --format {{.Id}}'*) echo sha256:img ;;
+  image\\ inspect*Labels*) ${opts.imageLabels ? `echo ${opts.imageLabels}` : ':'} ;;
+  *'taken'*) : ;;
+  *' ext'*|*'existing'*) : ;;
+  *'inspect --type container --format {{.Image}}'*) echo image1 ;;
+  *'inspect --type container --format {{range $k'*) printf 'bosun.own.id\\nbosun.own.owner\\nbosun.own.instance\\n%s\\n' "${opts.stack ? 'bosun.own.stack' : ''}${opts.extraKey ? opts.extraKey : ''}" ;;
+  *'inspect --type network --format {{range $k'*|*'inspect --type volume --format {{range $k'*) printf 'bosun.own.id\\nbosun.own.owner\\nbosun.own.instance\\n%s\\n' "${opts.stack ? 'bosun.own.stack' : ''}${opts.extraKey ? opts.extraKey : ''}" ;;
+  *'Config.Labels "bosun.own.stack"'*|*'Labels "bosun.own.stack"'*) printf '%s' "${opts.stack ?? ''}" ;;
+  *'inspect --type container --format {{index .Config.Labels'*) case "$*" in *c2*) printf '11111111111111111111111111111111\\037user:2\\037inst1' ;; *) printf '11111111111111111111111111111111\\037${owner}\\037inst1' ;; esac ;;
+  *'inspect --type network --format {{index .Labels'*|*'inspect --type volume --format {{index .Labels'*) printf '11111111111111111111111111111111\\037${owner}\\037inst1' ;;
+  *HostConfig.Privileged*) echo 'false|bridge||||0|0|0|0||' ;;
+  'network inspect existing'|'volume inspect existing') exit 0 ;;
+  'network inspect ext'|'volume inspect ext') exit 0 ;;
+  'inspect --type container taken') exit 0 ;;
+  *) exit 0 ;;
+esac`;
+    const ownDeploy = (cfg: string, extra = '', opts: Parameters<typeof labelFake>[1] = {}) => {
+      fs.writeFileSync(path.join(bin, 'owncfg.json'), cfg);
+      fake(labelFake('user:1', opts) + extra);
+      return parseScriptOutput(deploy({ env: '' }, ownEnv).stdout);
+    };
+
+    it.skipIf(!hasSh)('deploys an allowed stack and stamps every service, network and volume', () => {
+      const r = ownDeploy(ownCfg('', topNet));
+      expect(r.error).toBeNull();
+      expect(r.done).toBe('deployed demo');
+      const own = fs.readFileSync(path.join(stackDir('demo'), 'bosun.own.yaml'), 'utf8');
+      expect(own).toContain('services:');
+      expect(own).toContain('"web":');
+      expect(own).toContain('bosun.own.stack: "demo"');
+      expect(own).toContain('networks:');
+      expect(own).toContain('"default":');
+      expect(own).toContain('volumes:');
+      expect(own).toContain('"data":');
+    });
+
+    const rejects: Array<[string, string, RegExp]> = [
+      ['privileged', ownCfg(S('      "privileged": true')), /privileged|not allowed under docker\.own/],
+      ['host network', ownCfg(S('      "network_mode": "host"')), /needs elevated container options|not allowed under docker\.own/],
+      ['host pid', ownCfg(S('      "pid": "host"')), /needs elevated container options|not allowed under docker\.own/],
+      ['cap_add', ownCfg(S('      "cap_add": [\n        "SYS_ADMIN"\n      ]')), /needs elevated container options|not allowed under docker\.own/],
+      ['devices', ownCfg(S('      "devices": [\n        "/dev/sda"\n      ]')), /needs elevated container options|not allowed under docker\.own/],
+      ['security_opt', ownCfg(S('      "security_opt": [\n        "apparmor=unconfined"\n      ]')), /needs elevated container options|not allowed under docker\.own/],
+      ['bind mount', ownCfg(S('      "volumes": [\n        {\n          "type": "bind",\n          "source": "/etc",\n          "target": "/x"\n        }\n      ]')), /bind mount|host path/],
+      ['docker socket', ownCfg(S('      "volumes": [\n        {\n          "type": "bind",\n          "source": "/var/run/docker.sock",\n          "target": "/s"\n        }\n      ]')), /Docker socket|host path/],
+      ['relative bind', ownCfg(S('      "volumes": [\n        "./data:/x"\n      ]')), /host path/],
+      ['build', ownCfg(S('      "build": {\n        "context": "."\n      }')), /build|not allowed under docker\.own/],
+      ['env_file', ownCfg(S('      "env_file": [\n        "x.env"\n      ]')), /env_file|not allowed under docker\.own/],
+      ['profiles', ownCfg(S('      "profiles": [\n        "dev"\n      ]')), /profiles|not allowed under docker\.own/],
+      ['tmpfs', ownCfg(S('      "tmpfs": [\n        "/run"\n      ]')), /tmpfs|not allowed under docker\.own/],
+      ['unsafe sysctl', ownCfg(S('      "sysctls": {\n        "kernel.hostname": "x"\n      }')), /sysctl kernel\.hostname/],
+      ['deploy placement', ownCfg(S('      "deploy": {\n        "placement": {\n          "constraints": []\n        }\n      }')), /deploy\.placement/],
+      ['reserved label', ownCfg(S('      "labels": {\n        "bosun.own.owner": "x"\n      }')), /reserved for Bosun/],
+      ['unknown service key', ownCfg(S('      "foo": 1')), /key foo is not allowed/],
+      ['container_name collision', ownCfg(S('      "container_name": "taken"')), /does not exist, or it is not yours/],
+      ['unknown top-level key', ownCfg('', T('"foo": {}')), /unknown top-level key foo/],
+      ['configs', ownCfg('', T('"configs": {}')), /unknown top-level key configs/],
+      ['secrets', ownCfg('', T('"secrets": {}')), /unknown top-level key secrets/],
+      ['include', ownCfg('', T('"include": []')), /unknown top-level key include/],
+      ['external volume unowned', ownCfg(S('      "volumes": [\n        "ext:/x"\n      ]'), T('"volumes": {\n    "ext": {\n      "external": true\n    }\n  }')), /does not exist, or it is not yours/],
+      ['resolved volume unowned', ownCfg('', T('"volumes": {\n    "data": {\n      "name": "existing"\n    }\n  }')), /does not exist, or it is not yours/],
+    ];
+    for (const [name, cfg, want] of rejects) {
+      it.skipIf(!hasSh)(`refuses ${name}`, () => {
+        const r = ownDeploy(cfg);
+        expect(r.error).toMatch(want);
+        expect(fs.existsSync(path.join(stackDir('demo'), 'compose.yaml'))).toBe(false);
+      });
+    }
+
+    it.skipIf(!hasSh)('refuses an image that carries bosun.own.* labels', () => {
+      const r = ownDeploy(ownCfg('', topNet), '', { imageLabels: 'bosun.own.id' });
+      expect(r.error).toMatch(/carries bosun\.own\.\* labels, which are reserved for Bosun/);
+    });
+
+    it.skipIf(!hasSh)('refuses a .env file supplied under docker.own', () => {
+      fake(labelFake('user:1'));
+      const r = parseScriptOutput(deploy({ env: 'FOO=bar' }, ownEnv).stdout);
+      expect(r.error).toContain('A .env file is not available under docker.own');
+    });
+
+    const stackFake = (owner = 'user:1', containers = 'c1', networks = 'n1', volumes = 'v1', opts: Parameters<typeof labelFake>[1] = {}) => {
+      fs.writeFileSync(path.join(bin, 'owncfg.json'), ownCfg('', topNet));
+      fake(labelFake(owner, { containers, networks, volumes, ...opts }));
+    };
+    const seeded = () => seed('demo', { 'compose.yaml': 'services:\n  web:\n    image: nginx\n', 'bosun.meta': 'source=editor\nrepo=\nbranch=\nfile=\nupdated=x\n' });
+
+    it.skipIf(!hasSh)('starts, stops and restarts a stack whose objects are all the caller\'s', () => {
+      for (const op of ['start', 'stop', 'restart']) {
+        stackFake(); seeded(); fs.writeFileSync(log, '');
+        const r = out('stack_action.sh', { name: 'demo', op }, ownEnv);
+        expect(r.error, op).toBeNull();
+        expect(r.done, op).toBe(`${op}: demo`);
+      }
+    });
+
+    it.skipIf(!hasSh)('treats bosun.own.stack as a known optional label for every object', () => {
+      for (const op of ['start', 'stop', 'restart']) {
+        stackFake('user:1', 'c1', 'n1', 'v1', { stack: 'demo' }); seeded(); fs.writeFileSync(log, '');
+        const r = out('stack_action.sh', { name: 'demo', op }, ownEnv);
+        expect(r.error, op).toBeNull();
+        expect(r.done, op).toBe(`${op}: demo`);
+      }
+      stackFake('user:1', 'c1', 'n1', 'v1', { stack: 'demo' }); seeded(); fs.writeFileSync(log, '');
+      expect(out('stack_remove.sh', { name: 'demo', volumes: 'false' }, ownEnv).done).toBe('removed stack demo');
+    });
+
+    it.skipIf(!hasSh)('still refuses an unknown bosun.own.* key or an invalid stack value', () => {
+      for (const opts of [{ extraKey: 'bosun.own.evil' }, { stack: 'Bad.Name' }]) {
+        stackFake('user:1', 'c1', 'n1', 'v1', opts); seeded(); fs.writeFileSync(log, '');
+        const r = out('stack_action.sh', { name: 'demo', op: 'start' }, ownEnv);
+        expect(r.error, JSON.stringify(opts)).toBe('That object does not exist, or it is not yours to change');
+      }
+    });
+
+    it.skipIf(!hasSh)('refuses a foreign or mixed project with the standard message and touches nothing', () => {
+      for (const [containers, owner] of [['c1', 'user:2'], ['c1 c2', 'user:1']]) {
+        stackFake(owner, containers); seeded(); fs.writeFileSync(log, '');
+        const r = out('stack_action.sh', { name: 'demo', op: 'start' }, ownEnv);
+        expect(r.error).toBe('That object does not exist, or it is not yours to change');
+        expect(dockerCalls().some((x) => x.includes('start'))).toBe(false);
+      }
+    });
+
+    it.skipIf(!hasSh)('removes only an owned project, and --volumes only when asked', () => {
+      stackFake(); seeded(); fs.writeFileSync(log, '');
+      expect(out('stack_remove.sh', { name: 'demo', volumes: 'false' }, ownEnv).done).toBe('removed stack demo');
+      let down = dockerCalls().find((x) => x.includes('down'))!;
+      expect(down).not.toContain('--volumes');
+      stackFake(); seeded(); fs.writeFileSync(log, '');
+      expect(out('stack_remove.sh', { name: 'demo', volumes: 'true' }, ownEnv).done).toBe('removed stack demo');
+      down = dockerCalls().find((x) => x.includes('down'))!;
+      expect(down).toContain('--volumes');
+    });
+
+    it.skipIf(!hasSh)('refuses to remove a foreign project', () => {
+      stackFake('user:2'); seeded(); fs.writeFileSync(log, '');
+      const r = out('stack_remove.sh', { name: 'demo', volumes: 'true' }, ownEnv);
+      expect(r.error).toBe('That object does not exist, or it is not yours to change');
+      expect(dockerCalls().some((x) => x.includes('down'))).toBe(false);
+    });
   });
 
   it.skipIf(!hasSh)('stack_deploy gives a no-argument registry_env every server login, so compose pull can use them', () => {
@@ -3809,7 +4022,7 @@ case "$*" in
   'inspect --format {{.Name}} '*) echo /${NAME} ;;
   *'RestartPolicy.Name'*) echo "\${FAKE_POLICY:-unless-stopped}" ;;
   *'.Config.Image'*) printf 'nginx:1\\nbridge\\nfalse\\nsha256:img\\n' ;;
-  *'PortBindings'*) printf 'P|80/tcp|8080\\nM|/data|rw|/mnt/user/appdata/web\\nE|TZ=Europe/Berlin\\n${id}E|PATH=/usr/bin\\nL|net.unraid.docker.managed|dockerman\\nL|net.unraid.docker.webui|http://[IP]:[PORT:80]/\\nL|net.unraid.docker.icon|http://x/i.png\\nL|org.example.note|a & b\\nL|maintainer|someone\\n' ;;
+  *'PortBindings'*) printf 'P|80/tcp|8080\\nM|/data|rw|/mnt/user/appdata/web\\nE|TZ=Europe/Berlin\\n${id}E|PATH=/usr/bin\\nL|net.unraid.docker.managed|dockerman\\nL|net.unraid.docker.webui|http://[IP]:[PORT:80]/\\nL|net.unraid.docker.icon|http://x/i.png\\nL|org.example.note|a & b\\nL|maintainer|someone\\nL|bosun.own.id|11111111111111111111111111111111\\nL|bosun.own.owner|user:1\\nL|bosun.own.instance|inst1\\n' ;;
   'image inspect --format {{range .Config.Env}}'*) printf 'E|PATH=/usr/bin\\nL|maintainer|someone\\n' ;;
   'image inspect --format {{range .RepoDigests}}'*) echo 'nginx@sha256:abc123' ;;
 esac
@@ -4084,6 +4297,10 @@ esac`;
     expect(xml).not.toContain('maintainer');
     expect(xml).not.toContain('net.unraid.docker.managed');
     expect(xml).toContain('>a &amp; b</Config>');
+    // Every bosun.* label becomes a hidden Label row, so Unraid's own recreate keeps bosun.own.* on the container.
+    for (const [name, value] of [['bosun.own.id', '1'.repeat(32)], ['bosun.own.owner', 'user:1'], ['bosun.own.instance', 'inst1']]) {
+      expect(xml).toContain(`<Config Name="${name}" Target="${name}" Default="" Mode="" Description="" Type="Label" Display="advanced-hide" Required="false" Mask="false">${value}</Config>`);
+    }
   });
 
   it.skipIf(!hasSh)('adds the environment Unraid puts into its own containers, unless the settings name it', () => {

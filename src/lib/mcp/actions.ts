@@ -13,6 +13,7 @@ import type { CatalogTool, ToolResult } from './types';
 import { errorResult, formatData, textResult, truncate } from './format';
 import { errorText, permissionErrorFromResponse, toolErrorFromBody } from './errors';
 import { revealAllowed, takeReveal, targetName } from '@/lib/widgets/runtime/dataset-secrets';
+import { resolveActionAccess } from '@/lib/widgets/runtime/own-mode';
 
 export interface WidgetDeps {
   loadWidgetSpec(type: string): Promise<LoadedSpec | null>;
@@ -22,7 +23,7 @@ export interface WidgetDeps {
   loadDataset(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown): Promise<{ data: unknown; collectedAt: string }>;
   filterRows(data: unknown, fields: ResourceFields, allow: 'all' | ((r: ResourceContext) => boolean)): unknown;
   resolveTarget(serverId: string, loaded: LoadedSpec, target: ResourceTarget, value: unknown, kindValue?: unknown): Promise<ResourceContext>;
-  runWidgetAction(auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody, opts?: { ip?: string }): Promise<NextResponse>;
+  runWidgetAction(auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody, opts?: { ip?: string; ownMode?: boolean }): Promise<NextResponse>;
   openTerminalAction(auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, ref: unknown): Promise<NextResponse>;
   consumeActionRateLimit(userId: string): { allowed: boolean };
   /** Seal the secrets in data shown to the caller (dataset-secrets). */
@@ -159,16 +160,26 @@ export async function callWidgetAction(
     ...(runnableOnce ? { widgetType: tool.widgetType, actionId: action.id } : {}),
     params,
   };
+  const check = (permission: string, resource?: ResourceContext) => deps.requirePermission(ctx.auth, permission, serverId, resource);
+  let ownMode = false;
   if (action.target) {
     const value = action.kind === 'terminal' ? body.ref : params?.[action.target.param];
     const resource = await deps.resolveTarget(serverId, loaded, action.target, value, 'byKind' in action.target ? (params?.[action.target.byKind] ?? action.params[action.target.byKind]?.default) : undefined);
-    const denied = await deps.requirePermission(ctx.auth, action.permission, serverId, resource);
-    if (denied) return permissionErrorFromResponse(denied, 'Not permitted', {
-      ...permissionContext, resource: { kind: resource.kind, name: resource.name },
-    });
+    const access = await resolveActionAccess(action, check, resource);
+    if (!access.ok) {
+      if (access.unavailable) return errorResult(access.unavailable);
+      return permissionErrorFromResponse(access.denied as Response, 'Not permitted', {
+        ...permissionContext, resource: { kind: resource.kind, name: resource.name },
+      });
+    }
+    ownMode = access.ownMode;
   } else {
-    const denied = await deps.requirePermission(ctx.auth, action.permission, serverId);
-    if (denied) return permissionErrorFromResponse(denied, 'Not permitted', permissionContext);
+    const access = await resolveActionAccess(action, check);
+    if (!access.ok) {
+      if (access.unavailable) return errorResult(access.unavailable);
+      return permissionErrorFromResponse(access.denied as Response, 'Not permitted', permissionContext);
+    }
+    ownMode = access.ownMode;
   }
 
   if (action.kind === 'screen') return errorResult('This action only opens a screen in the web UI.');
@@ -190,7 +201,7 @@ export async function callWidgetAction(
 
   if (!deps.consumeActionRateLimit(ctx.auth.userId).allowed) return errorResult('Too many actions, slow down (RATE_LIMITED).');
 
-  const response = await deps.runWidgetAction(ctx.auth, serverId, loaded, action, body, { ip: ctx.ip });
+  const response = await deps.runWidgetAction(ctx.auth, serverId, loaded, action, body, { ip: ctx.ip, ownMode });
   let json: unknown = null;
   try { json = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) {

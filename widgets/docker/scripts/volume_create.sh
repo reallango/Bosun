@@ -12,6 +12,8 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 set -- volume create
 [ -z "$driver" ] || set -- "$@" --driver "$driver"
+own_stamp_args || { [ -z "${BOSUN_OWN_PRINCIPAL-}" ] || fail 'the caller identity is missing'; }
+[ -z "$OWN_ARGS" ] || set -- "$@" $OWN_ARGS
 set -- "$@" "$name"
 echo 'PROGRESS 0/1'
 if ! out=$($D "$@" 2>&1); then fail "$(printf '%s\n' "$out" | tr -d '\r' | sed '/^$/d' | tail -n 1 | cut -c1-300)"; fi

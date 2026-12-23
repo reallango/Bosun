@@ -42,6 +42,8 @@ export interface StartJobInput {
   /** The encrypted origin (see origin.ts) so the screen can be reopened, and the secret values to keep out of the log. */
   originEnc?: string | null;
   scrub?: string[];
+  /** Core-provided environment for own mode and label stamping (see run-action.ts); never from a request parameter. */
+  extraEnv?: Record<string, string>;
 }
 
 /** What the final status and message of a finished script are. */
@@ -123,6 +125,7 @@ async function run(job: JobRecord, input: StartJobInput, controller: AbortContro
       const b = await runScript(serverId, loaded, prepared.before.scriptId, prepared.before.args, {
         jobId: job.id,
         credentials: prepared.before.credentials,
+        extraEnv: input.extraEnv,
         signal: controller.signal,
         onData: (text, isErr) => { if (out.length < MAX_BUFFER) { out += isErr ? `[error output] ${text}` : text; dirty = true; } },
       });
@@ -133,6 +136,7 @@ async function run(job: JobRecord, input: StartJobInput, controller: AbortContro
     const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args, {
       jobId: job.id,
       credentials: prepared.credentials,
+      extraEnv: input.extraEnv,
       signal: controller.signal,
       onData: (text, isErr) => { if (out.length < MAX_BUFFER) { out += isErr ? `[error output] ${text}` : text; dirty = true; } },
     });

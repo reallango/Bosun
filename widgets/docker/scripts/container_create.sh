@@ -172,7 +172,7 @@ ident_resolve() {
 }
 ident_resolve
 # <<< file identity
-S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0
+S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0; OWN_VOL_NAMES=''
 set --
 while IFS= read -r line; do
   lineno=$((lineno + 1))
@@ -217,8 +217,12 @@ while IFS= read -r line; do
       case "$vmode" in ''|ro|rw) ;; *) fail 'volume: the mode can only be ro or rw' ;; esac
       is_abs "$vdst" || fail 'volume: the target must be an absolute path'
       case "$vsrc" in
-        /*) is_abs "$vsrc" || fail 'volume: invalid host path'; host_path_risk "$vsrc" ;;
-        *) valid_name "$vsrc" || fail 'volume: the source must be a volume name or an absolute host path' ;;
+        /*) is_abs "$vsrc" || fail 'volume: invalid host path'
+          [ "${BOSUN_OWN_PRINCIPAL-}" = '' ] || fail 'own mode creates named volumes only (no host bind mounts)'
+          host_path_risk "$vsrc" ;;
+        *) valid_name "$vsrc" || fail 'volume: the source must be a volume name or an absolute host path'
+          case "$vsrc" in *[!A-Za-z0-9_.-]*) fail 'volume: invalid volume name' ;; esac
+          OWN_VOL_NAMES="$OWN_VOL_NAMES$vsrc$own_nl" ;;
       esac
       set -- "$@" "--volume=$v" ;;
     tmpfs) [ -n "$v" ] || continue
@@ -228,6 +232,7 @@ while IFS= read -r line; do
     label) [ -n "$v" ] || continue
       case "$v" in *=*) ;; *) fail 'label: use key=value' ;; esac
       case "${v%%=*}" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_./-]*) fail 'label: invalid key' ;; esac
+      case "${v%%=*}" in bosun.own.*) fail "label: the ${own_prefix}* prefix is reserved for Bosun" ;; esac
       set -- "$@" "--label=$v" ;;
     network) once network; [ -n "$v" ] || continue
       case "$v" in bridge|none) ;; host) add_risk 'host network' ;; *) valid_name "$v" || fail 'network: invalid network name' ;; esac
@@ -362,11 +367,18 @@ if [ "$ID_ACTIVE" -eq 1 ]; then
   set -- "$@" "--label=bosun.identity.mode=$ID_MODE" "--label=bosun.identity.preset=$ID_PRESET"
 fi
 if [ "$EPCLEAR" -eq 1 ]; then set -- "$@" '--entrypoint='; elif [ -n "$EPFIRST" ]; then set -- "$@" "--entrypoint=$EPFIRST"; fi
+# Own mode never creates a privileged or risky container, whatever allow_risky says: docker.privileged is separate.
+if [ -n "${BOSUN_OWN_PRINCIPAL-}" ]; then [ -z "$RISKY" ] || own_risky_refuse; fi
 case "$BOSUN_PARAM_allow_risky" in
   true) ;;
   *) [ -z "$RISKY" ] || fail "needs elevated container options ($RISKY)" ;;
 esac
 # <<< settings parser
+
+# Bosun's own labels go last, so a user label of the same key (refused above) could never win: Docker keeps the last
+# duplicate. Without a caller identity (a direct script run) nothing is stamped; core always sends one for this action.
+own_stamp_args || { [ -z "${BOSUN_OWN_PRINCIPAL-}" ] || fail 'the caller identity is missing'; }
+[ -z "$OWN_ARGS" ] || set -- "$@" $OWN_ARGS
 
 [ -n "$S_IMAGE" ] || fail 'image is required'
 [ -z "$S_NAME" ] || set -- "$@" "--name=$S_NAME"
@@ -391,12 +403,38 @@ lastline() {
   printf '%s' "$_m" | cut -c1-400
 }
 
+# Own mode: a named volume the container mounts must not exist yet or be owned by this caller. A volume that does not
+# exist yet is created here WITH the labels, never implicitly by `-v name:/x` (which makes an unlabeled volume); a named
+# network must be owned by this caller or be bridge/none. Without this guard one key could mount another key's volume.
+own_prepare_references() {
+  own_mode || return 0
+  while IFS= read -r _rv; do
+    [ -n "$_rv" ] || continue
+    if $D volume inspect "$_rv" >/dev/null 2>&1; then
+      own_guard volume "$_rv"
+    else
+      own_stamp_args || own_fail 'the caller identity is missing'
+      $D volume create $OWN_ARGS "$_rv" >/dev/null 2>"$errf" || fail "the volume $_rv could not be created: $(lastline)"
+    fi
+  done <<EOS
+$OWN_VOL_NAMES
+EOS
+  case "${S_NETWORK-}" in
+    ''|bridge|none) ;;
+    *)
+      $D network inspect "$S_NETWORK" >/dev/null 2>&1 || own_refuse
+      own_guard network "$S_NETWORK" ;;
+  esac
+  return 0
+}
+
 echo 'PROGRESS 1/4'
 echo "[step] Checking the image $S_IMAGE"
 if ! $D image inspect --format '{{.Id}}' "$S_IMAGE" >/dev/null 2>&1; then
   echo "[step] Pulling $S_IMAGE"; registry_env "$S_IMAGE"; $D pull "$S_IMAGE" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $S_IMAGE failed: $msg$(registry_hint "$msg")"; }
 fi
 IMGREF=$S_IMAGE
+own_refuse_image_labels "$IMGREF"
 if [ "$ID_ACTIVE" -eq 1 ]; then
   ident_compat "$IMGREF"
   while IFS= read -r _icr; do [ -z "$_icr" ] || echo "[step] File identity: $_icr"; done <<EOS
@@ -407,6 +445,7 @@ fi
 echo 'PROGRESS 2/4'
 unraid_prepare_host_paths "$@"
 linux_prepare_host_paths "$@"
+own_prepare_references
 echo "[step] Creating the container"
 id=$($D create "$@" 2>"$errf") || fail "creating the container failed: $(lastline)"
 id=$(printf '%s\n' "$id" | tail -n 1)

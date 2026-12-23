@@ -126,11 +126,14 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
       // Stream actions are API only: an agent must not stream gigabytes through a tool result (level 30).
       if (a.kind === 'screen' || a.kind === 'download' || a.kind === 'upload') continue;
       const wholeServerOnly = !a.target;
-      const access = accessOf(canUse(a.permission, { wholeServerOnly }));
+      const full = accessOf(canUse(a.permission, { wholeServerOnly }));
+      const own = a.own ? accessOf(canUse(a.own.permission, { wholeServerOnly })) : null;
+      const access = { held: full.held || !!own?.held, denied: full.denied && (!own || own.denied) };
       if (access.denied) continue;
       const name = takeName(used, `${w.type}__${a.id}`, 'action');
       if (!name) continue;
       const label = w.permissionLabels[a.permission] ?? a.permission;
+      const ownLabel = a.own ? (w.permissionLabels[a.own.permission] ?? a.own.permission) : null;
       const risk = w.permissionRisks[a.permission];
       const destructive = a.confirm?.destructive === true || risk === 'high';
       out.push({
@@ -141,6 +144,11 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
           `${a.label}.`,
           a.description,
           `Needs the "${label}" permission.`,
+          a.own?.unavailable
+            ? `"${ownLabel}" alone is not enough: ${a.own.unavailable}`
+            : ownLabel
+              ? `Or hold "${ownLabel}" to run it in own mode on only the objects that caller created; own mode never implies "${label}".`
+              : undefined,
           a.kind === 'terminal'
             ? 'Returns a single-use token for a browser WebSocket (/ws/api-terminal?token=...). MCP clients cannot open that WebSocket; use terminal_open with container for an interactive shell.'
             : a.kind === 'power'

@@ -42,6 +42,9 @@ const ntfy = require('./src/lib/notifications/ntfy');
 const mailer = require('./src/lib/collect/mailer');
 const packages = require('./src/lib/collect/packages');
 const packageState = require('./src/lib/collect/package-state');
+const ownershipScan = require('./src/lib/widgets/ownership/scan');
+const { reconcile: reconcileOwnership } = require('./src/lib/widgets/ownership/reconcile');
+const { orphanPlan } = require('./src/lib/widgets/ownership/orphans');
 const registryRun = require('./src/lib/collect/registry-run');
 const { extractMetrics, shapeData } = require('./src/lib/widgets/runtime/data');
 
@@ -176,6 +179,21 @@ function notificationStatement(n) {
       n.kind, n.link || null, n.dedupeKey || null, n.audience || null, n.data ? JSON.stringify(n.data) : null,
     ],
   };
+}
+
+/** The display name of a principal id (`apikey:<id>` or a user id), for the ownership report's owner_name column. */
+async function ownerNameMap(owners) {
+  const map = {};
+  for (const id of new Set(owners)) {
+    if (String(id).startsWith('apikey:')) {
+      const rows = await query('SELECT name FROM api_keys WHERE id = ?', [String(id).slice(7)]);
+      if (rows.length) map[id] = rows[0].name;
+    } else {
+      const rows = await query('SELECT username, display_name FROM users WHERE id = ?', [id]);
+      if (rows.length) map[id] = rows[0].display_name || rows[0].username;
+    }
+  }
+  return map;
 }
 
 /** rqlite wrappers for the shared registry budget (registry-run.js expects {values} and rows_affected). */
@@ -378,6 +396,7 @@ class HostAgent {
     this.pkgList = packages.collectorsFrom(rows);
     this.pkgProbes = packageState.stateProbesFrom(rows);
     this.pkgTrackers = packages.snapshotTrackersFrom(rows);
+    this.pkgOwnership = ownershipScan.scannersFrom(rows);
     this.pkgListAt = now;
     return this.pkgList;
   }
@@ -447,6 +466,144 @@ class HostAgent {
    * `pkg:<type>` ({ok, data} or {ok:false, error}). In the background on the open connection: it never delays
    * or fails the regular poll or the host's online status.
    */
+  /**
+   * One ownership scan per package type that declares `spec.ownership`, on its interval. The result is reconciled with the
+   * `owned_objects` rows for this server. A scan and its guard are separate: the label on the object is what a host script
+   * checks, and a row written here (or a suggestion) never changes an authorization decision.
+   */
+  async collectOwnership(client, force, now) {
+    const scanners = this.pkgOwnership || [];
+    if (!scanners.length) return;
+    this.ownLast = this.ownLast || {};
+    for (const s of scanners) {
+      if (!ownershipScan.isDue(s, this.ownLast[s.type], now, force)) continue;
+      this.ownLast[s.type] = now;
+      // Like a collector, the scan script's `as` decides the account: the Docker labels are read as the privileged service
+      // account, which is the only one with Docker access on a split-user host.
+      const exec = async (command, opts) => {
+        const conn = s.script.as === 'shell' ? await this.ensureShellClient() : client;
+        return this.execOn(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
+      };
+      const result = await ownershipScan.runScan(s, this.platform, exec);
+      if (!result.ok) { warn(`${this.row.name}: ${s.type} ownership scan: ${result.error}`); continue; }
+      try { await this.storeOwnership(result.objects, now, s, exec); } catch (err) { warn(`${this.row.name}: ${s.type} ownership reconcile: ${err.message}`); }
+    }
+  }
+
+  async storeOwnership(objects, now, scanner, exec) {
+    const rows = await query('SELECT * FROM owned_objects WHERE server_id = ?', [this.id]);
+    const out = reconcileOwnership({ rows, objects, now, serverId: this.id });
+    const names = await ownerNameMap(out.rows.map(r => r.owner).filter(Boolean));
+    const statements = [];
+    for (const r of out.rows) {
+      const ownerName = r.owner ? (names[r.owner] || null) : null;
+      statements.push({
+        sql: `INSERT INTO owned_objects (id, server_id, kind, name, owner, owner_name, instance, status, image, stack, privileged, risky, docker_id, first_seen, last_seen, missing_scans, note, suggestion, orphan)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET server_id = excluded.server_id, kind = excluded.kind, name = excluded.name, owner = excluded.owner,
+                owner_name = excluded.owner_name, instance = excluded.instance, status = excluded.status, image = excluded.image, stack = excluded.stack,
+                privileged = excluded.privileged, risky = excluded.risky, docker_id = excluded.docker_id, last_seen = excluded.last_seen,
+                missing_scans = excluded.missing_scans, note = excluded.note, suggestion = excluded.suggestion, orphan = excluded.orphan`,
+        params: [r.id, r.server_id, r.kind, r.name, r.owner, ownerName, r.instance, r.status, r.image, r.stack, r.privileged, r.risky, r.docker_id, r.first_seen, r.last_seen, r.missing_scans, r.note, r.suggestion, r.orphan],
+      });
+    }
+    for (const id of out.removed) statements.push({ sql: 'DELETE FROM owned_objects WHERE id = ? AND server_id = ?', params: [id, this.id] });
+    for (let i = 0; i < statements.length; i += 200) await executeBatch(statements.slice(i, i + 200));
+    await this.sweepOrphans(scanner, now, exec);
+  }
+
+  /** A predicate over principal ids: a user id exists while its `users` row does; an `apikey:<id>` while its key and
+   *  (when it records one) its creator user exist. */
+  async principalExistsMap(owners) {
+    const alive = new Set();
+    for (const owner of new Set(owners.filter(Boolean))) {
+      if (String(owner).startsWith('apikey:')) {
+        const rows = await query(
+          'SELECT k.id AS id, k.created_by AS created_by, u.id AS uid FROM api_keys k LEFT JOIN users u ON u.id = k.created_by WHERE k.id = ?',
+          [String(owner).slice(7)]);
+        if (rows.length && (!rows[0].created_by || rows[0].uid)) alive.add(owner);
+      } else {
+        const rows = await query('SELECT id FROM users WHERE id = ?', [owner]);
+        if (rows.length) alive.add(owner);
+      }
+    }
+    return (owner) => alive.has(owner);
+  }
+
+  /**
+   * The opt-in orphan sweep (the widget config `orphan_policy` = off | report | remove, `grace_hours`, default off and 24).
+   * It selects rows whose owner principal is gone and which are not privileged or risky, and either marks them or removes
+   * them through the package's ownership remove script. Every removal is audited with `deleted_own` and `orphan`.
+   */
+  async sweepOrphans(scanner, now, exec) {
+    const config = scanner.config && typeof scanner.config === 'object' ? scanner.config : {};
+    const policy = String(config.orphan_policy ?? config.orphanPolicy ?? 'off').trim().toLowerCase();
+    if (policy !== 'report' && policy !== 'remove') return;
+    const rows = await query(
+      "SELECT * FROM owned_objects WHERE server_id = ? AND owner IS NOT NULL AND status IN ('active', 'missing')", [this.id]);
+    if (!rows.length) {
+      warn(`${this.row.name}: ${scanner.type} orphan sweep: no candidate rows (policy ${policy})`);
+      return;
+    }
+    const exists = await this.principalExistsMap(rows.map(r => r.owner));
+    const rawGrace = config.grace_hours ?? config.graceHours;
+    const configured = rawGrace === undefined || rawGrace === null || rawGrace === '' ? 24 : Number(rawGrace);
+    const graceHours = Number.isFinite(configured) && configured >= 0 ? configured : 24;
+    const plan = orphanPlan(rows, { now, graceHours, exists, policy });
+    const candidates = plan.report.length + plan.remove.length;
+    if (!candidates) {
+      warn(`${this.row.name}: ${scanner.type} orphan sweep: no candidates (policy ${policy}, grace ${graceHours}h)`);
+      return;
+    }
+    log(`${this.row.name}: ${scanner.type} orphan sweep: ${candidates} candidate(s) (policy ${policy})`);
+    if (policy === 'report') {
+      await executeBatch(plan.report.map((row) => ({
+        sql: "UPDATE owned_objects SET orphan = 1, note = 'orphan: the owner no longer exists' WHERE id = ? AND server_id = ?",
+        params: [row.id, this.id],
+      })));
+      return;
+    }
+    if (!scanner.remove) {
+      warn(`${this.row.name}: ${scanner.type} orphan sweep: policy is remove but the package has no ownership remove script; ${plan.remove.length} candidate(s) left in place`);
+      await executeBatch(plan.remove.map((row) => ({
+        sql: 'UPDATE owned_objects SET orphan = 1, note = ? WHERE id = ? AND server_id = ?',
+        params: ['orphan: removal unavailable: the package has no ownership remove script', row.id, this.id],
+      })));
+      return;
+    }
+    const statements = [];
+    for (const row of plan.remove) {
+      let result;
+      try {
+        result = await ownershipScan.runRemove(scanner, this.platform, exec, {
+          kind: row.kind, name: row.name, owner: row.owner, id: row.id,
+        });
+      } catch (err) {
+        result = { ok: false, error: String((err && err.message) || err) };
+      }
+      if (result.ok) {
+        statements.push({
+          sql: "UPDATE owned_objects SET orphan = 1, note = 'orphan: removed' WHERE id = ? AND server_id = ?",
+          params: [row.id, this.id],
+        });
+        statements.push({
+          sql: 'INSERT INTO audit_log (id, user_id, server_id, action, category, details, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          params: [crypto.randomUUID(), null, this.id, 'ownership.orphan_remove', 'widgets',
+            JSON.stringify({ deleted_own: true, orphan: true, kind: row.kind, name: row.name, owner: row.owner, label_id: row.id }).slice(0, 900), 'success'],
+        });
+        log(`${this.row.name}: orphan sweep removed ${row.kind} ${row.name}`);
+      } else {
+        const error = String(result.error || 'the removal failed').slice(0, 200);
+        warn(`${this.row.name}: orphan sweep could not remove ${row.kind} ${row.name}: ${error}`);
+        statements.push({
+          sql: 'UPDATE owned_objects SET orphan = 1, note = ? WHERE id = ? AND server_id = ?',
+          params: [`orphan: removal failed: ${error}`, row.id, this.id],
+        });
+      }
+    }
+    await executeBatch(statements);
+  }
+
   collectPackages(client, force) {
     if (this.pkgRunning) {
       // A forced request (a refresh or a restart) must not be lost because a collection was already running.
@@ -561,6 +718,8 @@ class HostAgent {
         const tracked = extractMetrics(t.metrics, shapeData(t, parsed));
         if (Object.keys(tracked).length) await executeBatch(store.metricStatements(this.id, tracked, Date.now()));
       }
+      // Ownership scans of the packages that declare one (`spec.ownership`). The leader only, like the rest of this.
+      await this.collectOwnership(client, force, now);
     })()
       .catch(err => warn(`${this.row.name}: package widget collection failed: ${err.message}`))
       .finally(() => {

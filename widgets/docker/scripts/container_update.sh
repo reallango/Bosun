@@ -22,6 +22,9 @@ $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'
 errf=$(mktemp) || fail 'cannot create a temporary file'
 tmp=$(mktemp -d) || fail 'cannot create a temporary folder'
 trap 'rm -f "$errf"; rm -rf "$tmp"' EXIT
+# Own mode: update only the caller's own, non-risky container. The exported settings keep the bosun.own.* labels, so the
+# replacement stays owned by the same principal.
+own_guard_container "$name"
 
 # The repository of an image reference (no tag, no digest), to recognise Bosun's own image.
 repo_of() { r=${1%%@*}; case "${r##*/}" in *:*) r=${r%:*} ;; esac; printf '%s' "$r"; }
@@ -42,6 +45,9 @@ if [ "$newid" = "$curid" ]; then
   unraid_set_update_status "$image" "$name"
   echo 'PROGRESS 6/6'; echo "DONE already up to date: $name"; exit 0
 fi
+# The new image's labels are merged into the rebuilt container. An image that carries bosun.own.* labels would forge
+# ownership or overwrite the caller's label, so it is refused for every principal before anything is touched.
+own_refuse_image_labels "$image"
 echo 'PROGRESS 2/6'; echo "[step] The image changed; reading the settings of $name"
 # >>> export collector (the same text in export_run.sh, export_compose.sh, container_update.sh and backup_restore.sh; a test compares them)
 # Docker's own `json` template function prints every string as JSON, so nothing a container contains can break the lines.
@@ -407,6 +413,13 @@ if ! awk -f "$tmp/prog.awk" "$tmp/in" > "$tmp/out" 2>"$tmp/err"; then fail "coul
 cmd=$(cat "$tmp/out")
 case "$cmd" in 'docker run -d'*) ;; *) fail 'could not build the container command' ;; esac
 rest=${cmd#docker run -d}
+own_fields container "$name" >/dev/null 2>&1 || true
+# A replacement of a container that predates Bosun's labels gets a fresh set from the caller, so the update result is
+# owned like any other container Bosun created.
+if [ -z "$_gid" ]; then
+  own_stamp_args || { [ -z "${BOSUN_OWN_PRINCIPAL-}" ] || fail 'the caller identity is missing'; }
+  [ -z "$OWN_ARGS" ] || rest=" $OWN_ARGS$rest"
+fi
 
 BACKUP="$name-bosun-old"
 if $D inspect --type container --format '{{.Id}}' "$BACKUP" >/dev/null 2>&1; then

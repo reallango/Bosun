@@ -145,6 +145,8 @@ function validateParamValues(declared, input, platform) {
 
 const PARAM_NAME_RE = /^[a-z][a-zA-Z0-9_]*$/;
 const CRED_NAME_RE = /^BOSUN_CRED_[A-Z0-9_]+$/;
+/** A core-provided environment variable name (POSIX and PowerShell both accept this shape). */
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const JOB_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 
 /**
@@ -185,12 +187,18 @@ function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
   const credentials = opts.credentials && typeof opts.credentials === 'object' ? opts.credentials : {};
   const credentialNames = Object.keys(credentials);
   for (const n of credentialNames) if (!CRED_NAME_RE.test(n)) throw new Error(`invalid credential variable "${n}"`);
+  // Core-provided identity for own-mode and label stamping (BOSUN_PRINCIPAL_ID, BOSUN_OWN_INSTANCE,
+  // BOSUN_OWN_PRINCIPAL). They come from the authenticated caller, never from a parameter, and are not in BOSUN_PARAMS.
+  const extraEnv = opts.extraEnv && typeof opts.extraEnv === 'object' ? opts.extraEnv : {};
+  const extraNames = Object.keys(extraEnv);
+  for (const n of extraNames) if (!ENV_NAME_RE.test(n)) throw new Error(`invalid environment variable "${n}"`);
   if (powershell && (secretNames.length || credentialNames.length)) throw new Error(`Secrets and credentials are not available to scripts on ${adapter.manifest.name} hosts`);
   if (powershell) {
-    return { command: `${psPreludeLines(params, inlineNames, { ...opts, jobId }).join('\n')}\n${scriptText}` };
+    const extra = extraNames.map((n) => `$env:${n} = ${quotePs(extraEnv[n])}`);
+    return { command: `${psPreludeLines(params, inlineNames, { ...opts, jobId }).join('\n')}\n${extra.join('\n')}${extra.length ? '\n' : ''}${scriptText}` };
   }
   const outputEnv = opts.maxOutput ? `BOSUN_MAX_OUTPUT_BYTES=${quoteSh(String(opts.maxOutput))}` : '';
-  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, ...(outputEnv ? [outputEnv] : []), ...(jobId ? [`BOSUN_JOB_ID=${quoteSh(jobId)}`] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...inlineNames.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
+  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, ...(outputEnv ? [outputEnv] : []), ...(jobId ? [`BOSUN_JOB_ID=${quoteSh(jobId)}`] : []), ...extraNames.map((n) => `${n}=${quoteSh(extraEnv[n])}`), `BOSUN_PARAMS=${quoteSh(json)}`, ...inlineNames.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
   // A job records the process id of its script so that a cancel can stop it and everything it started.
   const runner = jobId
     ? `f=$(mktemp) || exit 1; ${pidPathSh(jobId)}; cat > "$f"; sh -c 'rm -f "$1"; (umask 077; echo $$ > "$1"); exec sh "$2" < /dev/null' bosun "$p" "$f"; rc=$?; rm -f "$f" "$p"; exit $rc`

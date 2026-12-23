@@ -18,7 +18,7 @@ import type { FieldSpec } from './spec';
 
 import { validateResourceFields, validateTarget, type ResourceFields, type ResourceTarget } from './resources';
 
-export const MAX_DATASETS = 23;
+export const MAX_DATASETS = 24;
 export const MAX_SCREENS = 16;
 export const MAX_MENU = 6;
 /** A dataset fills its script's parameters from at most the 12 parameters a dataset may declare. */
@@ -39,8 +39,12 @@ export interface DatasetSpec {
   resources?: ResourceFields;
   /** Credentials the dataset's script receives (see credentials-schema.ts); they reach it as BOSUN_CRED_* only. */
   credentials?: CredentialUse[];
-  /** The script lists local data only; Bosun asks the registry itself with the shared digest cache (`registry`). */
-  runtime?: 'registry';
+  /**
+   * `registry`: the script lists local data only and Bosun asks the registry itself with the shared digest cache.
+   * `ownership`: the dataset reads Bosun's own `owned_objects` report for this server (no host script runs); this is a
+   * generic core surface any package may use (level 34).
+   */
+  runtime?: 'registry' | 'ownership';
   /**
    * Script parameter -> a path into the widget's stored settings (`config.vm.usable_csv`). A caller that leaves the
    * parameter out gets the value of the first widget instance of this type on the server (by creation), so the MCP
@@ -115,8 +119,8 @@ export function validateDatasets(raw: unknown, scripts: Record<string, ScriptSpe
         args[name] = path;
       }
     }
-    if (d.runtime !== undefined && d.runtime !== 'registry') return fail(`${where}: "runtime" must be "registry"`);
-    const runtime = d.runtime === 'registry' ? 'registry' as const : undefined;
+    if (d.runtime !== undefined && d.runtime !== 'registry' && d.runtime !== 'ownership') return fail(`${where}: "runtime" must be "registry" or "ownership"`);
+    const runtime = d.runtime === 'registry' ? 'registry' as const : d.runtime === 'ownership' ? 'ownership' as const : undefined;
     const maxOutputKb = d.maxOutputKb === undefined ? undefined : intIn(d.maxOutputKb, 1, MAX_DATASET_OUTPUT_KB, 256);
     if (maxOutputKb === null) return fail(`${where}: maxOutputKb must be a whole number from 1 to ${MAX_DATASET_OUTPUT_KB}`);
     out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(args && Object.keys(args).length ? { args } : {}), ...(maxOutputKb !== undefined ? { maxOutputKb } : {}) };
