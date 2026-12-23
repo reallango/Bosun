@@ -79,7 +79,7 @@ never imports SSH, the File Manager or the database; tests use in-memory fakes.
 | `openDownload(path, jail?)` | Stream session with the file's bytes, the header size (or `null`), and `abort()`/`done`. Uses the File Manager `download` stream action. |
 | `openUpload(dir, name, declaredSize, conflict, jail?)` | Stream session using the `upload` stream action. The script writes a temp file and renames it; `declaredSize` is the `expected_bytes`/Content-Length value (required on Windows). |
 | `hash(path, jail?)` | `{size, sha256, modified}` re-read from that host's disk. |
-| `mkdir`, `rename`, `stat` | One directory, one rename inside a parent, one stat (`null` when absent). `stat` lists the parent; when that listing is truncated and the name is not in it, it asks about the exact path through the `hash` dataset instead (success = file, "is a folder" = dir, "symbolic link" = link, a definite "does not exist" = `null`, any other error throws). |
+| `mkdir`, `rename`, `stat`, `list` | One directory, one rename inside a parent, one stat (`null` when absent), one readable listing. `stat` lists the parent; when that listing is truncated and the name is not in it, it asks about the exact path through the `hash` dataset instead (success = file, "is a folder" = dir, "symbolic link" = link, a definite "does not exist" = `null`, any other error throws). `list` throws when the directory cannot be read and is used as the positive control for a marker lookup that answered "absent". |
 | `freeSpace(dir, jail?)` | Free bytes on the destination filesystem. |
 | `deleteVerified(base, files[{rel,size,modified,sha256}], dirs[rel], jail?)` | Deletes only the named files after re-reading size, modified time and SHA-256; a missing or different hash is skipped, never deleted on size and time alone. Then removes named empty directories. `''` names `base` itself. Returns `{deleted[], skipped[{rel,reason}], failed[{rel,reason}]}`. Never recursive. |
 | `setMtime?` | Optional. When absent or failing, the result records `mtimeNotPreserved`. |
@@ -189,6 +189,10 @@ The explicit manual delete for a finished copy or an un-deleted move.
   hours on a large tree. Every marker is removed. A marker that cannot be written or removed, or a probe error,
   refuses the delete (`409 SAME_STORAGE_UNKNOWN`; a move keeps its source): nothing is deleted without a successful
   probe. This is checked live, so old records are covered too.
+- The service-account retry deletes with a stronger account than the one that ran the probe. A marker-absent answer is
+  therefore trusted only after listing the probed source directory succeeds; a source folder that is already gone must
+  be shown absent from a listable parent, and every other error refuses with `409 SAME_STORAGE_UNKNOWN` and deletes
+  nothing. The normal account and the automatic move keep the cheaper probe.
 - The old `all` scope, which deleted unverified source items after an acknowledgement, was removed. Sending it
   is refused with `400 SCOPE_ALL_REFUSED`.
 

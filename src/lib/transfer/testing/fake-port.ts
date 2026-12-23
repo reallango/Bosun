@@ -61,6 +61,8 @@ export interface FakePortOptions {
   treeLimit?: number;
   /** Folder rels the tree lists with unreadable:true and does not descend into. */
   unreadableDirs?: string[];
+  /** Absolute folder paths that `list` refuses, like a folder the account cannot enter. */
+  unlistableDirs?: string[];
   gates?: Partial<Record<'openDownload' | 'openUpload' | 'hash' | 'deleteVerified' | 'rename' | 'mkdir', Deferred>>;
 }
 
@@ -86,7 +88,7 @@ export class FakePort implements TransferPort {
   readonly maxPathLength: number;
   readonly nodes = new Map<string, FakeNode>();
   readonly calls = {
-    tree: 0, openDownload: 0, openUpload: 0, hash: 0, mkdir: 0, rename: 0, stat: 0, freeSpace: 0, deleteVerified: 0, setMtime: 0,
+    tree: 0, openDownload: 0, openUpload: 0, hash: 0, mkdir: 0, rename: 0, stat: 0, list: 0, freeSpace: 0, deleteVerified: 0, setMtime: 0,
   };
   readonly downloads: string[] = [];
   readonly uploads: Array<{ dir: string; name: string; conflict: TransferConflict }> = [];
@@ -415,6 +417,14 @@ export class FakePort implements TransferPort {
       }
     }
     this.renames.push({ from: fromKey, to: toKeyValue });
+  }
+
+  async list(path: string): Promise<void> {
+    this.calls.list += 1;
+    const key = this.findKey(path);
+    if (!key) throw new Error('the folder does not exist');
+    if (this.nodes.get(key)!.kind !== 'dir') throw new Error('not a folder');
+    if (this.opts.unlistableDirs?.includes(key)) throw new Error('the folder could not be read');
   }
 
   async stat(path: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {

@@ -470,6 +470,38 @@ describe('two server entries over one storage', () => {
     expect(markers(destination)).toEqual([]);
   });
 
+  it('keeps the source of a service retry when both entries reach one storage', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/home/u/s': { kind: 'dir' }, '/home/u/s/b.txt': 'a' } });
+    const destination = new FakePort({ serverId: 'destination' });
+    oneStorage(source, destination);
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({
+      from: { serverId: 'source', path: '/home/u/s/b.txt' },
+      to: { serverId: 'destination', dir: '/home/u/s' },
+      mode: 'copy', conflict: 'overwrite', status: 'done',
+      manifest: {
+        root: '/home/u/s/b.txt', kind: 'file' as const,
+        entries: [{ rel: '', kind: 'file' as const, size: 1, modified: 1000 }],
+        files: 1, bytes: 1, truncated: false,
+      },
+      result: result({
+        verifiedRels: [''], verifiedHashes: { '': result().verifiedHashes!['a.txt'] },
+        copied: 1, bytesCopied: 1, filesTotal: 1, bytesTotal: 1,
+        sourceRoot: '/home/u/s/b.txt', destinationRoot: '/home/u/s/b.txt',
+      }),
+    }));
+
+    const out = await deleteTransferSource(record.id, {
+      scope: 'verified', account: 'service', deps: deps(store, source, destination, []),
+    });
+
+    expect(out.deleted).toEqual([]);
+    expect(out.sourceKept).toBe(true);
+    expect(out.skipped.some(item => item.rel === '' && item.reason.includes('same file'))).toBe(true);
+    expect(source.nodes.has('/home/u/s/b.txt')).toBe(true);
+    expect(markers(destination)).toEqual([]);
+  });
+
   it('keeps a folder source whose copy is the same folder, checked per directory', async () => {
     const source = new FakePort({ serverId: 'source', initial: {
       '/home/u/s': { kind: 'dir' }, '/home/u/s/sub': { kind: 'dir' }, '/home/u/s/sub/b.txt': 'b',
@@ -552,6 +584,7 @@ describe('the manual source delete as the admin account', () => {
       scope: 'verified', account: 'service', userId: 'user-1', deps: deps(store, source, destination, audits),
     });
     expect(source.deleteAccounts).toEqual(['service']);
+    expect(source.calls.list).toBe(1);
     expect(out.deleted.sort()).toEqual(['', 'a.txt', 'b.txt']);
     expect(out.sourceKept).toBe(false);
     const saved = await store.get(record.id);
@@ -562,6 +595,25 @@ describe('the manual source delete as the admin account', () => {
     expect(new Set(entries.map(entry => entry.serverId))).toEqual(new Set(['source', 'destination']));
     // Never a credential: the details carry only the account name.
     expect(entries.every(entry => !/(password|secret|token)/i.test(entry.details ?? ''))).toBe(true);
+  });
+
+  it('refuses the service retry when the widget account cannot list the source folder', async () => {
+    const source = new FakePort({
+      serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' }, unlistableDirs: ['/data'],
+    });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+
+    await expect(deleteTransferSource(record.id, {
+      scope: 'verified', account: 'service', deps: deps(store, source, destination, []),
+    })).rejects.toMatchObject({ code: 'SAME_STORAGE_UNKNOWN' } as Partial<DeleteSourceError>);
+
+    expect(source.calls.list).toBe(1);
+    expect(source.calls.deleteVerified).toBe(0);
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
+    expect(markers(destination)).toEqual([]);
   });
 
   it('uses the widget account when no account is named', async () => {

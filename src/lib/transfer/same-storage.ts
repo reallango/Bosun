@@ -37,6 +37,12 @@ export interface SameStorageProbeOptions {
   destinationJail?: string;
   /** The marker name for each probe; a random hidden name by default. */
   markerName?: () => string;
+  /**
+   * Trust a "marker absent" answer only after listing the probed source directory. The widget account may be unable to
+   * enter a folder that the service account can delete, and its hash action reports that as "does not exist"; the list
+   * is the positive control that the folder really is readable by the account that did the lookup.
+   */
+  listControl?: boolean;
 }
 
 export interface SameStorageItems {
@@ -52,6 +58,7 @@ export class SameStorageProbe {
   private readonly sourceJail: string | undefined;
   private readonly destinationJail: string | undefined;
   private readonly markerName: () => string;
+  private readonly listControl: boolean;
   /** One marker per directory pair, however many files the pair holds. */
   private readonly directories = new Map<string, Promise<boolean>>();
 
@@ -61,6 +68,7 @@ export class SameStorageProbe {
     this.sourceJail = opts.sourceJail;
     this.destinationJail = opts.destinationJail;
     this.markerName = opts.markerName ?? (() => `${MARKER_SUFFIX}${randomBytesHex(6)}`);
+    this.listControl = opts.listControl === true;
   }
 
   /**
@@ -148,6 +156,9 @@ export class SameStorageProbe {
         same = true;
       } catch (err) {
         if (!isAbsentError(err)) throw err;
+        if (this.listControl) {
+          await this.confirmAbsentMarker(sourceDir);
+        }
       }
     } catch (err) {
       probeError = err;
@@ -172,6 +183,39 @@ export class SameStorageProbe {
         : new SameStorageProbeError(`the source and destination directories could not be compared: ${messageOf(probeError)}`);
     }
     return same;
+  }
+
+  /**
+   * The source lookup said the marker is absent. For the service retry, prove the source folder was readable by listing
+   * it. A folder that is already gone (a retry after a completed delete) is safe too: its parent must list, and the
+   * folder must then be absent, so there is nothing left to delete. Every other answer refuses.
+   */
+  private async confirmAbsentMarker(sourceDir: string): Promise<void> {
+    try {
+      await this.source.list(sourceDir, this.sourceJail);
+      return;
+    } catch (err) {
+      if (!isAbsentError(err)) {
+        throw new SameStorageProbeError(
+          `the source folder "${sourceDir}" could not be listed to confirm the marker is absent, so no source file was deleted: ${messageOf(err)}`,
+        );
+      }
+    }
+    const parent = this.source.dirName(sourceDir);
+    try {
+      await this.source.list(parent, this.sourceJail);
+      const entry = await this.source.stat(sourceDir, this.sourceJail);
+      if (entry) {
+        throw new SameStorageProbeError(
+          `the source folder "${sourceDir}" exists but could not be listed, so the marker's absence was not trusted and no source file was deleted`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof SameStorageProbeError) throw err;
+      throw new SameStorageProbeError(
+        `the source folder "${sourceDir}" could not be proven absent, so no source file was deleted: ${messageOf(err)}`,
+      );
+    }
   }
 
   private async removeMarker(

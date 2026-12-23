@@ -497,6 +497,9 @@ export async function deleteTransferSource(
   const requestedDirs = dirs;
   const probe = new SameStorageProbe({
     source: port, destination, sourceJail: record.from.jail, destinationJail: record.to.jail,
+    // The service account deletes, but the probe reads as the widget account. An "absent" marker from a folder the
+    // widget account cannot enter is not proof of different storage, so require a readable listing first.
+    listControl: account === 'service',
   });
   let same: SameStorageItems = { files: new Set(), dirs: new Set() };
   if (requestedFiles.length || requestedDirs.length) {

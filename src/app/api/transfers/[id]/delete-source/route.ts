@@ -6,7 +6,8 @@
  * content hash) still match the verified copy, and a truncated or unreadable tree skips what it does not cover.
  * Unverified source items are never deleted, so the old `all` scope is refused. `account: "service"` is the
  * explicit admin retry: it needs the delete permission AND the admin permission on the source server, runs the package's
- * `delete_verified_service` action, and is allowed only with `verified`. The automatic move never uses it.
+ * `delete_verified_service` action, and is allowed only with `verified`. Its probe must also prove the widget account
+ * can list the source folder before a marker-absent answer is trusted. The automatic move never uses it.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireAuth } from '@/lib/auth/middleware';

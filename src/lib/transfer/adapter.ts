@@ -295,6 +295,10 @@ class FilesTransferPort implements TransferPort {
     return parseHashResult(raw);
   }
 
+  async list(path: string, jail?: string): Promise<void> {
+    await this.readJson('list', { path, ...jailArg(jail) });
+  }
+
   async stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
     const parent = this.dirName(path);
     const name = this.baseName(path);
