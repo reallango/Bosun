@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { AuditActions, type AuditLogEntry } from '@/lib/audit/logger';
 import { cancelTransfer, deleteTransferSource, DeleteSourceError, recoverInterruptedTransfers, runTransferJob } from './runner';
 import { deferred, FakePort } from './testing/fake-port';
+import { oneStorage, preserveOverwriteMtime } from './testing/fake-same-storage';
 import { MemoryTransferStore, transferRecord } from './testing/fake-store';
 import { DEFAULT_TRANSFER_LIMITS, type TransferLimits, type TransferResult } from './types';
 
 const LIMITS: TransferLimits = { ...DEFAULT_TRANSFER_LIMITS, maxBytes: 1_000_000, maxFiles: 1000, maxFileBytes: 1_000_000 };
+
+const markers = (port: FakePort): string[] =>
+  Array.from(port.nodes.keys()).filter(key => key.includes('.bosun-same-storage-'));
 
 function deps(store: MemoryTransferStore, source: FakePort, destination: FakePort, audits: AuditLogEntry[]) {
   return {
@@ -283,6 +287,132 @@ describe('a manual delete rechecks the destination copy', () => {
   });
 });
 
+describe('two server entries over one storage', () => {
+  const fileRecord = (mode: 'copy' | 'move') => transferRecord({
+    from: { serverId: 'source', path: '/home/u/s/b.txt' },
+    to: { serverId: 'destination', dir: '/home/u/s' },
+    mode, conflict: 'overwrite',
+  });
+
+  it('does not delete the source of a copy that overwrote itself', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/home/u/s': { kind: 'dir' }, '/home/u/s/b.txt': 'payload' } });
+    const destination = new FakePort({ serverId: 'destination' });
+    oneStorage(source, destination);
+    preserveOverwriteMtime(destination);
+    const store = new MemoryTransferStore();
+    const record = store.add(fileRecord('copy'));
+    const shared = deps(store, source, destination, []);
+
+    await runTransferJob(record.id, { deps: shared });
+    const copied = await store.get(record.id);
+    expect(copied?.status).toBe('done');
+    expect(copied?.result?.verified).toBe(true);
+
+    const out = await deleteTransferSource(record.id, { scope: 'verified', deps: shared });
+
+    expect(out.deleted).toEqual([]);
+    expect(out.sourceKept).toBe(true);
+    expect(out.skipped.some(item => item.rel === '' && item.reason.includes('same file'))).toBe(true);
+    expect(source.nodes.get('/home/u/s/b.txt')?.data.toString()).toBe('payload');
+    expect(markers(destination)).toEqual([]);
+  });
+
+  it('does not delete the source after a move that overwrote itself', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/home/u/s': { kind: 'dir' }, '/home/u/s/b.txt': 'payload' } });
+    const destination = new FakePort({ serverId: 'destination' });
+    oneStorage(source, destination);
+    preserveOverwriteMtime(destination);
+    const store = new MemoryTransferStore();
+    const record = store.add(fileRecord('move'));
+    const shared = deps(store, source, destination, []);
+
+    await runTransferJob(record.id, { deps: shared });
+    const moved = await store.get(record.id);
+    expect(moved?.status).toBe('done');
+    expect(moved?.result?.verified).toBe(true);
+    expect(moved?.result?.sourceKept).toBe(true);
+    expect(moved?.result?.moved).toBe(0);
+    expect(source.nodes.get('/home/u/s/b.txt')?.data.toString()).toBe('payload');
+
+    const out = await deleteTransferSource(record.id, { scope: 'verified', deps: shared });
+
+    expect(out.deleted).toEqual([]);
+    expect(out.sourceKept).toBe(true);
+    expect(source.nodes.has('/home/u/s/b.txt')).toBe(true);
+    expect(markers(destination)).toEqual([]);
+  });
+
+  it('keeps a folder source whose copy is the same folder, checked per directory', async () => {
+    const source = new FakePort({ serverId: 'source', initial: {
+      '/home/u/s': { kind: 'dir' }, '/home/u/s/sub': { kind: 'dir' }, '/home/u/s/sub/b.txt': 'b',
+    } });
+    const destination = new FakePort({ serverId: 'destination' });
+    oneStorage(source, destination);
+    const store = new MemoryTransferStore();
+    const folderManifest = {
+      root: '/home/u/s', kind: 'dir' as const,
+      entries: [
+        { rel: 'sub', kind: 'dir' as const, size: 0, modified: 1000 },
+        { rel: 'sub/b.txt', kind: 'file' as const, size: 1, modified: 1000 },
+      ],
+      files: 1, bytes: 1, truncated: false,
+    };
+    const record = store.add(transferRecord({
+      from: { serverId: 'source', path: '/home/u/s' },
+      to: { serverId: 'destination', dir: '/home/u' },
+      mode: 'move', conflict: 'overwrite', status: 'done',
+      manifest: folderManifest,
+      result: result({
+        verifiedRels: ['sub/b.txt'],
+        verifiedHashes: { 'sub/b.txt': '3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d' },
+        copied: 1, bytesCopied: 1, filesTotal: 1, bytesTotal: 1,
+        sourceRoot: '/home/u/s', destinationRoot: '/home/u/s',
+      }),
+    }));
+
+    const out = await deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, []) });
+
+    expect(out.deleted).toEqual([]);
+    expect(out.sourceKept).toBe(true);
+    expect(out.skipped).toContainEqual(expect.objectContaining({ rel: 'sub/b.txt' }));
+    expect(out.skipped.some(item => item.rel === 'sub' && item.reason.includes('same folder'))).toBe(true);
+    expect(out.skipped.some(item => item.rel === '' && item.reason.includes('same folder'))).toBe(true);
+    expect(source.nodes.has('/home/u/s/sub/b.txt')).toBe(true);
+    expect(markers(destination)).toEqual([]);
+  });
+
+  it('keeps the source when the destination cannot be probed', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+    destination.setOptions({ fail: { upload: true } });
+
+    await expect(deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, []) }))
+      .rejects.toMatchObject({ code: 'SAME_STORAGE_UNKNOWN' } as Partial<DeleteSourceError>);
+
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
+    expect(markers(destination)).toEqual([]);
+  });
+
+  it('still deletes on two separate storages and leaves no marker', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+
+    const out = await deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, []) });
+
+    expect(out.deleted.sort()).toEqual(['', 'a.txt', 'b.txt']);
+    expect(out.skipped).toEqual([]);
+    expect(out.sourceKept).toBe(false);
+    expect(source.nodes.has('/data')).toBe(false);
+    expect(markers(source)).toEqual([]);
+    expect(markers(destination)).toEqual([]);
+  });
+});
+
 describe('the manual source delete as the admin account', () => {
   it('runs the service account for the verified scope, records it and audits it on both servers', async () => {
     const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
@@ -395,7 +525,7 @@ describe('the folder order of a manual source delete', () => {
     const source = new FakePort({ serverId: 'source', initial: {
       '/data/sub/deeper': { kind: 'dir' }, '/data/a.txt': 'a', '/data/sub/b.txt': 'b',
     } });
-    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/sub/b.txt': 'b' } });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/sub/b.txt': 'b', '/dest/data/sub/deeper': { kind: 'dir' } } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest: treeManifest, result: treeResult() }));
 
@@ -416,7 +546,7 @@ describe('the folder order of a manual source delete', () => {
     const source = new FakePort({ serverId: 'source', initial: {
       '/data/sub/deeper': { kind: 'dir' }, '/data/a.txt': 'a', '/data/sub/b.txt': 'b', '/data/keep/x.txt': 'x',
     } });
-    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/sub/b.txt': 'b' } });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/sub/b.txt': 'b', '/dest/data/sub/deeper': { kind: 'dir' } } });
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'done', manifest: treeManifest, result: treeResult() }));
 

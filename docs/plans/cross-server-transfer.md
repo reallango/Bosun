@@ -174,6 +174,13 @@ The explicit manual delete for a finished copy or an un-deleted move.
   is missing or has a different size is skipped, never deleted. Empty manifest directories may be removed;
   unverified files keep their folder. The manual delete passes the recorded hash, so the script re-checks the
   content once more before each unlink.
+- Two server entries can reach one storage. Before any source item is named (the manual delete and the automatic
+  move delete), and for every directory involved, a uniquely named marker file is written in the destination
+  directory and that name is statted through the source port in the matching source directory. A visible marker
+  proves both names reach one directory; when the item names are equal too, the source is the copy itself, so it is
+  skipped with a "same file" reason and `sourceKept` stays true. Every marker is removed. A marker that cannot be
+  written or removed, or a probe error, refuses the delete (`409 SAME_STORAGE_UNKNOWN`; a move keeps its source):
+  nothing is deleted without a successful probe. This is checked live, so old records are covered too.
 - The old `all` scope, which deleted unverified source items after an acknowledgement, was removed. Sending it
   is refused with `400 SCOPE_ALL_REFUSED`.
 

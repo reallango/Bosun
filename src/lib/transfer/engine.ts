@@ -16,6 +16,7 @@ import {
   type TransferLeftover, type TransferManifestEntry, type TransferPort, type TransferProgress, type TransferRequest,
   type TransferResult,
 } from './types';
+import { SAME_FILE_REASON, SAME_FOLDER_REASON, SameStorageProbe, type SameStorageItems } from './same-storage';
 
 export interface TransferEngineOptions {
   jobId: string;
@@ -777,15 +778,48 @@ async function deleteMoveSource(state: EngineState, info: PreflightInfo): Promis
   const dirs = info.manifest.kind === 'dir'
     ? ['', ...info.manifest.entries.filter(e => e.kind === 'dir').map(e => e.rel)].sort((a, b) => depth(b) - depth(a))
     : [];
+
+  // Two server entries can reach one storage, so the verified copy may be the source. Prove they are different now,
+  // with a live probe: never trust the transfer-time record (an old job has none).
+  const destinationRoot = state.result.destinationRoot ?? info.targetPath;
+  const probe = new SameStorageProbe({
+    source, destination: state.opts.destination, sourceJail: request.from.jail, destinationJail: request.to.jail,
+  });
+  let same: SameStorageItems;
   try {
-    const result = await source.deleteVerified(request.from.path, files, dirs, request.from.jail);
-    state.result.deleteSkipped = result.skipped;
+    same = await probe.findSameItems(request.from.path, destinationRoot, files, dirs);
+  } catch (err) {
+    state.result.sourceKept = true;
+    const reason = `the source was kept: the source and the destination could not be proven different (${messageOf(err)})`;
+    state.result.deleteSkipped = [
+      ...files.map(file => ({ rel: file.rel, reason })),
+      ...dirs.map(rel => ({ rel, reason })),
+    ];
+    state.result.warnings.push(reason);
+    return;
+  }
+  const sameSkipped = [
+    ...Array.from(same.files, rel => ({ rel, reason: SAME_FILE_REASON })),
+    ...Array.from(same.dirs, rel => ({ rel, reason: SAME_FOLDER_REASON })),
+  ];
+  const filesToDelete = files.filter(file => !same.files.has(file.rel));
+  const dirsToDelete = dirs.filter(rel => !same.dirs.has(rel));
+  if (sameSkipped.length) {
+    state.result.warnings.push('the source and the destination are the same file or folder, reached through two server entries; the source was kept');
+  }
+
+  try {
+    const result = filesToDelete.length || dirsToDelete.length
+      ? await source.deleteVerified(request.from.path, filesToDelete, dirsToDelete, request.from.jail)
+      : { deleted: [], skipped: [], failed: [] };
+    const skipped = [...sameSkipped, ...result.skipped];
+    state.result.deleteSkipped = skipped;
     state.result.deleteFailed = result.failed;
     state.result.deleted = result.deleted;
     const fileRels = new Set(files.map(f => f.rel));
     state.result.moved = result.deleted.filter(rel => fileRels.has(rel)).length;
-    state.result.sourceKept = result.deleted.length < files.length + dirs.length || result.skipped.length > 0 || result.failed.length > 0;
-    for (const skipped of result.skipped) state.result.skipped.push({ rel: skipped.rel, reason: skipped.reason, stage: 'delete' });
+    state.result.sourceKept = result.deleted.length < files.length + dirs.length || skipped.length > 0 || result.failed.length > 0;
+    for (const entry of skipped) state.result.skipped.push({ rel: entry.rel, reason: entry.reason, stage: 'delete' });
     for (const failed of result.failed) state.result.failed.push({ rel: failed.rel, reason: failed.reason, stage: 'delete' });
     if (result.failed.length) {
       state.result.warnings.push('the copy was verified, but some source items could not be deleted; they are kept');

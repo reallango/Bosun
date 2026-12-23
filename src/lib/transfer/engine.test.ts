@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
 import { runTransferEngine } from './engine';
 import { deferred, FakePort, type FakePortOptions } from './testing/fake-port';
+import { oneStorage, preserveOverwriteMtime } from './testing/fake-same-storage';
 import { DEFAULT_TRANSFER_LIMITS, type TransferLimits, type TransferRequest, type TransferResult } from './types';
 
 const LIMITS: TransferLimits = { ...DEFAULT_TRANSFER_LIMITS, maxBytes: 1_000_000, maxFiles: 1000, maxFileBytes: 1_000_000, streams: 2 };
@@ -84,6 +85,23 @@ describe('cross-server transfer engine', () => {
     expect(outcome.result.sourceKept).toBe(false);
     expect(file(destination, '/dest/a.txt')).toBe('move me');
     expect(source.nodes.has('/data/a.txt')).toBe(false);
+  });
+
+  it('keeps the source when a move reaches its own storage through a second server entry', async () => {
+    const { source, destination } = pair({ initial: { '/home/u/s': { kind: 'dir' }, '/home/u/s/b.txt': 'payload' } });
+    oneStorage(source, destination);
+    preserveOverwriteMtime(destination);
+    const outcome = await run(source, destination, {
+      mode: 'move', conflict: 'overwrite',
+      from: { serverId: 'source', path: '/home/u/s/b.txt' },
+      to: { serverId: 'destination', dir: '/home/u/s' },
+    });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(outcome.result.sourceKept).toBe(true);
+    expect(outcome.result.moved).toBe(0);
+    expect(source.nodes.get('/home/u/s/b.txt')?.data.toString()).toBe('payload');
+    expect(Array.from(destination.nodes.keys()).filter(key => key.includes('.bosun-same-storage-'))).toEqual([]);
   });
 
   it('moves a folder and removes it only when every item was verified and deleted', async () => {

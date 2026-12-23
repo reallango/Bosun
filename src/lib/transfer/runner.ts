@@ -8,6 +8,7 @@ import { loadTransferLimits } from './limits';
 import { newTransferResult, runTransferEngine } from './engine';
 import { createFilesTransferPort } from './adapter';
 import { isAlreadyGoneReason } from './delete-reasons';
+import { SAME_FILE_REASON, SAME_FOLDER_REASON, SameStorageProbe, type SameStorageItems } from './same-storage';
 import { ACTIVE_TRANSFER_STATUSES, nodeName, transferStore, type TransferStore } from './store';
 import type { DeleteSourceAccount, TransferFileRef, TransferJobRecord, TransferLimits, TransferManifest, TransferPort, TransferProgress, TransferResult } from './types';
 
@@ -353,7 +354,7 @@ export async function deleteTransferSource(
   const allDirs = manifest.kind === 'dir'
     ? ['', ...manifest.entries.filter(e => e.kind === 'dir').map(e => e.rel)]
     : [];
-  const dirs = deepestFirst(allDirs);
+  let dirs = deepestFirst(allDirs);
   const verified = new Set(result.verifiedRels ?? []);
   let files = allFiles.filter(file => verified.has(file.rel));
   if (!files.length) {
@@ -390,22 +391,47 @@ export async function deleteTransferSource(
   }
   files = presentFiles;
 
-  let deleted: string[];
-  let skipped: Array<{ rel: string; reason: string }>;
-  let failed: Array<{ rel: string; reason: string }>;
+  // The destination may be the source itself (two server entries, one storage). Nothing recorded at transfer time can
+  // prove otherwise, so probe the live directories before naming a source item.
+  const requestedFiles = files;
+  const requestedDirs = dirs;
+  const probe = new SameStorageProbe({
+    source: port, destination, sourceJail: record.from.jail, destinationJail: record.to.jail,
+  });
+  let same: SameStorageItems;
   try {
-    const outcome = await port.deleteVerified(record.from.path, files, dirs, record.from.jail, { account });
-    deleted = outcome.deleted;
-    skipped = [...preSkipped, ...outcome.skipped];
-    failed = outcome.failed;
+    same = await probe.findSameItems(record.from.path, destinationRoot, requestedFiles, requestedDirs);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const details = detailsOf({ job: id, scope: opts.scope, account, error: message.slice(0, 300) });
-    await Promise.all([
-      deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.from.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
-      deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.to.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
-    ]);
-    throw err;
+    throw new DeleteSourceError(
+      `The source and the destination could not be proven different, so no source file was deleted (${err instanceof Error ? err.message : String(err)})`,
+      409, 'SAME_STORAGE_UNKNOWN',
+    );
+  }
+  const sameSkipped = [
+    ...Array.from(same.files, rel => ({ rel, reason: SAME_FILE_REASON })),
+    ...Array.from(same.dirs, rel => ({ rel, reason: SAME_FOLDER_REASON })),
+  ];
+  files = requestedFiles.filter(file => !same.files.has(file.rel));
+  dirs = requestedDirs.filter(rel => !same.dirs.has(rel));
+
+  let deleted: string[] = [];
+  let skipped: Array<{ rel: string; reason: string }> = [...preSkipped, ...sameSkipped];
+  let failed: Array<{ rel: string; reason: string }> = [];
+  if (files.length || dirs.length) {
+    try {
+      const outcome = await port.deleteVerified(record.from.path, files, dirs, record.from.jail, { account });
+      deleted = outcome.deleted;
+      skipped = [...skipped, ...outcome.skipped];
+      failed = outcome.failed;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const details = detailsOf({ job: id, scope: opts.scope, account, error: message.slice(0, 300) });
+      await Promise.all([
+        deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.from.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
+        deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.to.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
+      ]);
+      throw err;
+    }
   }
 
   const allRequested = files.length === allFiles.length && dirs.length === allDirs.length;
@@ -419,7 +445,7 @@ export async function deleteTransferSource(
   const sourceKept = !(allRequested && complete);
   // A retry replaces this attempt's entries for the items it named, so a file it has just deleted never stays listed as
   // "not deleted" from the attempt before. A file skipped because its destination copy is gone counts as named too.
-  const attempted = new Set([...files.map(file => file.rel), ...preSkipped.map(item => item.rel), ...dirs]);
+  const attempted = new Set([...requestedFiles.map(file => file.rel), ...preSkipped.map(item => item.rel), ...requestedDirs]);
   const reconciled = reconcileDelete({
     result, attempted, gone, alreadyGone, failed, sourceKept, account, mode: record.mode, allFiles,
   });

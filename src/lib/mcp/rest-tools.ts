@@ -420,8 +420,8 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'transfer_delete_source', title: 'Delete the source of a finished transfer', method: 'POST', route: 'transfers/[id]/delete-source',
       path: { id: 'transfer_id' }, destructive: true, keepConfirm: true,
-      confirmText: 'This permanently deletes source files whose copy was verified by content and is still at the destination.',
-      description: 'Explicitly delete the source of a finished copy or an un-deleted move. Only files whose three hashes agreed are named, each is read once more before it is deleted, and a file whose verified copy is no longer at the destination is skipped. Unverified source items are never deleted. Needs delete access on the source and is audited on both servers.',
+      confirmText: 'This permanently deletes source files whose copy was verified by content and is still at the destination, and only after checking that the destination is not the source itself.',
+      description: 'Explicitly delete the source of a finished copy or an un-deleted move. Only files whose three hashes agreed are named, each is read once more before it is deleted, and a file whose verified copy is no longer at the destination is skipped. Live probes prove the source and destination are not the same file or folder (two server entries can reach one storage); a same-file item is skipped, and a failed probe refuses the delete. Unverified source items are never deleted. Needs delete access on the source and is audited on both servers.',
       properties: {
         transfer_id: ID('Transfer'),
         scope: str('verified: only files whose copy was verified by content.', { enum: ['verified'] }),
