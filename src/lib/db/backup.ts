@@ -286,48 +286,103 @@ export function detectFormat(data: Uint8Array): BackupFormat {
   return 'sql';
 }
 
-/**
- * The SQL statements of a dump, comments and blank lines removed. A `;` or `--` inside a quoted value must not split a
- * statement or hide the rest of it, so the scanner follows quotes (a doubled quote stays inside the string).
- */
-export function sqlStatements(text: string): string[] {
-  const statements: string[] = [];
-  let current = '';
-  let quote: string | null = null;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quote) {
-      current += ch;
-      if (ch === quote) {
-        if (text[i + 1] === quote) current += text[++i];
-        else quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === '-' && text[i + 1] === '-') {
-      while (i < text.length && text[i] !== '\n') i++;
-      current += '\n';
-      continue;
-    }
-    if (ch === ';') {
-      if (current.trim()) statements.push(current.trim());
-      current = '';
-      continue;
-    }
-    current += ch;
-  }
-  if (current.trim()) statements.push(current.trim());
-  return statements;
+/** What a SQL dump scan found. */
+export interface SqlDumpScan {
+  /** First keyword of the first statement, upper case; empty when the text holds no statement. */
+  first: string;
+  /** First keyword of the last statement, upper case. */
+  last: string;
+  /** What the text ends inside, when it was cut off in the middle of a token. */
+  open: 'string' | 'name' | 'comment' | null;
 }
 
-/** The first keyword of a statement, upper case (`BEGIN`, `COMMIT`, ...). */
-function firstKeyword(statement: string): string {
-  return (/^[^A-Za-z]*([A-Za-z]+)/.exec(statement)?.[1] ?? '').toUpperCase();
+/** Character codes the scanner compares against (SWC cannot inline a `const enum`). */
+const CH = {
+  tab: 9,
+  newline: 10,
+  formFeed: 12,
+  carriageReturn: 13,
+  space: 32,
+  doubleQuote: 34,
+  singleQuote: 39,
+  star: 42,
+  minus: 45,
+  slash: 47,
+  semicolon: 59,
+  openBracket: 91,
+  closeBracket: 93,
+  backtick: 96,
+} as const;
+
+const isSpace = (ch: number) =>
+  ch === CH.space || ch === CH.tab || ch === CH.newline || ch === CH.carriageReturn || ch === CH.formFeed;
+const isWordChar = (ch: number) =>
+  (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 95;
+
+/**
+ * Read a SQL dump without building it up again: a dump can be hundreds of megabytes, so this walks the text by index
+ * and keeps only what the caller needs - the first keyword, the last keyword, and whether the text ends inside a
+ * string, a quoted name or a `/*` block comment (a file cut off there swallows whatever is appended to it).
+ *
+ * It follows what SQLite itself treats as special: `'...'` strings and `"..."`, `` `...` ``, `[...]` names (a doubled
+ * quote stays inside), `--` line comments and `/*` block comments. A BEGIN or COMMIT inside a comment or a value is
+ * just text.
+ */
+export function scanSqlDump(text: string): SqlDumpScan {
+  const length = text.length;
+  let quote = 0; // the closing character of the string or name being read, 0 outside one
+  let inComment = false;
+  let first = '';
+  let last = '';
+  let word = ''; // keyword of the statement being read
+  let i = 0;
+  while (i < length) {
+    const ch = text.charCodeAt(i);
+    if (quote) {
+      if (ch === quote) {
+        if (quote !== CH.closeBracket && text.charCodeAt(i + 1) === quote) i += 2;
+        else { quote = 0; i++; }
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inComment) {
+      if (ch === CH.star && text.charCodeAt(i + 1) === CH.slash) { inComment = false; i += 2; }
+      else i++;
+      continue;
+    }
+    if (ch === CH.singleQuote) { quote = CH.singleQuote; i++; continue; }
+    if (ch === CH.doubleQuote) { quote = CH.doubleQuote; i++; continue; }
+    if (ch === CH.backtick) { quote = CH.backtick; i++; continue; }
+    if (ch === CH.openBracket) { quote = CH.closeBracket; i++; continue; }
+    if (ch === CH.minus && text.charCodeAt(i + 1) === CH.minus) {
+      while (i < length && text.charCodeAt(i) !== CH.newline) i++;
+      continue;
+    }
+    if (ch === CH.slash && text.charCodeAt(i + 1) === CH.star) { inComment = true; i += 2; continue; }
+    if (ch === CH.semicolon) {
+      if (word) { if (!first) first = word; last = word; word = ''; }
+      i++;
+      continue;
+    }
+    if (isSpace(ch)) { i++; continue; }
+    if (!word) {
+      if (!isWordChar(ch)) { i++; continue; }
+      let end = i + 1;
+      while (end < length && isWordChar(text.charCodeAt(end))) end++;
+      word = text.slice(i, end).toUpperCase();
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  if (word) { if (!first) first = word; last = word; }
+  return {
+    first,
+    last,
+    open: quote === CH.singleQuote ? 'string' : quote ? 'name' : inComment ? 'comment' : null,
+  };
 }
 
 /**
@@ -336,20 +391,26 @@ function firstKeyword(statement: string): string {
  * rqlite's /db/load runs the text as it is. A dump that opens `BEGIN TRANSACTION;` must also commit: a file cut off
  * after the BEGIN (a truncated download or upload) loads with HTTP 200 and no error, and leaves the node inside an open
  * transaction - every later transactional write then fails with "cannot start a transaction within a transaction".
- * Such a file is refused here, before anything is sent.
+ * Such a file is refused here, before anything is sent. The same goes for a file cut off inside a string, a quoted
+ * name or a `/*` block comment: whatever is appended to it (a wrapping COMMIT, say) would become part of it.
  *
  * A dump that does not open a transaction (every dump made before the SQL export started writing one) is wrapped in
  * one, so a statement that fails halfway leaves the database as it was. Nothing can prove such a file is complete, so
  * the result carries a warning saying so.
  */
 export function prepareSqlDump(text: string, warnings: string[]): string {
-  const statements = sqlStatements(text);
-  if (!statements.length) {
+  const scan = scanSqlDump(text);
+  if (scan.open) {
+    const inside = scan.open === 'string'
+      ? "a quoted string ('...' never closed)"
+      : scan.open === 'name' ? 'a quoted name (the closing quote is missing)' : 'a /* comment (no */ to close it)';
+    throw new Error(`This backup file is incomplete: it ends inside ${inside}, so it was probably cut off. The database was not changed.`);
+  }
+  if (!scan.first) {
     throw new Error('This backup file is empty: it holds no SQL statements. The database was not changed.');
   }
-  if (firstKeyword(statements[0]) === 'BEGIN') {
-    const last = firstKeyword(statements[statements.length - 1]);
-    if (last !== 'COMMIT' && last !== 'END') {
+  if (scan.first === 'BEGIN') {
+    if (scan.last !== 'COMMIT' && scan.last !== 'END') {
       throw new Error('This backup file is incomplete: it starts a transaction (BEGIN) but never commits it (no COMMIT or END at the end), so it was probably cut off. The database was not changed.');
     }
     return text;

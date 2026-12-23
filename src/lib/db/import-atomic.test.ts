@@ -131,7 +131,7 @@ vi.mock('./migrations', async () => {
 });
 
 import { SCHEMA_VERSION } from './migrations';
-import { importDatabase } from './backup';
+import { importDatabase, prepareSqlDump, scanSqlDump } from './backup';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
@@ -199,6 +199,43 @@ describeIfSqlite('restoring a backup', () => {
 
     expect(state.loads).toBe(0);
     expect(snapshot()).toEqual(before);
+  });
+
+  // Cut off in the middle of a token: a wrapping COMMIT (or the file's own COMMIT) becomes part of it, and rqlite
+  // answers 200 with an open transaction behind it.
+  const CUT_OFF: Record<string, string> = {
+    'a quoted string': "INSERT INTO ssh_keys VALUES ('k2', 'cut off",
+    'a quoted name': 'CREATE TABLE "cut_off (id TEXT);',
+    'a /* comment': '/* the rest of this file never arrived',
+  };
+  for (const [what, tail] of Object.entries(CUT_OFF)) {
+    for (const opens of [true, false]) {
+      it(`refuses a file cut off inside ${what}${opens ? ' after BEGIN' : ' with no BEGIN'}, and touches nothing`, async () => {
+        freshDb();
+        const before = snapshot();
+        const text = `${opens ? 'BEGIN TRANSACTION;\n' : ''}${tail}`;
+
+        await expect(importDatabase(bytes(text), { replace: true })).rejects.toThrow(/ends inside[\s\S]*cut off/i);
+
+        expect(state.loads).toBe(0);
+        expect(snapshot()).toEqual(before);
+      });
+    }
+  }
+
+  it('does not count a COMMIT inside a comment, and accepts one after the COMMIT', async () => {
+    freshDb();
+    const before = snapshot();
+
+    const onlyInComment = 'BEGIN TRANSACTION;\nDROP TABLE IF EXISTS ssh_keys;\n/* COMMIT; */\n';
+    await expect(importDatabase(bytes(onlyInComment), { replace: true })).rejects.toThrow(/never commits/i);
+    expect(state.loads).toBe(0);
+    expect(snapshot()).toEqual(before);
+
+    const committed = "BEGIN TRANSACTION;\nDROP TABLE IF EXISTS ssh_keys;\nCREATE TABLE ssh_keys (id TEXT PRIMARY KEY, name TEXT);\n"
+      + "INSERT INTO ssh_keys VALUES ('k2', 'restored');\nCOMMIT;\n/* done */\n";
+    await importDatabase(bytes(committed), { replace: true });
+    expect(rows('ssh_keys')).toEqual([{ id: 'k2', name: 'restored' }]);
   });
 
   it('wraps a dump without BEGIN in a transaction and warns that completeness cannot be checked', async () => {
@@ -280,4 +317,41 @@ describeIfSqlite('restoring a backup', () => {
       dashboards: [{ id: 'd9', name: 'imported' }],
     }), { replace: true })).rejects.toThrow(/disk I\/O error[\s\S]*no space left on device[\s\S]*half-restored/);
   });
+});
+
+describe('the SQL dump scanner', () => {
+  it('ignores a BEGIN, COMMIT or semicolon inside a comment or a value', () => {
+    expect(scanSqlDump("-- BEGIN;\n/* COMMIT; */\nSELECT ';' AS a;\n")).toEqual({ first: 'SELECT', last: 'SELECT', open: null });
+    expect(scanSqlDump("INSERT INTO t VALUES ('it''s; /* not a comment */');\n"))
+      .toEqual({ first: 'INSERT', last: 'INSERT', open: null });
+    expect(scanSqlDump('CREATE TABLE "a;b" (x TEXT);\n')).toEqual({ first: 'CREATE', last: 'CREATE', open: null });
+    expect(scanSqlDump('SELECT `a;b`, [c;d] FROM t;\n')).toEqual({ first: 'SELECT', last: 'SELECT', open: null });
+    expect(scanSqlDump('BEGIN TRANSACTION;\nSELECT 1;\nCOMMIT;\n')).toEqual({ first: 'BEGIN', last: 'COMMIT', open: null });
+    expect(scanSqlDump('-- nothing here\n\n')).toEqual({ first: '', last: '', open: null });
+  });
+
+  it('reports where a cut-off file ends, and only there', () => {
+    expect(scanSqlDump("BEGIN;\nINSERT INTO t VALUES ('x").open).toBe('string');
+    expect(scanSqlDump('BEGIN;\nCREATE TABLE "x').open).toBe('name');
+    expect(scanSqlDump('BEGIN;\nCREATE TABLE `x').open).toBe('name');
+    expect(scanSqlDump('BEGIN;\n/* x').open).toBe('comment');
+    // A line comment needs no closing: the file is complete at the end of it.
+    expect(scanSqlDump('BEGIN;\nCOMMIT;\n-- x').open).toBeNull();
+    expect(scanSqlDump("BEGIN;\n/* x */ COMMIT;\n").open).toBeNull();
+  });
+
+  it('checks a 50 MB dump in a few seconds', () => {
+    const line = "INSERT INTO metric_samples (server_id, metric, value, ts) VALUES ('s1', 'cpu', 0.5, 1700000000);\n";
+    const dump = `BEGIN TRANSACTION;\n${line.repeat(Math.ceil((50 * 1024 * 1024) / line.length))}COMMIT;\n`;
+    expect(dump.length).toBeGreaterThan(50 * 1024 * 1024);
+
+    const started = Date.now();
+    const scan = scanSqlDump(dump);
+    const prepared = prepareSqlDump(dump, []);
+    const elapsed = Date.now() - started;
+
+    expect(scan).toEqual({ first: 'BEGIN', last: 'COMMIT', open: null });
+    expect(prepared).toBe(dump);
+    expect(elapsed).toBeLessThan(5000);
+  }, 30_000);
 });
