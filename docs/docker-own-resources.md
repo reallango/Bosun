@@ -45,7 +45,23 @@ container and the container would look owned. The scan treats a label whose valu
 the image's label, not the container's, so such a container is never reported as owned.
 
 Unraid's own recreate is safe: `lib/unraid.sh` writes every `bosun.*` label into the dockerMan template as a
-hidden `Type="Label"` row, so Unraid puts them back when it recreates the container.
+hidden `Type="Label"` row, so Unraid puts them back when it recreates the container. An edit in Unraid's own
+web form and the Docker tab's Update button (`update_container`) also keep the three `bosun.own.*` labels: the
+generated `docker run` includes them and the template keeps the three `Type="Label"` rows. The Bosun marker
+comment can disappear without affecting ownership.
+
+### Replacing the Unraid template drops ownership
+
+If something replaces `templates-user/my-<name>.xml` with a template that has no `bosun.own.*` Label rows - a
+Community Apps reinstall, a hand-edited template, or deleting those rows - the next Add Container apply
+recreates the container **without** the labels. `own_scan` then reports the container as `unowned`, its
+previous `owned_objects` row goes missing and becomes `deleted` after three scans, and the former owner is
+refused with "That object does not exist, or it is not yours to change". This is fail-closed and correct.
+
+The way back, while the scan's re-attach suggestion is still shown, is the Ownership tab's **Confirm
+re-attach** (an admin with `docker.manage`). Once the suggestion is gone, an admin must re-create the
+container to attach a new label set. To prevent the loss, keep the three hidden `bosun.own.id`,
+`bosun.own.owner` and `bosun.own.instance` Label rows in the template when replacing or editing it.
 
 ## What own mode may do
 
