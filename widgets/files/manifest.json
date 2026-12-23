@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
@@ -822,6 +822,10 @@
                   "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
                 "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -4338,6 +4342,10 @@
                   "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
                 "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {

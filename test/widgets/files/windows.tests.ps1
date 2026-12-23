@@ -568,6 +568,13 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   $renamed = ((& ([scriptblock]::Create($renameText))) | Select-Object -First 1) | ConvertFrom-Json
   Check 'rename moves the file in place' (($renamed.ok) -and (Test-Path -LiteralPath (Join-Path $root 'renamed.txt')) -and (-not (Test-Path -LiteralPath $savedFile)))
 
+  # the engine's last step of an overwrite: replace one regular file that the copy already verified
+  $overwriteSource = Join-Path $root 'overwrite-src.txt'
+  Set-Content -NoNewline -LiteralPath $overwriteSource -Value 'new'
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString $overwriteSource) + ',"to":"renamed.txt","overwrite":"true","jail":' + $quoted + '}'
+  $overwritten = ((& ([scriptblock]::Create($renameText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'rename overwrite replaces the file' (($overwritten.ok) -and ((Get-Content -Raw -LiteralPath (Join-Path $root 'renamed.txt')) -eq 'new') -and (-not (Test-Path -LiteralPath $overwriteSource)))
+
   $copyText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'copy.ps1'))
   $backup = Join-Path $root 'backup'
   New-Item -ItemType Directory -Force -Path $backup | Out-Null

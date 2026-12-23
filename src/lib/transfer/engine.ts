@@ -9,7 +9,7 @@
  *  - Links and special files are reported, never followed or copied; they also keep their source folder.
  */
 import { relayStream } from './relay';
-import { destinationProblems, stagingNameFor, uniqueName } from './names';
+import { destinationProblems, stagingNameFor, uniqueName, uploadTempNameFor } from './names';
 import {
   TransferCancelled, TransferFatalError, TransferFileError, TransferPreflightError,
   type TransferFileRef, type TransferLimits, type TransferManifest,
@@ -49,6 +49,8 @@ interface EngineState {
   fatal: Error | null;
   /** The relay's SHA-256 for each file, recorded before verification so cleanup can remove a complete upload. */
   relayedHashes: Map<string, string>;
+  /** The source and the destination turned out to be one file (two server entries, one storage); a move keeps it. */
+  sameFile: boolean;
 }
 
 interface PreflightInfo {
@@ -56,7 +58,6 @@ interface PreflightInfo {
   rootName: string;
   targetName: string;
   targetPath: string;
-  targetExisted: boolean;
   overwriteTarget: boolean;
   skippedRoot: boolean;
 }
@@ -225,6 +226,7 @@ export async function runTransferEngine(opts: TransferEngineOptions): Promise<Tr
     external: opts.signal,
     fatal: null,
     relayedHashes: new Map(),
+    sameFile: false,
   };
   const onExternalAbort = () => controller.abort();
   if (opts.signal) {
@@ -392,7 +394,7 @@ async function preflight(state: EngineState): Promise<PreflightInfo> {
   let overwriteTarget = false;
   if (targetStat) {
     if (request.conflict === 'skip') {
-      return { manifest, rootName, targetName, targetPath, targetExisted: true, overwriteTarget: false, skippedRoot: true };
+      return { manifest, rootName, targetName, targetPath, overwriteTarget: false, skippedRoot: true };
     }
     if (request.conflict === 'rename') {
       targetName = await uniqueName(rootName, manifest.kind === 'dir', async candidate =>
@@ -410,7 +412,7 @@ async function preflight(state: EngineState): Promise<PreflightInfo> {
       overwriteTarget = true;
     }
   }
-  return { manifest, rootName, targetName, targetPath, targetExisted: !!targetStat, overwriteTarget, skippedRoot: false };
+  return { manifest, rootName, targetName, targetPath, overwriteTarget, skippedRoot: false };
 }
 
 async function copyFolder(state: EngineState, info: PreflightInfo): Promise<void> {
@@ -452,7 +454,7 @@ async function copyFolder(state: EngineState, info: PreflightInfo): Promise<void
       const destDir = destination.join(staging, parentRel(entry.rel));
       const destName = baseRel(entry.rel);
       try {
-        const done = await copyOne(state, entry, sourcePath, destDir, destName, 'overwrite', false);
+        const done = await copyOne(state, entry, sourcePath, destDir, destName, 'overwrite', false, false);
         state.result.copied += 1;
         state.result.bytesCopied += done.bytes;
         state.result.verifiedRels.push(entry.rel);
@@ -513,7 +515,7 @@ async function copyFile(state: EngineState, info: PreflightInfo): Promise<void> 
   emitProgress(state);
   try {
     const done = await copyOne(state, entry, request.from.path, request.to.dir, info.targetName,
-      info.overwriteTarget ? 'overwrite' : 'skip', info.targetExisted);
+      info.overwriteTarget ? 'overwrite' : 'skip', info.overwriteTarget, true);
     state.result.copied = 1;
     state.result.bytesCopied = done.bytes;
     state.result.verifiedRels.push(entry.rel);
@@ -522,9 +524,7 @@ async function copyFile(state: EngineState, info: PreflightInfo): Promise<void> 
   } catch (err) {
     if (err instanceof TransferFileError) {
       state.result.failed.push({ rel: entry.rel || info.rootName, reason: err.message, stage: err.stage });
-      if (err.createdPath) await cleanupDestinationFile(state, err.createdPath, !!err.existedBefore, state.relayedHashes.get(entry.rel));
     } else {
-      await cleanupDestinationFile(state, info.targetPath, info.targetExisted);
       if (err instanceof TransferFatalError && !state.fatal) {
         state.fatal = err;
         state.controller.abort();
@@ -545,11 +545,22 @@ async function copyOne(
   destDir: string,
   destName: string,
   conflict: 'skip' | 'overwrite',
-  existedBefore: boolean,
+  replaceTarget: boolean,
+  cleanupOwnFile: boolean,
 ): Promise<{ finalPath: string; bytes: number }> {
   const { source, destination, limits, request } = state.opts;
   const rel = entry.rel || source.baseName(sourcePath);
   checkAbort(state);
+
+  const targetPath = destination.join(destDir, destName);
+  // A file that already exists is never overwritten in place: the bytes go to a temporary name of this job's own, so
+  // the original survives every failure and cancel until the verified copy is renamed onto it. Only that temporary
+  // file is ever removed.
+  const uploadName = replaceTarget ? uploadTempNameFor(state.opts.jobId) : destName;
+  const uploadPath = destination.join(destDir, uploadName);
+  if (replaceTarget && await destination.stat(uploadPath, request.to.jail)) {
+    throw new TransferFileError(rel, 'copy', `a file named "${uploadName}" is already in the destination folder; nothing was written`);
+  }
 
   let download;
   try {
@@ -565,100 +576,199 @@ async function copyOne(
 
   let upload;
   try {
-    upload = await raceAbort(destination.openUpload(destDir, destName, entry.size, conflict, request.to.jail), state.controller.signal);
+    upload = await raceAbort(destination.openUpload(destDir, uploadName, entry.size, replaceTarget ? 'skip' : conflict, request.to.jail), state.controller.signal);
   } catch (err) {
     await download.abort().catch(() => undefined);
     if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
     throw new TransferFileError(rel, 'copy', `the destination could not be opened: ${messageOf(err)}`);
   }
 
-  let relay;
+  let wrote = false;
+  let skipped = false;
+  let committed = false;
   try {
-    relay = await relayStream(download.stream, upload.stream, {
-      signal: state.controller.signal,
-      expectedBytes: entry.size,
-      maxBytes: limits.maxFileBytes,
-      onProgress: (chunkBytes) => {
-        state.progress.bytesDone += chunkBytes;
-        emitProgress(state);
-      },
-    });
-  } catch (err) {
-    await download.abort().catch(() => undefined);
-    await upload.abort().catch(() => undefined);
-    if (err instanceof TransferCancelled || err instanceof TransferFatalError) throw err;
-    if (state.external?.aborted) throw new TransferCancelled();
-    throw new TransferFileError(rel, 'copy', `the bytes did not pass through: ${messageOf(err)}`);
-  }
-  state.relayedHashes.set(entry.rel, relay.sha256);
+    let relay;
+    try {
+      relay = await relayStream(download.stream, upload.stream, {
+        signal: state.controller.signal,
+        expectedBytes: entry.size,
+        maxBytes: limits.maxFileBytes,
+        onProgress: (chunkBytes) => {
+          state.progress.bytesDone += chunkBytes;
+          emitProgress(state);
+        },
+      });
+    } catch (err) {
+      await upload.abort().catch(() => undefined);
+      if (err instanceof TransferCancelled || err instanceof TransferFatalError) throw err;
+      if (state.external?.aborted) throw new TransferCancelled();
+      throw new TransferFileError(rel, 'copy', `the bytes did not pass through: ${messageOf(err)}`);
+    }
+    state.relayedHashes.set(entry.rel, relay.sha256);
 
-  try {
-    await raceSignal(download.done, state.controller.signal);
-  } catch (err) {
-    await download.abort().catch(() => undefined);
-    await upload.abort().catch(() => undefined);
-    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
-    throw new TransferFileError(rel, 'copy', `the source download failed: ${messageOf(err)}`);
-  }
+    try {
+      await raceSignal(download.done, state.controller.signal);
+    } catch (err) {
+      await upload.abort().catch(() => undefined);
+      if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+      throw new TransferFileError(rel, 'copy', `the source download failed: ${messageOf(err)}`);
+    }
 
-  let uploaded;
-  try {
-    uploaded = await raceSignal(upload.done(), state.controller.signal);
-  } catch (err) {
-    await download.abort().catch(() => undefined);
-    await upload.abort().catch(() => undefined);
-    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
-    throw new TransferFileError(rel, 'copy', `the destination upload failed: ${messageOf(err)}`);
-  }
-  if (!uploaded.ok) {
-    await download.abort().catch(() => undefined);
-    throw new TransferFileError(rel, 'copy', uploaded.skipped ? 'the destination skipped the file' : (uploaded.error ?? 'the destination upload failed'));
-  }
-  const finalPath = uploaded.finalPath ?? upload.finalPath;
+    let uploaded;
+    try {
+      uploaded = await raceSignal(upload.done(), state.controller.signal);
+    } catch (err) {
+      await upload.abort().catch(() => undefined);
+      if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+      throw new TransferFileError(rel, 'copy', `the destination upload failed: ${messageOf(err)}`);
+    }
+    if (!uploaded.ok || uploaded.skipped) {
+      skipped = !!uploaded.skipped;
+      throw new TransferFileError(rel, 'copy', uploaded.skipped ? 'the destination skipped the file' : (uploaded.error ?? 'the destination upload failed'));
+    }
+    wrote = true;
+    const uploadedPath = uploaded.finalPath ?? upload.finalPath;
+    const verifyPath = replaceTarget ? uploadPath : uploadedPath;
+    const finalPath = replaceTarget ? targetPath : uploadedPath;
 
-  setPhase(state, 'verifying');
-  let destinationHash;
-  let sourceHash;
-  try {
-    destinationHash = await raceSignal(destination.hash(finalPath, request.to.jail), state.controller.signal);
-  } catch (err) {
+    setPhase(state, 'verifying');
+    let destinationHash;
+    let sourceHash;
+    try {
+      destinationHash = await raceSignal(destination.hash(verifyPath, request.to.jail), state.controller.signal);
+    } catch (err) {
+      setPhase(state, 'running');
+      if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+      throw new TransferFileError(rel, 'verify', `the destination could not be read back: ${messageOf(err)}`, { createdPath: verifyPath });
+    }
+    try {
+      sourceHash = await raceSignal(source.hash(sourcePath, request.from.jail), state.controller.signal);
+    } catch (err) {
+      setPhase(state, 'running');
+      if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+      throw new TransferFileError(rel, 'verify', `the source could not be read back: ${messageOf(err)}`, { createdPath: verifyPath });
+    }
     setPhase(state, 'running');
-    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
-    throw new TransferFileError(rel, 'verify', `the destination could not be read back: ${messageOf(err)}`, { createdPath: finalPath, existedBefore });
-  }
-  try {
-    sourceHash = await raceSignal(source.hash(sourcePath, request.from.jail), state.controller.signal);
-  } catch (err) {
-    setPhase(state, 'running');
-    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
-    throw new TransferFileError(rel, 'verify', `the source could not be read back: ${messageOf(err)}`, { createdPath: finalPath, existedBefore });
-  }
-  setPhase(state, 'running');
 
-  if (destinationHash.size !== relay.bytes || destinationHash.sha256 !== relay.sha256) {
-    throw new TransferFileError(rel, 'verify', 'the destination file does not match the bytes that passed through the relay', { createdPath: finalPath, existedBefore });
-  }
-  if (sourceHash.size !== entry.size || sourceHash.sha256 !== relay.sha256) {
-    throw new TransferFileError(rel, 'verify', 'the source changed during the copy (its content no longer matches the relayed bytes)', { createdPath: finalPath, existedBefore });
-  }
-  if (sourceHash.modified !== entry.modified) {
-    throw new TransferFileError(rel, 'verify', 'the source changed during the copy (its modified time changed)', { createdPath: finalPath, existedBefore });
-  }
-  checkAbort(state);
+    if (destinationHash.size !== relay.bytes || destinationHash.sha256 !== relay.sha256) {
+      throw new TransferFileError(rel, 'verify', 'the destination file does not match the bytes that passed through the relay', { createdPath: verifyPath });
+    }
+    if (sourceHash.size !== entry.size || sourceHash.sha256 !== relay.sha256) {
+      throw new TransferFileError(rel, 'verify', 'the source changed during the copy (its content no longer matches the relayed bytes)', { createdPath: verifyPath });
+    }
+    if (sourceHash.modified !== entry.modified) {
+      throw new TransferFileError(rel, 'verify', 'the source changed during the copy (its modified time changed)', { createdPath: verifyPath });
+    }
+    checkAbort(state);
 
-  if (request.preserveMtime !== false) {
-    if (destination.setMtime) {
-      try {
-        await raceSignal(destination.setMtime(finalPath, entry.modified, request.to.jail), state.controller.signal);
-      } catch {
+    if (replaceTarget) {
+      await commitReplace(state, entry, sourcePath, uploadName, uploadPath, targetPath, relay.sha256);
+      committed = true;
+    }
+
+    if (request.preserveMtime !== false) {
+      if (destination.setMtime) {
+        try {
+          await raceSignal(destination.setMtime(finalPath, entry.modified, request.to.jail), state.controller.signal);
+        } catch {
+          noteMtime(state, rel);
+        }
+      } else {
         noteMtime(state, rel);
       }
-    } else {
-      noteMtime(state, rel);
+    }
+    state.result.verifiedHashes[entry.rel] = relay.sha256;
+    return { finalPath, bytes: relay.bytes };
+  } catch (err) {
+    await download.abort().catch(() => undefined);
+    // The target itself is never removed here. An overwrite only ever wrote the temporary file, and a create target
+    // that the upload skipped belongs to somebody else.
+    if (cleanupOwnFile && !committed && (wrote || (replaceTarget && !skipped))) {
+      await cleanupDestinationFile(state, uploadPath, state.relayedHashes.get(rel));
+    }
+    throw err;
+  }
+}
+
+/**
+ * Rename the verified temporary file onto the target, atomically replacing it. On the way, notice that the two server
+ * entries may reach one storage: the source port sees the temporary file beside the source, and a move would then
+ * delete the only copy after the commit. A move also marks the temporary file with a modified time the source cannot
+ * have, and re-reads the source after the commit, so that detection does not depend on one stat.
+ */
+async function commitReplace(
+  state: EngineState,
+  entry: TransferManifestEntry,
+  sourcePath: string,
+  uploadName: string,
+  uploadPath: string,
+  targetPath: string,
+  sha256: string,
+): Promise<void> {
+  const { destination, request } = state.opts;
+
+  if (request.mode === 'move') {
+    const visible = await tempVisibleBesideSource(state, sourcePath, uploadName);
+    if (visible) markSameFile(state);
+    if (request.preserveMtime !== false && destination.setMtime) {
+      try {
+        await raceSignal(destination.setMtime(uploadPath, identityMtime(entry), request.to.jail), state.controller.signal);
+      } catch {
+        // The sentinel is only a backstop for the stat above; the copy itself is unaffected.
+      }
     }
   }
-  state.result.verifiedHashes[entry.rel] = relay.sha256;
-  return { finalPath, bytes: relay.bytes };
+
+  try {
+    await raceSignal(destination.rename(uploadPath, targetPath, request.to.jail, { replace: true }), state.controller.signal);
+  } catch (err) {
+    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+    throw new TransferFileError(entry.rel, 'copy', `the verified copy could not be renamed onto the target: ${messageOf(err)}`, { createdPath: uploadPath });
+  }
+
+  if (request.mode === 'move' && !state.sameFile) {
+    const unchanged = await sourceUnchangedAfterCommit(state, sourcePath, entry, sha256);
+    if (!unchanged) markSameFile(state);
+  }
+}
+
+/** The source port sees the temporary upload beside the source: both names are one file on shared storage. */
+async function tempVisibleBesideSource(state: EngineState, sourcePath: string, uploadName: string): Promise<boolean> {
+  const { source, request } = state.opts;
+  try {
+    const probe = source.join(source.dirName(sourcePath), uploadName);
+    const stat = await raceSignal(source.stat(probe, request.from.jail), state.controller.signal);
+    return !!stat;
+  } catch (err) {
+    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+    return false;
+  }
+}
+
+/** The source still shows the original bytes and time, so the commit did not replace it. */
+async function sourceUnchangedAfterCommit(
+  state: EngineState,
+  sourcePath: string,
+  entry: TransferManifestEntry,
+  sha256: string,
+): Promise<boolean> {
+  const { source, request } = state.opts;
+  try {
+    const after = await raceSignal(source.hash(sourcePath, request.from.jail), state.controller.signal);
+    return after.size === entry.size && after.sha256 === sha256 && after.modified === entry.modified;
+  } catch (err) {
+    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+    return false;
+  }
+}
+
+/** A modified time the source cannot plausibly carry, so a read after the commit shows whether it was replaced. */
+const identityMtime = (entry: TransferManifestEntry): number => (entry.modified === 1 ? 2 : 1);
+
+function markSameFile(state: EngineState): void {
+  if (state.sameFile) return;
+  state.sameFile = true;
+  state.result.warnings.push('the source and the destination are the same file, reached through two server entries; the source was kept');
 }
 
 /** The cleanup delete also needs a content hash: `delete_verified` refuses a file without one. */
@@ -730,7 +840,11 @@ async function cleanupStaging(state: EngineState, staging: string, created: Arra
   }
 }
 
-async function cleanupDestinationFile(state: EngineState, path: string, existedBefore: boolean, expectedSha?: string): Promise<void> {
+/**
+ * Remove the one file a failed copy wrote: the temporary upload of an overwrite, or the new target of a create.
+ * The caller only passes a path this job created, so a file already at the destination is never touched.
+ */
+async function cleanupDestinationFile(state: EngineState, path: string, expectedSha?: string): Promise<void> {
   const { destination, request } = state.opts;
   try {
     const stat = await destination.stat(path, request.to.jail);
@@ -749,14 +863,16 @@ async function cleanupDestinationFile(state: EngineState, path: string, existedB
   } catch (err) {
     state.result.warnings.push(`the failed destination file could not be removed: ${messageOf(err)}`);
   }
-  if (existedBefore) {
-    state.result.warnings.push('the destination already had a file with that name; it was replaced, and the new copy failed verification and was removed');
-  }
 }
 
 async function deleteMoveSource(state: EngineState, info: PreflightInfo): Promise<void> {
   const { source, request } = state.opts;
   if (!state.result.verified) {
+    state.result.sourceKept = true;
+    return;
+  }
+  if (state.sameFile) {
+    // Two server entries reach one storage: the verified copy is the source, so deleting it would leave nothing.
     state.result.sourceKept = true;
     return;
   }

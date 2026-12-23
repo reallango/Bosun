@@ -216,4 +216,55 @@ describe('the real transfer adapter and engine over local File Manager scripts',
     expect(outcome.result.filesTotal).toBe(0);
     expect(fs.statSync(path.join(dst, 'empty-source')).isDirectory()).toBe(true);
   });
+
+  it('replaces an existing single file only after the copy verified, and keeps the replaced mode', async () => {
+    const srcDir = path.join(tmp, 'single-src');
+    const dstDir = path.join(tmp, 'single-dst');
+    fs.rmSync(srcDir, { recursive: true, force: true });
+    fs.rmSync(dstDir, { recursive: true, force: true });
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.mkdirSync(dstDir, { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'a.txt'), 'new bytes\n');
+    const target = path.join(dstDir, 'a.txt');
+    fs.writeFileSync(target, 'original\n');
+    fs.chmodSync(target, 0o640);
+
+    const outcome = await runTransferEngine({
+      jobId: crypto.randomUUID(),
+      request: { from: { serverId: 'src', path: path.join(srcDir, 'a.txt'), jail: tmp }, to: { serverId: 'dst', dir: dstDir, jail: tmp }, mode: 'copy', conflict: 'overwrite' },
+      source: await createFilesTransferPort('src'),
+      destination: await createFilesTransferPort('dst'),
+      limits: DEFAULT_TRANSFER_LIMITS,
+    });
+
+    expect(outcome.status, outcome.message).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(fs.readFileSync(target, 'utf8')).toBe('new bytes\n');
+    expect(fs.statSync(target).mode & 0o777).toBe(0o640);
+    expect(fs.readdirSync(dstDir)).toEqual(['a.txt']);
+  });
+
+  it('keeps the only copy when a move overwrites one file through two server entries on shared storage', async () => {
+    const shared = path.join(tmp, 'shared');
+    fs.rmSync(shared, { recursive: true, force: true });
+    fs.mkdirSync(shared, { recursive: true });
+    const only = path.join(shared, 'a.txt');
+    fs.writeFileSync(only, 'same bytes\n');
+
+    const outcome = await runTransferEngine({
+      jobId: crypto.randomUUID(),
+      // "src" and "dst" are two server entries that reach the same local folder, as two entries may reach one share.
+      request: { from: { serverId: 'src', path: only, jail: tmp }, to: { serverId: 'dst', dir: shared, jail: tmp }, mode: 'move', conflict: 'overwrite' },
+      source: await createFilesTransferPort('src'),
+      destination: await createFilesTransferPort('dst'),
+      limits: DEFAULT_TRANSFER_LIMITS,
+    });
+
+    expect(outcome.status, outcome.message).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(outcome.result.sourceKept).toBe(true);
+    expect(outcome.result.moved).toBe(0);
+    expect(fs.readFileSync(only, 'utf8')).toBe('same bytes\n');
+    expect(fs.readdirSync(shared)).toEqual(['a.txt']);
+  });
 });

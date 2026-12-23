@@ -48,6 +48,13 @@ function file(port: FakePort, path: string): string | undefined {
   return node?.kind === 'file' ? node.data.toString() : undefined;
 }
 
+/** Every temporary upload file this job left in a port's tree (the hidden staging folder is not one). */
+function tempFiles(port: FakePort): string[] {
+  return Array.from(port.nodes.entries())
+    .filter(([key, node]) => node.kind === 'file' && key.includes('/.bosun-transfer-'))
+    .map(([key]) => key);
+}
+
 describe('cross-server transfer engine', () => {
   it('copies a file and leaves the source byte-identical', async () => {
     const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'hello world' } }, { initial: { '/dest': { kind: 'dir' } } });
@@ -330,6 +337,149 @@ describe('cross-server transfer engine', () => {
     const outcome = await run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
     expect(outcome.status).toBe('done');
     expect(file(destination, '/dest/a.txt')).toBe('new');
+    expect(tempFiles(destination)).toEqual([]);
+    expect(file(source, '/data/a.txt')).toBe('new');
+  });
+
+  it('moves over an existing destination file and deletes the source only after the new copy verified', async () => {
+    const { source, destination } = pair({ initial: { '/data/a.txt': 'new' } }, { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'old' } });
+    const outcome = await run(source, destination, { mode: 'move', conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(outcome.result.moved).toBe(1);
+    expect(outcome.result.sourceKept).toBe(false);
+    expect(file(destination, '/dest/a.txt')).toBe('new');
+    expect(source.nodes.has('/data/a.txt')).toBe(false);
+    expect(tempFiles(destination)).toEqual([]);
+    expect(destination.renames.length).toBe(1);
+    expect(destination.renames[0].to).toBe('/dest/a.txt');
+    expect(destination.renames[0].from).toContain('/.bosun-transfer-');
+  });
+
+  it('keeps the original destination file when a cancel arrives while the upload is being opened', async () => {
+    const gate = deferred();
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'new bytes' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'original' }, gates: { openUpload: gate } },
+    );
+    const controller = new AbortController();
+    const promise = run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } }, { signal: controller.signal });
+    await waitFor(() => destination.calls.openUpload === 1);
+    controller.abort();
+    gate.resolve();
+    const outcome = await promise;
+    expect(outcome.status).toBe('cancelled');
+    expect(file(destination, '/dest/a.txt')).toBe('original');
+    expect(file(source, '/data/a.txt')).toBe('new bytes');
+    expect(tempFiles(destination)).toEqual([]);
+  });
+
+  it('keeps the original destination file when the connection is lost while the upload is being opened', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'new bytes' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'original' }, fatal: { upload: true } },
+    );
+    const outcome = await run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('failed');
+    expect(file(destination, '/dest/a.txt')).toBe('original');
+    expect(file(source, '/data/a.txt')).toBe('new bytes');
+    expect(tempFiles(destination)).toEqual([]);
+  });
+
+  it('keeps the original destination file when the overwrite does not verify', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'new bytes' }, changeSourceAfterDownload: ['/data/a.txt'] },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'original' } },
+    );
+    const outcome = await run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.result.verified).toBe(false);
+    expect(outcome.result.failed.some(f => f.reason.includes('source changed during the copy'))).toBe(true);
+    expect(file(destination, '/dest/a.txt')).toBe('original');
+    expect(tempFiles(destination)).toEqual([]);
+  });
+
+  it('keeps the original destination file when the overwrite upload breaks mid-file', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': '0123456789' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'original' }, fail: { upload: true } },
+    );
+    const outcome = await run(source, destination, { mode: 'move', conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('failed');
+    expect(file(destination, '/dest/a.txt')).toBe('original');
+    expect(file(source, '/data/a.txt')).toBe('0123456789');
+    expect(tempFiles(destination)).toEqual([]);
+  });
+
+  it('does not remove a destination file this job did not create', async () => {
+    // The target appeared after the preflight, so the upload skipped it; the engine must not delete it.
+    const gate = deferred();
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'new bytes' } },
+      { initial: { '/dest': { kind: 'dir' } }, gates: { openUpload: gate } },
+    );
+    const promise = run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    await waitFor(() => destination.calls.openUpload === 1);
+    destination.addFile('/dest/a.txt', 'someone else');
+    gate.resolve();
+    const outcome = await promise;
+    expect(outcome.status).toBe('failed');
+    expect(file(destination, '/dest/a.txt')).toBe('someone else');
+  });
+
+  it('keeps the source when a move overwrites the same file through two server entries', async () => {
+    const source = new FakePort({ serverId: 'a', initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'same bytes' } });
+    const destination = new FakePort({ serverId: 'b', store: source.nodes });
+    const outcome = await runTransferEngine({
+      jobId: 'job-1',
+      request: request({
+        mode: 'move', conflict: 'overwrite',
+        from: { serverId: 'a', path: '/data/a.txt' }, to: { serverId: 'b', dir: '/data' },
+      }),
+      source, destination, limits: LIMITS,
+    });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(outcome.result.sourceKept).toBe(true);
+    expect(outcome.result.moved).toBe(0);
+    expect(file(destination, '/data/a.txt')).toBe('same bytes');
+    expect(destination.calls.deleteVerified).toBe(0);
+    expect(tempFiles(destination)).toEqual([]);
+  });
+
+  it('keeps the source when the same server is both sides of an overwrite move', async () => {
+    const port = new FakePort({ serverId: 'one', initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'same bytes' } });
+    const outcome = await runTransferEngine({
+      jobId: 'job-1',
+      request: request({
+        mode: 'move', conflict: 'overwrite',
+        from: { serverId: 'one', path: '/data/a.txt' }, to: { serverId: 'one', dir: '/data' },
+      }),
+      source: port, destination: port, limits: LIMITS,
+    });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.sourceKept).toBe(true);
+    expect(file(port, '/data/a.txt')).toBe('same bytes');
+    expect(port.calls.deleteVerified).toBe(0);
+  });
+
+  it('re-checks the source after the commit, so a shared storage whose temp is invisible still keeps the source', async () => {
+    // The source port cannot answer the "is the temporary file beside the source?" stat, so only the re-read after the
+    // commit can show that the commit replaced the source itself.
+    const source = new FakePort({ serverId: 'a', initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'same bytes' }, fail: { stat: true } });
+    const destination = new FakePort({ serverId: 'b', store: source.nodes });
+    const outcome = await runTransferEngine({
+      jobId: 'job-1',
+      request: request({
+        mode: 'move', conflict: 'overwrite',
+        from: { serverId: 'a', path: '/data/a.txt' }, to: { serverId: 'b', dir: '/data' },
+      }),
+      source, destination, limits: LIMITS,
+    });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.sourceKept).toBe(true);
+    expect(file(source, '/data/a.txt')).toBe('same bytes');
+    expect(source.calls.deleteVerified).toBe(0);
   });
 
   it('lists Windows reserved names, trailing dots and case collisions before any byte', async () => {

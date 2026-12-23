@@ -347,7 +347,7 @@ class FilesTransferPort implements TransferPort {
     await this.actionJson('mkdir', { dir: parent, name, ...jailArg(jail) });
   }
 
-  async rename(from: string, to: string, jail?: string): Promise<void> {
+  async rename(from: string, to: string, jail?: string, opts?: { replace?: boolean }): Promise<void> {
     // A rename stays inside one folder. On a case-insensitive host the two parents may differ only by case.
     const fromDir = this.dirName(from);
     const toDir = this.dirName(to);
@@ -357,7 +357,9 @@ class FilesTransferPort implements TransferPort {
     }
     const name = this.baseName(to);
     if (!name) throw new TransferPortError(`"${to}" has no name`);
-    await this.actionJson('rename', { path: from, to: name, ...jailArg(jail) });
+    const args: Record<string, unknown> = { path: from, to: name, ...jailArg(jail) };
+    if (opts?.replace) args.overwrite = 'true';
+    await this.actionJson('rename', args);
   }
 
   async deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string, opts?: TransferDeleteOptions): Promise<TransferDeleteResult> {
