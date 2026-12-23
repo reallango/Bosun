@@ -15,7 +15,7 @@ vi.mock('./limits', async () => ({ loadTransferLimits: async () => ({ ...DEFAULT
 
 import { createFilesTransferPort } from './adapter';
 import { runTransferEngine } from './engine';
-import { clearCorruptUpload, clearSourceMutation, corruptNextUpload, mutateSourceBeforeDelete } from '../../../test/widgets/files/transfer/local-runtime';
+import { clearCorruptUpload, clearSourceMutation, corruptNextUpload, mutateSourceBeforeDelete, restoreFilesSpec, useLegacyFilesSpec } from '../../../test/widgets/files/transfer/local-runtime';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-transfer-e2e-'));
 const sourceRoot = path.join(tmp, 'source');
@@ -24,6 +24,7 @@ const folder = path.join(sourceRoot, 'folder');
 afterAll(() => {
   clearCorruptUpload();
   clearSourceMutation();
+  restoreFilesSpec();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -242,6 +243,49 @@ describe('the real transfer adapter and engine over local File Manager scripts',
     expect(fs.readFileSync(target, 'utf8')).toBe('new bytes\n');
     expect(fs.statSync(target).mode & 0o777).toBe(0o640);
     expect(fs.readdirSync(dstDir)).toEqual(['a.txt']);
+  });
+
+  it('refuses an overwrite up front when the installed File Manager is 1.6.2, and still skips and renames', async () => {
+    const srcDir = path.join(tmp, 'legacy-src');
+    const dstDir = path.join(tmp, 'legacy-dst');
+    fs.rmSync(srcDir, { recursive: true, force: true });
+    fs.rmSync(dstDir, { recursive: true, force: true });
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.mkdirSync(dstDir, { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'a.txt'), 'new bytes\n');
+    const target = path.join(dstDir, 'a.txt');
+    fs.writeFileSync(target, 'original\n');
+
+    const transfer = async (conflict: 'overwrite' | 'skip' | 'rename') => runTransferEngine({
+      jobId: crypto.randomUUID(),
+      request: { from: { serverId: 'src', path: path.join(srcDir, 'a.txt'), jail: tmp }, to: { serverId: 'dst', dir: dstDir, jail: tmp }, mode: 'copy', conflict },
+      source: await createFilesTransferPort('src'),
+      destination: await createFilesTransferPort('dst'),
+      limits: DEFAULT_TRANSFER_LIMITS,
+    });
+
+    useLegacyFilesSpec();
+    try {
+      const refused = await transfer('overwrite');
+      expect(refused.status).toBe('failed');
+      expect(refused.code).toBe('PACKAGE_OUTDATED');
+      expect(refused.message).toContain('1.6.3');
+      expect(refused.message).toContain('Packages page');
+      expect(fs.readFileSync(target, 'utf8')).toBe('original\n');
+      expect(fs.readdirSync(dstDir)).toEqual(['a.txt']);
+
+      const skipped = await transfer('skip');
+      expect(skipped.status, skipped.message).toBe('done');
+      expect(skipped.result.skipped.length).toBe(1);
+
+      const renamed = await transfer('rename');
+      expect(renamed.status, renamed.message).toBe('done');
+      expect(renamed.result.verified).toBe(true);
+      expect(fs.readFileSync(target, 'utf8')).toBe('original\n');
+      expect(fs.readFileSync(path.join(dstDir, 'a (1).txt'), 'utf8')).toBe('new bytes\n');
+    } finally {
+      restoreFilesSpec();
+    }
   });
 
   it('keeps the only copy when a move overwrites one file through two server entries on shared storage', async () => {

@@ -15,7 +15,8 @@ import { prepareStreamAction, parseStreamError, parseStreamHeader, MAX_HEADER_BY
 import { openStreamSession } from '@/lib/ssh/stream';
 import { findAdapter } from '@/lib/os/registry';
 import { loadTransferLimits } from './limits';
-import { FILES_PACKAGE_ID } from './files-package';
+import { FILES_OVERWRITE_PACKAGE_VERSION, FILES_PACKAGE_ID } from './files-package';
+import { TransferPreflightError } from './types';
 import type {
   TransferConflict, TransferDeleteOptions, TransferDeleteResult, TransferDownloadSession, TransferEntryKind, TransferFileRef, TransferManifest,
   TransferManifestEntry, TransferPort, TransferUploadSession,
@@ -234,6 +235,8 @@ class FilesTransferPort implements TransferPort {
   readonly caseInsensitive: boolean;
   readonly separator: '/' | '\\';
   readonly maxPathLength: number;
+  /** Whether the installed package's `rename` action can replace an existing file (1.6.3 and later). */
+  readonly renameReplaces: boolean;
   setMtime?: (path: string, modified: number, jail?: string) => Promise<void>;
   private loaded: LoadedSpec;
 
@@ -246,6 +249,7 @@ class FilesTransferPort implements TransferPort {
     this.caseInsensitive = this.family === 'powershell';
     this.separator = this.family === 'powershell' ? '\\' : '/';
     this.maxPathLength = this.family === 'powershell' ? limits.windowsMaxPath : limits.posixMaxPath;
+    this.renameReplaces = !!loaded.spec.scripts?.rename?.params?.overwrite;
     if (actionOf(loaded, 'set_mtime')) {
       this.setMtime = async (path, modified, jail) => {
         await this.runActionJson('set_mtime', { path, modified: String(modified), jail: jail ?? '' });
@@ -347,6 +351,13 @@ class FilesTransferPort implements TransferPort {
     await this.actionJson('mkdir', { dir: parent, name, ...jailArg(jail) });
   }
 
+  assertCanReplace(): void {
+    if (this.renameReplaces) return;
+    throw new TransferPreflightError([
+      `The File Manager package on the destination server is older than ${FILES_OVERWRITE_PACKAGE_VERSION} and cannot replace an existing file. Update the File Manager package to ${FILES_OVERWRITE_PACKAGE_VERSION} on the Packages page, then start the transfer again`,
+    ], 'PACKAGE_OUTDATED');
+  }
+
   async rename(from: string, to: string, jail?: string, opts?: { replace?: boolean }): Promise<void> {
     // A rename stays inside one folder. On a case-insensitive host the two parents may differ only by case.
     const fromDir = this.dirName(from);
@@ -357,6 +368,9 @@ class FilesTransferPort implements TransferPort {
     }
     const name = this.baseName(to);
     if (!name) throw new TransferPortError(`"${to}" has no name`);
+    if (opts?.replace && !this.renameReplaces) {
+      throw new TransferPortError(`The File Manager package is older than ${FILES_OVERWRITE_PACKAGE_VERSION} and cannot replace a file; update it on the Packages page`, 409, 'PACKAGE_OUTDATED');
+    }
     const args: Record<string, unknown> = { path: from, to: name, ...jailArg(jail) };
     if (opts?.replace) args.overwrite = 'true';
     await this.actionJson('rename', args);

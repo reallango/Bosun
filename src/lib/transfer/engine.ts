@@ -13,8 +13,8 @@ import { destinationProblems, stagingNameFor, uniqueName, uploadTempNameFor } fr
 import {
   TransferCancelled, TransferFatalError, TransferFileError, TransferPreflightError,
   type TransferFileRef, type TransferLimits, type TransferManifest,
-  type TransferLeftover, type TransferManifestEntry, type TransferPort, type TransferProgress, type TransferRequest,
-  type TransferResult,
+  type TransferIssue, type TransferLeftover, type TransferManifestEntry, type TransferPort, type TransferProgress,
+  type TransferRequest, type TransferResult,
 } from './types';
 
 export interface TransferEngineOptions {
@@ -38,6 +38,8 @@ export interface TransferOutcome {
   status: 'done' | 'failed' | 'cancelled';
   result: TransferResult;
   message: string;
+  /** A machine-readable reason for a refusal, e.g. `PACKAGE_OUTDATED`; absent for ordinary failures. */
+  code?: string;
 }
 
 interface EngineState {
@@ -51,6 +53,8 @@ interface EngineState {
   relayedHashes: Map<string, string>;
   /** The source and the destination turned out to be one file (two server entries, one storage); a move keeps it. */
   sameFile: boolean;
+  /** The verified copy was renamed onto its target. Nothing may delete the target or pretend the job was cancelled. */
+  committed: boolean;
 }
 
 interface PreflightInfo {
@@ -162,9 +166,9 @@ function fileRefs(manifest: TransferManifest): TransferFileRef[] {
   return manifest.entries.filter(e => e.kind === 'file').map(e => ({ rel: e.rel, size: e.size, modified: e.modified }));
 }
 
-function resultFor(status: 'done' | 'failed' | 'cancelled', result: TransferResult, message: string): TransferOutcome {
+function resultFor(status: 'done' | 'failed' | 'cancelled', result: TransferResult, message: string, code?: string): TransferOutcome {
   result.reason = message;
-  return { status, result, message };
+  return code ? { status, result, message, code } : { status, result, message };
 }
 
 function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -227,6 +231,7 @@ export async function runTransferEngine(opts: TransferEngineOptions): Promise<Tr
     fatal: null,
     relayedHashes: new Map(),
     sameFile: false,
+    committed: false,
   };
   const onExternalAbort = () => controller.abort();
   if (opts.signal) {
@@ -240,8 +245,12 @@ export async function runTransferEngine(opts: TransferEngineOptions): Promise<Tr
       return resultFor('cancelled', state.result, 'Cancelled; the source was not changed');
     }
     if (err instanceof TransferPreflightError) {
-      for (const problem of err.problems) state.result.failed.push({ rel: '', reason: problem, stage: 'copy' });
-      return resultFor('failed', state.result, `Not started: ${err.message}`);
+      for (const problem of err.problems) {
+        const issue: TransferIssue = { rel: '', reason: problem, stage: 'copy' };
+        if (err.code) issue.code = err.code;
+        state.result.failed.push(issue);
+      }
+      return resultFor('failed', state.result, `Not started: ${err.message}`, err.code);
     }
     if (err instanceof TransferFatalError) {
       state.result.failed.push({ rel: '', reason: err.message, stage: 'copy' });
@@ -404,11 +413,20 @@ async function preflight(state: EngineState): Promise<PreflightInfo> {
       const renamed = destinationProblems(manifest, targetName, request.to.dir, destination, manifest.kind === 'dir' ? stagingNameFor(state.opts.jobId) : undefined);
       if (renamed.length) throw new TransferPreflightError(renamed);
     } else if (request.conflict === 'overwrite') {
-      if (manifest.kind === 'dir') {
+      if (targetStat.kind === 'dir') {
         throw new TransferPreflightError([
           `the destination already has a folder named "${rootName}"; a folder is never replaced in place, use the rename or skip conflict policy`,
         ]);
       }
+      if (targetStat.kind !== 'file') {
+        const what = targetStat.kind === 'link' ? 'a link' : 'a special file';
+        throw new TransferPreflightError([
+          `the destination already has ${what} named "${rootName}"; only a regular file is replaced, use the rename or skip conflict policy`,
+        ]);
+      }
+      // An older File Manager package cannot replace a file at all, and finding that out after the bytes moved would
+      // waste the whole copy. The port states the requirement in its own words; the engine stays package-agnostic.
+      destination.assertCanReplace?.();
       overwriteTarget = true;
     }
   }
@@ -498,6 +516,7 @@ async function copyFolder(state: EngineState, info: PreflightInfo): Promise<void
 
   try {
     await destination.rename(staging, info.targetPath, request.to.jail);
+    state.committed = true;
   } catch (err) {
     await cleanupStaging(state, staging, created, info.manifest);
     state.result.failed.push({ rel: info.rootName, reason: `the staging folder could not be renamed into place: ${messageOf(err)}`, stage: 'copy' });
@@ -662,14 +681,16 @@ async function copyOne(
     checkAbort(state);
 
     if (replaceTarget) {
-      await commitReplace(state, entry, sourcePath, uploadName, uploadPath, targetPath, relay.sha256);
-      committed = true;
+      committed = await commitReplace(state, entry, sourcePath, uploadName, uploadPath, targetPath, relay.sha256);
+      state.committed = committed;
     }
 
     if (request.preserveMtime !== false) {
       if (destination.setMtime) {
         try {
-          await raceSignal(destination.setMtime(finalPath, entry.modified, request.to.jail), state.controller.signal);
+          // Once the rename has started, a cancel must not cut the time fix short: the file is already the new one.
+          const setting = destination.setMtime(finalPath, entry.modified, request.to.jail);
+          await (committed ? setting : raceSignal(setting, state.controller.signal));
         } catch {
           noteMtime(state, rel);
         }
@@ -691,10 +712,12 @@ async function copyOne(
 }
 
 /**
- * Rename the verified temporary file onto the target, atomically replacing it. On the way, notice that the two server
- * entries may reach one storage: the source port sees the temporary file beside the source, and a move would then
- * delete the only copy after the commit. A move also marks the temporary file with a modified time the source cannot
- * have, and re-reads the source after the commit, so that detection does not depend on one stat.
+ * Rename the verified temporary file onto the target, atomically replacing it. A MOVE first asks the source port whether
+ * it can see that temporary file beside the source: when it can, both server entries reach one storage and the commit
+ * would replace the source itself, so deleting the source afterwards would leave no copy.
+ *
+ * The rename is not interrupted: a cancel is honoured before it, and once it has started the host may already be
+ * replacing the target, so its outcome is read back from the target rather than assumed.
  */
 async function commitReplace(
   state: EngineState,
@@ -704,35 +727,33 @@ async function commitReplace(
   uploadPath: string,
   targetPath: string,
   sha256: string,
-): Promise<void> {
+): Promise<boolean> {
   const { destination, request } = state.opts;
 
-  if (request.mode === 'move') {
-    const visible = await tempVisibleBesideSource(state, sourcePath, uploadName);
-    if (visible) markSameFile(state);
-    if (request.preserveMtime !== false && destination.setMtime) {
-      try {
-        await raceSignal(destination.setMtime(uploadPath, identityMtime(entry), request.to.jail), state.controller.signal);
-      } catch {
-        // The sentinel is only a backstop for the stat above; the copy itself is unaffected.
-      }
-    }
+  if (request.mode === 'move' && await tempVisibleBesideSource(state, sourcePath, uploadName)) {
+    markSameFile(state, 'the source and the destination are the same file, reached through two server entries');
   }
 
+  checkAbort(state);
   try {
-    await raceSignal(destination.rename(uploadPath, targetPath, request.to.jail, { replace: true }), state.controller.signal);
+    await destination.rename(uploadPath, targetPath, request.to.jail, { replace: true });
+    return true;
   } catch (err) {
-    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+    if (err instanceof TransferCancelled) throw err;
+    // A rename that failed may still have happened (a lost answer, a timeout). Trust the target, not the error.
+    if (await targetHasVerifiedBytes(state, targetPath, entry.size, sha256)) {
+      state.result.warnings.push('the rename reported an error, but the verified copy is in place at the target');
+      return true;
+    }
+    if (err instanceof TransferFatalError) throw err;
     throw new TransferFileError(entry.rel, 'copy', `the verified copy could not be renamed onto the target: ${messageOf(err)}`, { createdPath: uploadPath });
-  }
-
-  if (request.mode === 'move' && !state.sameFile) {
-    const unchanged = await sourceUnchangedAfterCommit(state, sourcePath, entry, sha256);
-    if (!unchanged) markSameFile(state);
   }
 }
 
-/** The source port sees the temporary upload beside the source: both names are one file on shared storage. */
+/**
+ * The source port sees the temporary upload beside the source: both names are one file on shared storage. A port that
+ * cannot answer is not evidence of two filesystems, so the source is kept and the warning says why.
+ */
 async function tempVisibleBesideSource(state: EngineState, sourcePath: string, uploadName: string): Promise<boolean> {
   const { source, request } = state.opts;
   try {
@@ -740,35 +761,30 @@ async function tempVisibleBesideSource(state: EngineState, sourcePath: string, u
     const stat = await raceSignal(source.stat(probe, request.from.jail), state.controller.signal);
     return !!stat;
   } catch (err) {
-    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
-    return false;
+    if (err instanceof TransferCancelled) throw err;
+    markSameFile(state, `could not check whether the source and the destination are the same file (${messageOf(err)})`);
+    if (err instanceof TransferFatalError) throw err;
+    return true;
   }
 }
 
-/** The source still shows the original bytes and time, so the commit did not replace it. */
-async function sourceUnchangedAfterCommit(
-  state: EngineState,
-  sourcePath: string,
-  entry: TransferManifestEntry,
-  sha256: string,
-): Promise<boolean> {
-  const { source, request } = state.opts;
+/** The target already holds exactly the verified bytes, so a rename that reported a failure did commit. */
+async function targetHasVerifiedBytes(state: EngineState, targetPath: string, size: number, sha256: string): Promise<boolean> {
+  const { destination, request } = state.opts;
   try {
-    const after = await raceSignal(source.hash(sourcePath, request.from.jail), state.controller.signal);
-    return after.size === entry.size && after.sha256 === sha256 && after.modified === entry.modified;
-  } catch (err) {
-    if (err instanceof TransferFatalError || err instanceof TransferCancelled) throw err;
+    const stat = await destination.stat(targetPath, request.to.jail);
+    if (!stat || stat.kind !== 'file' || stat.size !== size) return false;
+    const hash = await destination.hash(targetPath, request.to.jail);
+    return hash.size === size && hash.sha256 === sha256;
+  } catch {
     return false;
   }
 }
 
-/** A modified time the source cannot plausibly carry, so a read after the commit shows whether it was replaced. */
-const identityMtime = (entry: TransferManifestEntry): number => (entry.modified === 1 ? 2 : 1);
-
-function markSameFile(state: EngineState): void {
+function markSameFile(state: EngineState, message: string): void {
   if (state.sameFile) return;
   state.sameFile = true;
-  state.result.warnings.push('the source and the destination are the same file, reached through two server entries; the source was kept');
+  state.result.warnings.push(`${message}; the source was kept`);
 }
 
 /** The cleanup delete also needs a content hash: `delete_verified` refuses a file without one. */
@@ -873,6 +889,12 @@ async function deleteMoveSource(state: EngineState, info: PreflightInfo): Promis
   }
   if (state.sameFile) {
     // Two server entries reach one storage: the verified copy is the source, so deleting it would leave nothing.
+    state.result.sourceKept = true;
+    return;
+  }
+  if (state.committed && state.external?.aborted) {
+    // The rename may already have replaced the target, so the job cannot report "cancelled, the source was not changed".
+    // The verified copy is in place; keep the source and finish.
     state.result.sourceKept = true;
     return;
   }

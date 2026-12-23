@@ -60,6 +60,8 @@ export interface FakePortOptions {
   gates?: Partial<Record<'openDownload' | 'openUpload' | 'hash' | 'deleteVerified' | 'rename' | 'mkdir', Deferred>>;
   /** A tree shared with another port: two server entries that reach one storage. */
   store?: Map<string, FakeNode>;
+  /** A rename that takes effect and then reports an error, like a lost answer after the host replaced the file. */
+  renameAfterApplyError?: string[] | boolean;
 }
 
 function toKey(path: string): string {
@@ -418,6 +420,10 @@ export class FakePort implements TransferPort {
       }
     }
     this.renames.push({ from: fromKey, to: toKeyValue });
+    const lost = this.opts.renameAfterApplyError;
+    if (lost === true || (Array.isArray(lost) && (lost.includes(fromKey) || lost.includes(fromKey.split('/').pop() ?? '')))) {
+      throw new Error('the rename answer was lost');
+    }
   }
 
   async stat(path: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {

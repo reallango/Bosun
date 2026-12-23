@@ -339,6 +339,7 @@ describe('cross-server transfer engine', () => {
     expect(file(destination, '/dest/a.txt')).toBe('new');
     expect(tempFiles(destination)).toEqual([]);
     expect(file(source, '/data/a.txt')).toBe('new');
+    expect(destination.nodes.get('/dest/a.txt')!.modified).toBe(1000);
   });
 
   it('moves over an existing destination file and deletes the source only after the new copy verified', async () => {
@@ -349,6 +350,7 @@ describe('cross-server transfer engine', () => {
     expect(outcome.result.moved).toBe(1);
     expect(outcome.result.sourceKept).toBe(false);
     expect(file(destination, '/dest/a.txt')).toBe('new');
+    expect(destination.nodes.get('/dest/a.txt')!.modified).toBe(1000);
     expect(source.nodes.has('/data/a.txt')).toBe(false);
     expect(tempFiles(destination)).toEqual([]);
     expect(destination.renames.length).toBe(1);
@@ -463,9 +465,9 @@ describe('cross-server transfer engine', () => {
     expect(port.calls.deleteVerified).toBe(0);
   });
 
-  it('re-checks the source after the commit, so a shared storage whose temp is invisible still keeps the source', async () => {
-    // The source port cannot answer the "is the temporary file beside the source?" stat, so only the re-read after the
-    // commit can show that the commit replaced the source itself.
+  it('keeps the source when it cannot tell whether the storage is shared', async () => {
+    // The source port cannot answer the "is the temporary file beside the source?" stat. Not knowing is not proof of
+    // two filesystems, so the move keeps the source instead of guessing.
     const source = new FakePort({ serverId: 'a', initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'same bytes' }, fail: { stat: true } });
     const destination = new FakePort({ serverId: 'b', store: source.nodes });
     const outcome = await runTransferEngine({
@@ -478,8 +480,108 @@ describe('cross-server transfer engine', () => {
     });
     expect(outcome.status).toBe('done');
     expect(outcome.result.sourceKept).toBe(true);
+    expect(outcome.result.warnings.join(' ')).toContain('could not check whether the source and the destination are the same file');
     expect(file(source, '/data/a.txt')).toBe('same bytes');
     expect(source.calls.deleteVerified).toBe(0);
+  });
+
+  it('finishes the commit when a cancel arrives during the rename, so a replaced target is never called cancelled', async () => {
+    const gate = deferred();
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'new bytes' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'original' }, gates: { rename: gate } },
+    );
+    const controller = new AbortController();
+    const promise = run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } }, { signal: controller.signal });
+    await waitFor(() => destination.calls.rename === 1);
+    controller.abort();
+    gate.resolve();
+    const outcome = await promise;
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(file(destination, '/dest/a.txt')).toBe('new bytes');
+    expect(tempFiles(destination)).toEqual([]);
+  });
+
+  it('keeps the source when a move is cancelled during the rename, and finishes instead of reporting cancelled', async () => {
+    const gate = deferred();
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'new bytes' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'original' }, gates: { rename: gate } },
+    );
+    const controller = new AbortController();
+    const promise = run(source, destination, { mode: 'move', conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } }, { signal: controller.signal });
+    await waitFor(() => destination.calls.rename === 1);
+    controller.abort();
+    gate.resolve();
+    const outcome = await promise;
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.sourceKept).toBe(true);
+    expect(file(destination, '/dest/a.txt')).toBe('new bytes');
+    expect(file(source, '/data/a.txt')).toBe('new bytes');
+    expect(source.calls.deleteVerified).toBe(0);
+  });
+
+  it('treats a rename that reported an error but replaced the target as committed', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'new bytes' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': 'original' }, renameAfterApplyError: true },
+    );
+    const outcome = await run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(file(destination, '/dest/a.txt')).toBe('new bytes');
+    expect(outcome.result.warnings.join(' ')).toContain('the rename reported an error, but the verified copy is in place');
+    expect(tempFiles(destination)).toEqual([]);
+  });
+
+  it('refuses an overwrite whose target is a link before any byte', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'new bytes' } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': { kind: 'link', target: '/elsewhere' } } },
+    );
+    const outcome = await run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.result.failed[0].reason).toContain('a link');
+    expect(source.calls.openDownload).toBe(0);
+    expect(destination.calls.openUpload).toBe(0);
+    expect(destination.nodes.get('/dest/a.txt')!.kind).toBe('link');
+  });
+
+  it('refuses an overwrite whose target is a folder or a special file before any byte', async () => {
+    for (const initial of [{ kind: 'dir' as const }, { kind: 'other' as const }]) {
+      const { source, destination } = pair(
+        { initial: { '/data/a.txt': 'new bytes' } },
+        { initial: { '/dest': { kind: 'dir' as const }, '/dest/a.txt': initial } },
+      );
+      const outcome = await run(source, destination, { conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+      expect(outcome.status, initial.kind).toBe('failed');
+      expect(source.calls.openDownload, initial.kind).toBe(0);
+      expect(destination.calls.openUpload, initial.kind).toBe(0);
+    }
+  });
+
+  it('leaves the source modified time on the target, never a placeholder', async () => {
+    const sourceModified = 1_700_000_000;
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': { kind: 'file', data: 'new', modified: sourceModified } } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': { kind: 'file', data: 'old', modified: 5 } } },
+    );
+    const outcome = await run(source, destination, { mode: 'move', conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('done');
+    expect(destination.nodes.get('/dest/a.txt')!.modified).toBe(sourceModified);
+    expect([1, 2]).not.toContain(destination.nodes.get('/dest/a.txt')!.modified);
+  });
+
+  it('leaves no placeholder modified time when the destination cannot set one', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': { kind: 'file', data: 'new', modified: 1_700_000_000 } } },
+      { initial: { '/dest': { kind: 'dir' }, '/dest/a.txt': { kind: 'file', data: 'old', modified: 5 } }, noSetMtime: true },
+    );
+    const outcome = await run(source, destination, { mode: 'move', conflict: 'overwrite', from: { serverId: 'source', path: '/data/a.txt' } });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.mtimeNotPreserved).toContain('a.txt');
+    expect([1, 2]).not.toContain(destination.nodes.get('/dest/a.txt')!.modified);
   });
 
   it('lists Windows reserved names, trailing dots and case collisions before any byte', async () => {
