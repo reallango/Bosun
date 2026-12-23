@@ -40,7 +40,7 @@ vi.mock('@/lib/audit/logger', async (importOriginal) => {
 });
 vi.mock('@/lib/utils/rate-limiter', () => ({ consumeActionRateLimit: () => ({ allowed: h.rateAllowed }) }));
 
-import { commandRateLimited, runContainerCommand, runServerCommand, withRemoteTimeout, REMOTE_TIMEOUT_GRACE_MS } from './run-command';
+import { commandRateLimited, containerExecLine, runContainerCommand, runServerCommand, withRemoteTimeout, REMOTE_TIMEOUT_GRACE_MS } from './run-command';
 
 describe('runServerCommand', () => {
   beforeEach(() => {
@@ -186,6 +186,140 @@ describe('runContainerCommand', () => {
       expect(argvOf(stdout)).toEqual(['exec', 'web-1', 'sh', '-c', payload]);
       expect(stdout).not.toContain('uid=');
     });
+  });
+});
+
+/**
+ * A Windows host parses the `docker exec` line itself, in PowerShell, where `'\''` does not escape a quote. Whatever the
+ * caller sends must therefore never appear in the PowerShell source. Where pwsh exists these run the real line with a
+ * fake `docker` function and check what reaches it; where it does not, the shape of the line is checked instead.
+ */
+describe('containerExecLine on a Windows host', () => {
+  const pwsh = process.env.BOSUN_PWSH || 'pwsh';
+  const hasPwsh = (() => {
+    try { return spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { timeout: 60_000 }).status === 0; } catch { return false; }
+  })();
+
+  function dockerHook(): string {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bosun-pwsh-'));
+    const script = path.join(dir, 'docker-hook.ps1');
+    writeFileSync(script, [
+      'param([string]$Line)',
+      // A fake `docker`: print every argument it was given, one `ARG>>` line each.
+      'function global:docker { foreach ($a in $args) { [Console]::Out.WriteLine("ARG>>" + $a) } }',
+      'Invoke-Expression $Line',
+      '',
+    ].join('\n'));
+    return script;
+  }
+
+  function argvOf(stdout: string): string[] {
+    return stdout.split('\n').filter(line => line.startsWith('ARG>>')).map(line => line.slice(5).replace(/\r$/, ''));
+  }
+
+  const payloads = [
+    'true; Write-Output HOSTINJECTED',
+    `a'; Write-Output HOSTINJECTED; 'b`,
+    `a’; Write-Output HOSTINJECTED; ‘b`,
+    `a”; Write-Output HOSTINJECTED; “b`,
+    `x'; $(Write-Output HOSTINJECTED); 'y`,
+    'echo $(id) `id`',
+    'echo one\nWrite-Output HOSTINJECTED',
+    `echo '; Write-Output HOSTINJECTED;'`,
+  ];
+
+  it('keeps the caller text out of the line PowerShell parses', () => {
+    for (const payload of payloads) {
+      const line = containerExecLine('windows', 'web-1', payload);
+      // Only the container name and base64: no quotes, `$( )`, backticks, newlines or any other caller text.
+      expect(line).toMatch(/^docker exec 'web-1' sh -c 'echo [A-Za-z0-9+/=]+\|base64 -d\|sh'$/);
+      expect(line).not.toContain(payload);
+      expect(line).not.toContain('HOSTINJECTED');
+    }
+  });
+
+  it('decodes the command inside the container and keeps its exit code', () => {
+    const line = containerExecLine('windows', 'web-1', "printf 'hi\\n'; exit 7");
+    const inner = /sh -c '(echo [^']+)'$/.exec(line)?.[1];
+    expect(inner).toBeTruthy();
+    const r = spawnSync('/bin/sh', ['-c', inner as string], { encoding: 'utf8' });
+    expect(r.stdout).toBe('hi\n');
+    expect(r.status).toBe(7);
+  });
+
+  it('leaves Linux, Unraid and FreeBSD as they are', () => {
+    const posix = `docker exec 'web-1' sh -c 'nginx -t'`;
+    expect(containerExecLine('linux', 'web-1', 'nginx -t')).toBe(posix);
+    expect(containerExecLine('unraid', 'web-1', 'nginx -t')).toBe(posix);
+    expect(containerExecLine('freebsd', 'web-1', 'nginx -t')).toBe(posix);
+  });
+
+  it('fails closed for an unknown platform', () => {
+    expect(() => containerExecLine('plan9', 'web-1', 'id')).toThrow(/Unknown platform/i);
+  });
+
+  it.skipIf(!hasPwsh)('runs the line under pwsh: nothing reaches the host and the command arrives intact', () => {
+    const script = dockerHook();
+    const dir = path.dirname(script);
+    for (const payload of payloads) {
+      const canary = path.join(dir, 'CANARY');
+      const line = containerExecLine('windows', 'web-1', payload);
+      const r = spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-File', script, line], { encoding: 'utf8', timeout: 60_000 });
+      const argv = argvOf(r.stdout);
+      expect(r.stdout).not.toContain('HOSTINJECTED');
+      expect(existsSync(canary)).toBe(false);
+      expect(argv.slice(0, 4)).toEqual(['exec', 'web-1', 'sh', '-c']);
+      const base64 = /^echo ([A-Za-z0-9+/=]+)\|base64 -d\|sh$/.exec(argv[4] ?? '')?.[1];
+      expect(base64).toBeTruthy();
+      expect(Buffer.from(base64 as string, 'base64').toString('utf8')).toBe(payload);
+    }
+  });
+
+  it.skipIf(!hasPwsh)('does not run a payload that writes a file on the host', () => {
+    const script = dockerHook();
+    const canary = path.join(path.dirname(script), 'CANARY');
+    const payload = `a'; New-Item -Path '${canary}' -ItemType File -Force; Write-Output HOSTINJECTED; 'b`;
+    const r = spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-File', script, containerExecLine('windows', 'web-1', payload)], { encoding: 'utf8', timeout: 60_000 });
+    expect(r.stdout).not.toContain('HOSTINJECTED');
+    expect(existsSync(canary)).toBe(false);
+    const argv = argvOf(r.stdout);
+    expect(Buffer.from(/^echo ([A-Za-z0-9+/=]+)\|/.exec(argv[4] ?? '')?.[1] as string, 'base64').toString('utf8')).toBe(payload);
+  });
+});
+
+describe('runContainerCommand on a Windows host', () => {
+  beforeEach(() => {
+    h.serviceRuns.length = 0; h.audits.length = 0; h.platform = 'windows';
+    h.serviceResult = { stdout: 'ok', stderr: '', exitCode: 0, timedOut: false };
+  });
+
+  it('sends the base64 line inside the encoded PowerShell wrapper, with no caller text in it', async () => {
+    const payload = `a'; Write-Output HOSTINJECTED; 'b`;
+    const r = await runContainerCommand({ serverId: 'srv-1', container: 'web-1', command: payload, userId: 'u1' });
+    const sent = h.serviceRuns[0].command;
+    expect(sent).not.toContain('HOSTINJECTED');
+    const encoded = /'-EncodedCommand','([A-Za-z0-9+/=]+)'/.exec(sent)?.[1];
+    expect(encoded).toBeTruthy();
+    const inner = Buffer.from(encoded as string, 'base64').toString('utf16le');
+    expect(inner).toContain('docker exec');
+    expect(inner).toMatch(/sh -c 'echo [A-Za-z0-9+/=]+\|base64 -d\|sh'/);
+    expect(inner).not.toContain('HOSTINJECTED');
+    expect(r).toMatchObject({ exitCode: 0, as: 'service', account: 'service' });
+    expect(String(h.audits[0].details)).toContain('docker exec web-1');
+  });
+
+  it('reports a container without base64 instead of running anything on the host', async () => {
+    h.serviceResult = { stdout: '', stderr: 'sh: 1: base64: not found', exitCode: 127, timedOut: false };
+    await expect(runContainerCommand({ serverId: 'srv-1', container: 'web-1', command: 'id' }))
+      .rejects.toMatchObject({ code: 'CONTAINER_NO_BASE64' });
+    expect(h.audits[0]).toMatchObject({ action: 'server.exec', status: 'failure' });
+  });
+
+  it('does not mistake the same wording from a POSIX command for that error', async () => {
+    h.platform = 'linux';
+    h.serviceResult = { stdout: '', stderr: 'base64: not found', exitCode: 127, timedOut: false };
+    const r = await runContainerCommand({ serverId: 'srv-1', container: 'web-1', command: 'base64 x' });
+    expect(r.exitCode).toBe(127);
   });
 });
 
