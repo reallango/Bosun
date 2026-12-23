@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { CORE_TABLES, MIGRATIONS, SCHEMA_VERSION } from './index';
+import { CORE_TABLES, MIGRATIONS, SCHEMA_VERSION, V26_COPY_CONTAINER_GATES } from './index';
 
 
 const sqlOf = (name: string) => MIGRATIONS.find(x => x.name === name)!.statements.join(';\n');
 
 describe('the reachability_gates migration', () => {
   const m = MIGRATIONS.find(x => x.name === 'reachability_gates')!;
-  const sql = m?.statements.join('\n') ?? '';
+  // The row copy lives in the data step (it reads container_gates, which a re-run may already have dropped).
+  const sql = [...m.statements, ...V26_COPY_CONTAINER_GATES].join('\n');
 
   it('stays in history with later migrations after it', () => {
     expect(m).toBeDefined();
@@ -18,7 +19,7 @@ describe('the reachability_gates migration', () => {
   });
 
   it('rebuilds the table with a generic kind and one options object', () => {
-    expect(sql).toMatch(/CREATE TABLE reachability_gates/);
+    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS reachability_gates/);
     for (const column of [
       'server_id', 'widget_type', 'resource_kind', 'resource_name', 'url', 'options', 'interval_s', 'timeout_s',
       'fail_after', 'recover_after', 'accept', 'enabled', 'consecutive_fail', 'consecutive_ok', 'last_checked_at',
@@ -37,7 +38,7 @@ describe('the reachability_gates migration', () => {
   });
 
   it('copies every row from the old table and moves a stored network into options', () => {
-    expect(sql).toMatch(/INSERT INTO reachability_gates \(/);
+    expect(sql).toMatch(/INSERT OR IGNORE INTO reachability_gates \(/);
     expect(sql).toMatch(/SELECT id, server_id, widget_type, resource_kind, resource_name, url,/);
     expect(sql).toMatch(/json_object\('network', network\)/);
     expect(sql).toMatch(/FROM container_gates/);

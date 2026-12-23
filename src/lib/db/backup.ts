@@ -185,6 +185,11 @@ async function buildSqlDump(): Promise<string> {
     `-- format version: ${BACKUP_FORMAT_VERSION}`,
     `-- exported at: ${new Date().toISOString()}`,
     '',
+    // rqlite's /db/load runs the text as it is and only rolls back a transaction the text opened itself (verified
+    // against rqlite 9.4.5: handleLoad sends the dump as one statement with RollbackOnError, and the ROLLBACK it issues
+    // on a failure undoes whatever the dump already did). So the whole restore is one transaction: a statement that
+    // fails leaves the database as it was instead of half-restored.
+    'BEGIN TRANSACTION;',
   ];
 
   // schema_migrations comes along so a restore knows which migrations the data already has (without it every migration
@@ -216,6 +221,7 @@ async function buildSqlDump(): Promise<string> {
     if (ddl && dumpTables.includes(String(tbl))) lines.push(`${String(ddl).replace(/^CREATE (UNIQUE )?INDEX (IF NOT EXISTS )?/i, (_m, u) => `CREATE ${u || ''}INDEX IF NOT EXISTS `)};`);
   }
 
+  lines.push('COMMIT;');
   return lines.join('\n');
 }
 
@@ -294,8 +300,11 @@ export async function importDatabase(
   const format = detectFormat(data);
   const warnings: string[] = [];
 
-  // sqlite/sql replace the whole database, so they need the explicit replace flag (the route's contract). The loaded
-  // database is then brought up to this build's schema (an older backup lacks newer tables and indexes).
+  // sqlite/sql restore through rqlite /db/load, so they need the explicit replace flag (the route's contract). A .sqlite
+  // file replaces the database; a SQL dump replaces the tables it holds and leaves every other table - secrets, display
+  // sessions, the gate and transfer tables - exactly as it is, while its schema_migrations says an older version. The
+  // run below brings the schema up from there; it tolerates tables that are already newer than that version.
+  // The load itself is one transaction (the dump opens it), so a failure changes nothing.
   if (format === 'sqlite' || format === 'sql') {
     if (!options.replace) throw new Error(`A ${format} backup replaces the whole database: confirm with replace=true`);
     if (format === 'sqlite') await rqlite.load(data, 'application/octet-stream');
