@@ -787,7 +787,9 @@ async function deleteMoveSource(state: EngineState, info: PreflightInfo): Promis
   });
   let same: SameStorageItems;
   try {
-    same = await probe.findSameItems(request.from.path, destinationRoot, files, dirs);
+    same = await probe.findSameItems(
+      request.from.path, destinationRoot, files, dirs, info.manifest.kind === 'file' ? 'file' : 'dir',
+    );
   } catch (err) {
     state.result.sourceKept = true;
     const reason = `the source was kept: the source and the destination could not be proven different (${messageOf(err)})`;

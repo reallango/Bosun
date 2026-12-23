@@ -57,8 +57,8 @@ describe('the same-storage probe', () => {
     expect(markers(destination)).toEqual([]);
   });
 
-  it('fails closed when the source cannot stat the marker, and still removes it', async () => {
-    const source = new FakePort({ serverId: 'source', initial: { '/a': { kind: 'dir' } }, fail: { stat: true } });
+  it('fails closed when the source cannot hash the marker, and still removes it', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/a': { kind: 'dir' } }, fail: { hash: true } });
     const destination = new FakePort({ serverId: 'destination' });
     oneStorage(source, destination);
 
@@ -66,7 +66,7 @@ describe('the same-storage probe', () => {
     expect(markers(destination)).toEqual([]);
   });
 
-  it('finds the same files and directories per directory, not just at the root', async () => {
+  it('does not claim items when the two roots are different directories', async () => {
     const source = new FakePort({ serverId: 'source', initial: {
       '/root': { kind: 'dir' },
       '/root/a.txt': 'a',
@@ -89,11 +89,37 @@ describe('the same-storage probe', () => {
       '/dest',
       [{ rel: 'a.txt' }, { rel: 'sub/b.txt' }, { rel: 'other/c.txt' }],
       ['', 'sub', 'other'],
+      'dir',
     );
 
     // Different roots on the same map are different directories, so nothing may be claimed as the same item.
     expect(Array.from(same.files)).toEqual([]);
     expect(Array.from(same.dirs)).toEqual([]);
+  });
+
+  it('uses the direct hash, not a listing, to find the marker', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/a': { kind: 'dir' } }, fail: { stat: true } });
+    const destination = new FakePort({ serverId: 'destination' });
+    oneStorage(source, destination);
+
+    expect(await probeFor(source, destination).sameDirectory('/a', '/a')).toBe(true);
+    expect(markers(destination)).toEqual([]);
+  });
+
+  it('probes only the root pair for a folder with hundreds of subfolders', async () => {
+    const dirs = ['', ...Array.from({ length: 300 }, (_, i) => `d${i}`)];
+    const initial: Record<string, { kind: 'dir' }> = { '/root': { kind: 'dir' } };
+    for (const rel of dirs.slice(1)) initial[`/root/${rel}`] = { kind: 'dir' };
+    const source = new FakePort({ serverId: 'source', initial });
+    const destination = new FakePort({ serverId: 'destination' });
+    oneStorage(source, destination);
+
+    const same = await probeFor(source, destination).findSameItems('/root', '/root', [{ rel: 'a.txt' }], dirs, 'dir');
+
+    expect(destination.calls.openUpload).toBe(1);
+    expect(Array.from(same.files)).toEqual(['a.txt']);
+    expect(same.dirs.size).toBe(dirs.length);
+    expect(markers(destination)).toEqual([]);
   });
 
   it('finds same names in same directories and skips same-named directories', async () => {
@@ -108,6 +134,7 @@ describe('the same-storage probe', () => {
       '/root',
       [{ rel: 'a.txt' }, { rel: 'sub/b.txt' }],
       ['', 'sub'],
+      'dir',
     );
 
     expect(Array.from(same.files).sort()).toEqual(['a.txt', 'sub/b.txt']);

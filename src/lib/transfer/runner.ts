@@ -315,6 +315,117 @@ function remainingFailureMessage(result: TransferResult): string {
   return `Failed: the source could not be fully deleted; ${left} item${left === 1 ? ' is' : 's are'} still there`;
 }
 
+interface DestinationCheck {
+  files: TransferFileRef[];
+  dirs: string[];
+  skipped: Array<{ rel: string; reason: string }>;
+}
+
+const parentRel = (rel: string): string => {
+  const cut = rel.lastIndexOf('/');
+  return cut < 0 ? '' : rel.slice(0, cut);
+};
+
+/**
+ * One `tree` call proves the destination still holds the verified copy. The tree is also what makes the source-delete
+ * probe cheap: every accepted file is a real file under `destinationRoot`, and every accepted folder is a real folder
+ * there, so the probe only has to compare the two roots (or a single file's parents). A truncated or unreadable tree
+ * only covers the entries it returned; a file it does not cover is skipped, never deleted.
+ */
+async function checkDestination(
+  destination: TransferPort,
+  destinationRoot: string,
+  jail: string | undefined,
+  manifestKind: 'file' | 'dir',
+  files: TransferFileRef[],
+  dirs: string[],
+  verifiedHashes: Record<string, string>,
+): Promise<DestinationCheck> {
+  const skipped: Array<{ rel: string; reason: string }> = [];
+  let tree: TransferManifest;
+  try {
+    tree = await destination.tree(destinationRoot, jail);
+  } catch (err) {
+    const reason = `the destination could not be checked: ${err instanceof Error ? err.message : String(err)}`;
+    return {
+      files: [],
+      dirs: [],
+      skipped: [...files.map(file => ({ rel: file.rel, reason })), ...dirs.map(rel => ({ rel, reason }))],
+    };
+  }
+
+  const entries = new Map<string, TransferManifest['entries'][number]>();
+  for (const entry of tree.entries) entries.set(entry.rel, entry);
+
+  const truncatedFolder = 'the destination listing was truncated before this folder';
+  const truncatedFile = 'the destination listing was truncated before this file';
+  const missingFolder = 'the destination folder is no longer at the destination';
+  const notFolder = 'the destination folder is no longer a folder at the destination';
+  const unreadableFolder = 'the destination folder could not be read at the destination';
+  const dirReason = new Map<string, string>();
+  if (manifestKind === 'dir') {
+    const root = entries.get('');
+    if (tree.kind !== 'dir' || (root && root.kind !== 'dir')) dirReason.set('', 'the destination is no longer a folder');
+    else if (root?.unreadable) dirReason.set('', unreadableFolder);
+  }
+  for (const rel of [...dirs].sort((a, b) => depthOf(a) - depthOf(b))) {
+    if (rel === '') continue;
+    const inherited = dirReason.get(parentRel(rel));
+    if (inherited) { dirReason.set(rel, inherited); continue; }
+    const entry = entries.get(rel);
+    if (!entry) { dirReason.set(rel, tree.truncated ? truncatedFolder : missingFolder); continue; }
+    if (entry.kind !== 'dir') { dirReason.set(rel, notFolder); continue; }
+    if (entry.unreadable) { dirReason.set(rel, unreadableFolder); continue; }
+  }
+  for (const rel of dirs) {
+    const reason = dirReason.get(rel);
+    if (reason) skipped.push({ rel, reason });
+  }
+
+  const accepted: TransferFileRef[] = [];
+  for (const file of files) {
+    const parentReason = manifestKind === 'dir' ? dirReason.get(parentRel(file.rel)) : undefined;
+    if (parentReason) { skipped.push({ rel: file.rel, reason: parentReason }); continue; }
+    const entry = entries.get(file.rel);
+    if (!entry) {
+      skipped.push({ rel: file.rel, reason: tree.truncated ? truncatedFile : 'the verified copy is no longer at the destination' });
+      continue;
+    }
+    if (entry.kind !== 'file') {
+      skipped.push({ rel: file.rel, reason: 'the verified copy is no longer a regular file at the destination' });
+      continue;
+    }
+    if (entry.size !== file.size) {
+      skipped.push({ rel: file.rel, reason: 'the destination copy no longer has the verified size' });
+      continue;
+    }
+    if (entry.modified === file.modified) { accepted.push(file); continue; }
+    const expected = file.sha256 ?? verifiedHashes[file.rel];
+    if (!expected) {
+      skipped.push({ rel: file.rel, reason: 'the verified content hash is missing, so the destination copy could not be checked' });
+      continue;
+    }
+    try {
+      const hash = await destination.hash(destination.join(destinationRoot, file.rel), jail);
+      if (hash.size !== file.size) {
+        skipped.push({ rel: file.rel, reason: 'the destination copy no longer has the verified size' });
+      } else if (hash.sha256 !== expected) {
+        skipped.push({ rel: file.rel, reason: 'the destination copy no longer has the verified content' });
+      } else {
+        accepted.push(file);
+      }
+    } catch (err) {
+      skipped.push({ rel: file.rel, reason: `the destination copy could not be checked: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+
+  return {
+    files: accepted,
+    dirs: dirs.filter(rel => !dirReason.has(rel)),
+    skipped,
+  };
+}
+
 /**
  * The explicit manual delete for a finished copy or an un-deleted move. Only a verified copy may have its source deleted:
  * the scope is always `verified`, and `result.verified` must be true. An unverified job is refused, because the copies it
@@ -373,23 +484,12 @@ export async function deleteTransferSource(
   } catch (err) {
     throw new DeleteSourceError(`The destination could not be checked, so no source file was deleted (${err instanceof Error ? err.message : String(err)})`, 502, 'DESTINATION_UNREACHABLE');
   }
-  const preSkipped: Array<{ rel: string; reason: string }> = [];
-  const presentFiles: TransferFileRef[] = [];
-  for (const file of files) {
-    try {
-      const stat = await destination.stat(destination.join(destinationRoot, file.rel), record.to.jail);
-      if (!stat || stat.kind !== 'file') {
-        preSkipped.push({ rel: file.rel, reason: 'the verified copy is no longer at the destination' });
-      } else if (stat.size !== file.size) {
-        preSkipped.push({ rel: file.rel, reason: 'the destination copy no longer has the verified size' });
-      } else {
-        presentFiles.push(file);
-      }
-    } catch (err) {
-      preSkipped.push({ rel: file.rel, reason: `the destination copy could not be checked: ${err instanceof Error ? err.message : String(err)}` });
-    }
-  }
-  files = presentFiles;
+  const checked = await checkDestination(
+    destination, destinationRoot, record.to.jail, manifest.kind, files, dirs, result.verifiedHashes ?? {},
+  );
+  const preSkipped = checked.skipped;
+  files = checked.files;
+  dirs = checked.dirs;
 
   // The destination may be the source itself (two server entries, one storage). Nothing recorded at transfer time can
   // prove otherwise, so probe the live directories before naming a source item.
@@ -398,14 +498,16 @@ export async function deleteTransferSource(
   const probe = new SameStorageProbe({
     source: port, destination, sourceJail: record.from.jail, destinationJail: record.to.jail,
   });
-  let same: SameStorageItems;
-  try {
-    same = await probe.findSameItems(record.from.path, destinationRoot, requestedFiles, requestedDirs);
-  } catch (err) {
-    throw new DeleteSourceError(
-      `The source and the destination could not be proven different, so no source file was deleted (${err instanceof Error ? err.message : String(err)})`,
-      409, 'SAME_STORAGE_UNKNOWN',
-    );
+  let same: SameStorageItems = { files: new Set(), dirs: new Set() };
+  if (requestedFiles.length || requestedDirs.length) {
+    try {
+      same = await probe.findSameItems(record.from.path, destinationRoot, requestedFiles, requestedDirs, manifest.kind);
+    } catch (err) {
+      throw new DeleteSourceError(
+        `The source and the destination could not be proven different, so no source file was deleted (${err instanceof Error ? err.message : String(err)})`,
+        409, 'SAME_STORAGE_UNKNOWN',
+      );
+    }
   }
   const sameSkipped = [
     ...Array.from(same.files, rel => ({ rel, reason: SAME_FILE_REASON })),

@@ -2,7 +2,9 @@
  * The explicit manual delete for a finished copy or an un-deleted move.
  *
  * Only `verified` is accepted: it removes only files whose three hashes agreed and whose verified copy is still at the
- * destination. Unverified source items are never deleted, so the old `all` scope is refused. `account: "service"` is the
+ * destination. The destination is read once as a tree; a file is named only when its kind, size and modified time (or
+ * content hash) still match the verified copy, and a truncated or unreadable tree skips what it does not cover.
+ * Unverified source items are never deleted, so the old `all` scope is refused. `account: "service"` is the
  * explicit admin retry: it needs the delete permission AND the admin permission on the source server, runs the package's
  * `delete_verified_service` action, and is allowed only with `verified`. The automatic move never uses it.
  */

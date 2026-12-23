@@ -8,10 +8,11 @@
  * the source view of the matching directory. A marker the source sees proves both names reach one directory; when the
  * two item names are equal too, the source is the copy.
  *
- * A probe removes its marker before it returns. A marker that cannot be written, a stat that fails or a marker that
+ * A probe removes its marker before it returns. A marker that cannot be written, a lookup that fails or a marker that
  * cannot be removed throws: the caller must then delete nothing.
  */
-import { createHash, randomBytes } from 'crypto';
+import { randomBytes } from 'crypto';
+import { isAbsentError } from './absent';
 import { sameName } from './names';
 import type { TransferFileRef, TransferPort } from './types';
 
@@ -21,7 +22,6 @@ export const SAME_FOLDER_REASON =
   'the source folder and the destination folder are the same folder, reached through two server entries; it was kept';
 
 const MARKER_SUFFIX = '.bosun-same-storage-';
-const EMPTY_SHA256 = createHash('sha256').update('').digest('hex');
 
 export class SameStorageProbeError extends Error {
   constructor(message: string) {
@@ -82,15 +82,30 @@ export class SameStorageProbe {
   /**
    * The file rels whose source is the copy itself, and the directory rels that are the destination directory itself.
    * Paths are derived from the two roots and the '/'-separated rels; nothing recorded about the transfer is trusted.
+   *
+   * A folder transfer copies its whole tree under `destinationRoot`. The manual delete has just fetched that tree and
+   * proved every destination subfolder is a real directory under the root; the engine's automatic move delete has just
+   * created the tree itself. So for a folder, one root-pair probe is enough: if the roots are one directory, every item
+   * is the same; if they are not, no subfolder is the root of the other tree. For a single file, its parent pair plus the
+   * name is enough. Probing every folder would cost one upload, hash and delete per folder, which takes hours on a tree
+   * with thousands of folders.
    */
   async findSameItems(
     sourceRoot: string,
     destinationRoot: string,
     files: ReadonlyArray<{ rel: string }>,
     dirs: ReadonlyArray<string>,
+    kind: 'file' | 'dir',
   ): Promise<SameStorageItems> {
     const same: SameStorageItems = { files: new Set(), dirs: new Set() };
     const caseInsensitive = this.source.caseInsensitive || this.destination.caseInsensitive;
+    if (kind === 'dir') {
+      if (await this.sameDirectory(sourceRoot, destinationRoot)) {
+        for (const file of files) same.files.add(file.rel);
+        for (const rel of dirs) same.dirs.add(rel);
+      }
+      return same;
+    }
     for (const file of files) {
       const sourcePath = this.source.join(sourceRoot, file.rel);
       const destinationPath = this.destination.join(destinationRoot, file.rel);
@@ -100,11 +115,6 @@ export class SameStorageProbe {
       );
       if (sameParent && sameName(this.source.baseName(sourcePath), this.destination.baseName(destinationPath), caseInsensitive)) {
         same.files.add(file.rel);
-      }
-    }
-    for (const rel of dirs) {
-      if (await this.sameDirectory(this.source.join(sourceRoot, rel), this.destination.join(destinationRoot, rel))) {
-        same.dirs.add(rel);
       }
     }
     return same;
@@ -129,8 +139,16 @@ export class SameStorageProbe {
       }
       if (!done.ok) throw new SameStorageProbeError(done.error ?? `the probe marker could not be written to "${destinationDir}"`);
       info = await this.destination.hash(markerPath, this.destinationJail);
-      const seen = await this.source.stat(this.source.join(sourceDir, name), this.sourceJail);
-      same = !!seen;
+      // Look the marker up by its exact path. A listing can be truncated and omit the marker, which would look absent;
+      // the hash action reads one path and its errors distinguish a real absence from every other failure. Only the
+      // source lookup may answer "absent" (the two directories are different); a marker the destination just wrote but
+      // cannot read back is a probe failure, never proof that the directories differ.
+      try {
+        await this.source.hash(this.source.join(sourceDir, name), this.sourceJail);
+        same = true;
+      } catch (err) {
+        if (!isAbsentError(err)) throw err;
+      }
     } catch (err) {
       probeError = err;
     }
@@ -166,11 +184,14 @@ export class SameStorageProbe {
     if (info) {
       ref = { rel: name, size: info.size, modified: info.modified, sha256: info.sha256 };
     } else {
-      const stat = await this.destination.stat(markerPath, this.destinationJail);
-      if (!stat) return;
-      if (stat.kind !== 'file') throw new SameStorageProbeError(`the probe marker "${name}" is not a regular file`);
-      // The marker was uploaded with no bytes, so its content hash is known even when reading it back failed.
-      ref = { rel: name, size: stat.size, modified: stat.modified, sha256: EMPTY_SHA256 };
+      // Read the exact path, never a listing: a truncated listing may omit the marker and make it look gone.
+      try {
+        const hash = await this.destination.hash(markerPath, this.destinationJail);
+        ref = { rel: name, size: hash.size, modified: hash.modified, sha256: hash.sha256 };
+      } catch (err) {
+        if (isAbsentError(err)) return;
+        throw err;
+      }
     }
     const outcome = await this.destination.deleteVerified(destinationDir, [ref], [], this.destinationJail);
     if (outcome.failed.length || outcome.skipped.length) {

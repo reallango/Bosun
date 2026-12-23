@@ -57,6 +57,10 @@ export interface FakePortOptions {
   noSetMtime?: boolean;
   /** Rows appended to every manifest, for a listing no real host produces (a duplicate name, a case clash). */
   extraEntries?: TransferManifestEntry[];
+  /** Stop the tree after this many entries and set truncated, like the real script's cap. */
+  treeLimit?: number;
+  /** Folder rels the tree lists with unreadable:true and does not descend into. */
+  unreadableDirs?: string[];
   gates?: Partial<Record<'openDownload' | 'openUpload' | 'hash' | 'deleteVerified' | 'rename' | 'mkdir', Deferred>>;
 }
 
@@ -203,27 +207,36 @@ export class FakePort implements TransferPort {
     const entries: TransferManifestEntry[] = [];
     let files = 0;
     let bytes = 0;
+    let truncated = this.opts.truncated === true;
+    const limit = this.opts.treeLimit ?? Infinity;
+    const push = (entry: TransferManifestEntry): boolean => {
+      if (entries.length >= limit) { truncated = true; return false; }
+      entries.push(entry);
+      return true;
+    };
     if (node.kind === 'file') {
-      entries.push({ rel: '', kind: 'file', size: node.data.length, modified: node.modified });
+      push({ rel: '', kind: 'file', size: node.data.length, modified: node.modified });
       files = 1;
       bytes = node.data.length;
     } else if (node.kind === 'link' || node.kind === 'other') {
-      entries.push({ rel: '', kind: node.kind, size: 0, modified: node.modified });
+      push({ rel: '', kind: node.kind, size: 0, modified: node.modified });
     } else if (node.kind === 'dir') {
       const walk = (key: string) => {
         for (const child of this.children(key)) {
           const rel = this.relOf(child.key, root);
+          if (entries.length >= limit) { truncated = true; return; }
+          const unreadable = child.node.kind === 'dir' && this.opts.unreadableDirs?.includes(rel) === true;
           const size = child.node.kind === 'file' ? child.node.data.length : 0;
-          entries.push({ rel, kind: child.node.kind, size, modified: child.node.modified });
+          if (!push({ rel, kind: child.node.kind, size, modified: child.node.modified, ...(unreadable ? { unreadable: true } : {}) })) return;
           if (child.node.kind === 'file') { files += 1; bytes += size; }
-          if (child.node.kind === 'dir') walk(child.key);
+          if (child.node.kind === 'dir' && !unreadable) walk(child.key);
         }
       };
       walk(root);
     }
     entries.sort((a, b) => a.rel.localeCompare(b.rel));
     if (this.opts.extraEntries?.length) entries.push(...this.opts.extraEntries.map(e => ({ ...e })));
-    return { root: this.native(root), kind: node.kind === 'file' ? 'file' : 'dir', entries, files, bytes, truncated: this.opts.truncated === true };
+    return { root: this.native(root), kind: node.kind === 'file' ? 'file' : 'dir', entries, files, bytes, truncated };
   }
 
   async openDownload(path: string): Promise<TransferDownloadSession> {
@@ -363,7 +376,7 @@ export class FakePort implements TransferPort {
     this.calls.hash += 1;
     await this.gate('hash');
     const key = this.findKey(path);
-    if (!key) throw new Error('not found');
+    if (!key) throw new Error('the path does not exist');
     if (this.fail('hash', key)) throw new Error('hash failed');
     if (this.opts.fatal?.hash?.includes(key) || this.opts.fatal?.hash?.includes(key.split('/').pop() ?? '')) throw new TransferFatalError('the SSH connection was lost');
     this.hashes.push(key);
