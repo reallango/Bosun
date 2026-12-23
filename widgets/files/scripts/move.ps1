@@ -79,7 +79,7 @@ try {
       $name = Get-BosunLeafName $src
       $dest = Resolve-BosunDestPath (Join-BosunPath $folder $name) $jail
       if ([string]::Equals($src, $dest, [StringComparison]::OrdinalIgnoreCase)) { continue }
-      Refuse-BosunSelfReplace $src $dest 'moved'
+      if (Test-BosunInJail $dest $src) { throw 'a folder cannot be moved into itself' }
       if (Test-BosunExists $dest) {
         if ($conflict -eq 'skip') { continue }
         if ($conflict -eq 'keepboth' -or $conflict -eq 'rename') {
@@ -88,7 +88,10 @@ try {
         } else {
           if (-not $overwrite) { throw 'exists' }
         }
-        if (Test-BosunExists $dest) { $aside = Move-BosunDestAside $dest }
+        if (Test-BosunExists $dest) {
+          Refuse-BosunSelfReplace $src $dest 'moved'
+          $aside = Move-BosunDestAside $dest
+        }
       }
       $attempted = $true
       try {

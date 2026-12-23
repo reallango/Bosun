@@ -30,7 +30,7 @@ try {
       $name = Get-BosunLeafName $src
       $dest = Resolve-BosunDestPath (Join-BosunPath $folder $name) $jail
       if ([string]::Equals($src, $dest, [StringComparison]::OrdinalIgnoreCase)) { throw 'an item cannot be copied onto itself' }
-      Refuse-BosunSelfReplace $src $dest 'copied'
+      if (Test-BosunInJail $dest $src) { throw 'a folder cannot be copied into itself' }
       if (Test-BosunExists $dest) {
         if ($conflict -eq 'skip') { continue }
         if ($conflict -eq 'keepboth' -or $conflict -eq 'rename') {
@@ -44,11 +44,19 @@ try {
         [void]$skipped.Add([ordered]@{ path = $src; reason = 'link (not copied)' })
         continue
       }
-      if (Test-BosunExists $dest) { $aside = Move-BosunDestAside $dest }
+      if (Test-BosunExists $dest) {
+        Refuse-BosunSelfReplace $src $dest 'copied'
+        $aside = Move-BosunDestAside $dest
+      }
       $attempted = $true
       if (Test-BosunIsDir $src) {
         $fails = Copy-BosunTree -Source $src -Destination $dest -Skipped $skipped -Touched $touched -Results $results -ForceReadOnly:$force
-        if ($fails -gt 0) { throw 'some items could not be copied' }
+        if ($fails -gt 0) {
+          # With nothing set aside, keep what was copied and the per-file results, as before. Only a replaced
+          # destination is undone, so the old item can go back.
+          if ([string]::IsNullOrEmpty($aside)) { $failed++; continue }
+          throw 'some items could not be copied'
+        }
         $count++
       } else {
         Copy-BosunFileTo $src $dest -ForceReadOnly:$force
@@ -59,9 +67,11 @@ try {
     } catch {
       $failed++
       $note = ''
-      if ($attempted) { $note = Undo-BosunFailedCopy $dest $aside -ForceReadOnly:$force }
-      if ($touched.Count -gt $touchedBefore) { $touched.RemoveRange($touchedBefore, $touched.Count - $touchedBefore) }
-      if ($skipped.Count -gt $skippedBefore) { $skipped.RemoveRange($skippedBefore, $skipped.Count - $skippedBefore) }
+      if ($attempted -and -not [string]::IsNullOrEmpty($aside)) {
+        $note = Undo-BosunFailedCopy $dest $aside -ForceReadOnly:$force
+        if ($touched.Count -gt $touchedBefore) { $touched.RemoveRange($touchedBefore, $touched.Count - $touchedBefore) }
+        if ($skipped.Count -gt $skippedBefore) { $skipped.RemoveRange($skippedBefore, $skipped.Count - $skippedBefore) }
+      }
       $errorText = Get-BosunWriteError (Get-BosunInnerError $_)
       if (-not [string]::IsNullOrEmpty($note)) { $errorText = $errorText + '; ' + $note }
       [void]$results.Add([ordered]@{ path = $line; ok = $false; error = $errorText })

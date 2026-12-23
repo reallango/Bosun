@@ -486,7 +486,8 @@ replace_commit() {
 
 # Undo a failed placement. A move keeps the new destination, because a cross-device move can copy everything and then
 # fail while removing the source. If the old item was moved aside, the partial copy is renamed to a free "(partial)"
-# name and the old item goes back to its name. A copy may remove its partial destination, since the source is intact.
+# name and the old item goes back to its name. A copy only removes its partial destination when an old item was moved
+# aside; with nothing aside, what was copied is left for the person and the error is reported.
 replace_abandon() { # $1 move|copy; sets REPLACE_NOTE
   _mode=${1:-copy}
   _dest=$REPLACE_DEST
@@ -502,7 +503,7 @@ replace_abandon() { # $1 move|copy; sets REPLACE_NOTE
     if [ -e "$_dest" ] || [ -L "$_dest" ]; then _has_dest=true; fi
   fi
   if [ "$_mode" = copy ]; then
-    if [ "$_has_dest" = true ]; then
+    if [ -n "$_aside" ] && [ "$_has_dest" = true ]; then
       if ! priv rm -rf -- "$_dest" >/dev/null 2>&1; then _partial=$_dest; fi
     fi
   else

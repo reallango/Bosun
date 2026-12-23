@@ -26,7 +26,7 @@ move_one() {
   dest=$CHECKED
   [ "$src" = "$dest" ] && return 0
   refuse_mixed_views "$src" "$dest" || die "$ERR"
-  refuse_self_replace "$src" "$dest" moved || die "$ERR"
+  case "$dest" in "$src"/*) die "a folder cannot be moved into itself" ;; esac
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ "$conflict" = skip ]; then return 0; fi
     if [ "$conflict" = keepboth ]; then
@@ -35,7 +35,10 @@ move_one() {
     else
       [ "$overwrite" = true ] || die "exists"
     fi
-    if [ -e "$dest" ] || [ -L "$dest" ]; then replace_begin "$dest" || die "$ERR"; fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+      refuse_self_replace "$src" "$dest" moved || die "$ERR"
+      replace_begin "$dest" || die "$ERR"
+    fi
   fi
   REPLACE_DEST=$dest
   REPLACE_ACTIVE=1
