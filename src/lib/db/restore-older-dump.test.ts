@@ -87,7 +87,7 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { BACKUP_TABLES, exportDatabase, importDatabase } from './backup';
 import { MIGRATIONS, SCHEMA_VERSION, runMigrations } from './migrations';
 
-const useDb = (db: unknown) => (rqlite as unknown as { use(next: unknown): void }).use(db);
+const selectDb = (db: unknown) => (rqlite as unknown as { use(next: unknown): void }).use(db);
 
 /**
  * BACKUP_TABLES as it was before it grew (PR #278 adds the secrets, package, gate, display and transfer tables). A dump
@@ -112,7 +112,7 @@ function open(): any {
 /** A database as `version` left it: every migration up to it, data steps and schema_migrations rows included. */
 async function buildDatabase(upTo: number): Promise<any> {
   const db = open();
-  useDb(db);
+  selectDb(db);
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
         version INTEGER PRIMARY KEY,
         name TEXT NOT NULL,
@@ -123,7 +123,8 @@ async function buildDatabase(upTo: number): Promise<any> {
     for (const sql of migration.statements) db.exec(sql);
     for (const { sql, params } of dataStatements) {
       const statement = db.prepare(sql);
-      (params && params.length ? statement.run(...params) : statement.run());
+      if (params && params.length) statement.run(...params);
+      else statement.run();
     }
     db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(migration.version, migration.name);
   }
@@ -139,7 +140,7 @@ const tableNames = (db: any): string[] =>
  */
 async function dumpAt(version: number, tables?: string[]): Promise<{ dump: string; source: any }> {
   const source = await buildDatabase(version);
-  useDb(source);
+  selectDb(source);
   const saved = tables ? BACKUP_TABLES.splice(0, BACKUP_TABLES.length, ...tables) : null;
   try {
     return { dump: String((await exportDatabase({ format: 'sql' })).body), source };
@@ -302,7 +303,7 @@ describeIfSqlite('restoring a SQL dump taken before the current schema', () => {
     const broken = dump.replace('\nCOMMIT;', "\nINSERT INTO no_such_table (x) VALUES (1);\nCOMMIT;");
     expect(broken).not.toBe(dump);
 
-    useDb(db);
+    selectDb(db);
     await expect(importDatabase(Buffer.from(broken), { replace: true })).rejects.toThrow(/rqlite load failed/);
     expect(snapshot(db)).toEqual(before);
   });
@@ -322,7 +323,7 @@ describeIfSqlite('restoring a SQL dump taken before the current schema', () => {
       }
 
       const db = await currentDatabase();
-      useDb(db);
+      selectDb(db);
       await importDatabase(Buffer.from(dump), { replace: true });
 
       expect(Number(db.prepare('SELECT MAX(version) FROM schema_migrations').get()['MAX(version)']), `after ${version}`).toBe(SCHEMA_VERSION);
@@ -342,7 +343,7 @@ describeIfSqlite('restoring a SQL dump taken before the current schema', () => {
     const { dump } = await dumpAt(43, PRE_278_BACKUP_TABLES);
 
     const db = await currentDatabase();
-    useDb(db);
+    selectDb(db);
     await rqlite.load(dump, 'text/plain');
     // This is what the old build ran and failed on: secrets is newer than the dump and already has the column.
     expect(() => db.exec('ALTER TABLE secrets ADD COLUMN use_group_id TEXT')).toThrow(/duplicate column name: use_group_id/);
@@ -362,7 +363,7 @@ describeIfSqlite('restoring a SQL dump taken before the current schema', () => {
       expect(dumped, `at ${version}`).toEqual(expected);
 
       const db = await currentDatabase();
-      useDb(db);
+      selectDb(db);
       await importDatabase(Buffer.from(dump), { replace: true });
 
       expect(Number(db.prepare('SELECT MAX(version) FROM schema_migrations').get()['MAX(version)']), `after ${version}`).toBe(SCHEMA_VERSION);
