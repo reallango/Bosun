@@ -4,16 +4,22 @@
  * Three formats are supported, each with different trade-offs:
  *
  *  - `json`   Portable, inspectable document. Supports table scope and secret
- *             redaction. Import merges row-by-row with INSERT OR REPLACE.
+ *             redaction. Import merges row-by-row with an upsert on the primary key.
  *  - `sqlite` Raw SQLite file from rqlite's hot-backup endpoint (`/db/backup`).
  *             Full fidelity, but secrets cannot be redacted and restore replaces
  *             the whole database via `/db/load`.
  *  - `sql`    Text dump of DDL + INSERTs, restored the same way as `sqlite`.
  *
- * Secrets (encrypted SSH keys, password hashes, TOTP seeds) are redacted by
- * default in JSON exports. Opting in emits the *encrypted* ciphertext only -
- * plaintext is never exported. Redacted rows are skipped on import so a
- * placeholder can never overwrite a real credential.
+ * Every table holding user data or configuration is backed up (see BACKUP_TABLES);
+ * tables that are deliberately left out are named in EXCLUDED_TABLES with a reason,
+ * and a test fails when a schema table is in neither list.
+ *
+ * Secrets (encrypted SSH keys, password hashes, TOTP seeds, secret values and the
+ * JSON credential blobs) are redacted by default in JSON exports on a per-table
+ * basis. Opting in emits the *encrypted* ciphertext only - plaintext is never
+ * exported. Redacted rows are skipped on import so a placeholder can never overwrite
+ * a real credential, and a replace-restore never deletes a table's existing rows when
+ * any of its incoming rows were redacted.
  */
 import { rqlite, rowsToObjects } from './rqlite-client';
 import { runMigrations } from './migrations';
@@ -33,23 +39,22 @@ export const BACKUP_FORMAT_VERSION = 1;
 export type BackupFormat = 'json' | 'sqlite' | 'sql';
 
 // Tables included in a JSON backup, ordered so that foreign keys are satisfied
-// on import (referenced tables first).
+// on import (referenced tables first). Every table that holds user data,
+// configuration or history belongs here; a purely transient/cache table is listed
+// in EXCLUDED_TABLES instead. backup-data.test.ts fails if a schema table is in
+// neither list.
 export const BACKUP_TABLES: string[] = [
+  // Credentials and hosts other tables reference.
   'ssh_keys',
   'servers',
   'dashboards',
   'widgets',
-  'alert_rules',
-  'notifications',
-  'notification_channels',
-  'app_config',
+  // Accounts, sessions and identity links.
   'users',
   'sessions',
-  'audit_log',
-  'host_snapshots',
-  'metric_rollups',
-  'metric_samples',
-  'custom_widgets',
+  'password_resets',
+  'mfa_challenges',
+  'oidc_identities',
   'api_keys',
   // Permission groups: groups and server groups before the rows that reference them.
   'permission_groups',
@@ -59,21 +64,97 @@ export const BACKUP_TABLES: string[] = [
   'user_groups',
   'api_key_groups',
   'permission_definitions',
+  // Widget and OS packages, their history and their sources.
+  'custom_widgets',
   'widget_packages',
+  'widget_package_history',
+  'widget_repositories',
   'metric_definitions',
+  'package_jobs',
+  'os_packages',
+  'os_package_history',
+  // Secrets and the credentials of package widgets.
+  'secrets',
+  'secret_uses',
+  'secret_standing_grants',
+  'widget_credentials',
+  // Gates and remote displays.
+  'reachability_gates',
+  'display_sessions',
+  // Alerting, notifications and the approval links sent to a phone.
+  'alert_rules',
+  'notifications',
+  'notification_channels',
+  'notification_deliveries',
+  'phone_links',
+  // Access requests, schedules, transfers and the ownership report.
   'access_requests',
   'task_dismissals',
   'schedules',
   'schedule_runs',
-  'notification_deliveries',
-  'phone_links',
+  'transfers',
+  'owned_objects',
+  // History and high-volume collected data.
+  'audit_log',
+  'host_snapshots',
+  'metric_rollups',
+  'metric_samples',
+  // Configuration.
+  'app_config',
 ];
 
-// Tables excluded by default because they can grow very large.
-export const LARGE_TABLES: string[] = ['metric_samples', 'metric_rollups', 'host_snapshots', 'audit_log'];
+// Tables left out of every backup, with the reason. Data that can be rebuilt or is
+// not user data belongs here; everything else belongs in BACKUP_TABLES.
+export const EXCLUDED_TABLES: { table: string; reason: string }[] = [
+  {
+    table: 'schema_migrations',
+    reason: 'Schema bookkeeping, not user data: a restore recreates it by running migrations (SQL dumps append it separately).',
+  },
+  {
+    table: 'screen_dataset_cache',
+    reason: 'Rebuildable cache of the last successful dataset result per screen; refreshed over SSH when the screen opens.',
+  },
+  {
+    table: 'registry_budget',
+    reason: 'Transient registry rate-limit counters for the current window; they reset when the window expires.',
+  },
+  {
+    table: 'registry_digests',
+    reason: 'Rebuildable cache of registry digest lookups; refreshed from the registry.',
+  },
+];
 
-// Columns that hold encrypted credentials. Redacted by default in JSON exports.
-const SECRET_COLUMNS = ['private_key_enc', 'passphrase_enc', 'password_hash', 'totp_secret', 'mfa_backup_codes', 'key_hash'];
+// Included tables that can grow very large; a JSON export can skip them on request.
+export const LARGE_TABLES: string[] = [
+  'metric_samples',
+  'metric_rollups',
+  'host_snapshots',
+  'audit_log',
+];
+
+// Per-table columns that hold credentials. Redacted by default in JSON exports.
+// `app_config.value` is handled separately below because only some keys are secret.
+const SECRET_COLUMNS: Record<string, string[]> = {
+  users: ['password_hash', 'totp_secret', 'mfa_backup_codes'],
+  sessions: ['token_hash'],
+  ssh_keys: ['private_key_enc', 'passphrase_enc'],
+  api_keys: ['key_hash'],
+  password_resets: ['token_hash'],
+  mfa_challenges: ['code_hash'],
+  phone_links: ['token_hash'],
+  secrets: ['value_enc'],
+  widget_credentials: ['secrets_enc'],
+  display_sessions: ['password_enc'],
+  package_jobs: ['origin_enc'],
+  // Webhook URLs and their credentials are the whole point of a channel's config.
+  notification_channels: ['config'],
+};
+
+/** An app_config key whose value is a credential (all current ones end in `_enc`). */
+function isSecretConfigKey(key: unknown): boolean {
+  return typeof key === 'string' && /(_enc$|password|secret|token|api[_-]?key)/i.test(key);
+}
+
 const REDACTED_PLACEHOLDER = '__REDACTED__';
 
 export interface BackupMeta {
@@ -120,16 +201,31 @@ export interface ImportResult {
   warnings: string[];
 }
 
-function redactRows(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+/** Columns of `table` whose value must be redacted in a JSON export. */
+function secretColumnsOf(table: string): string[] {
+  return SECRET_COLUMNS[table] ?? [];
+}
+
+/** Redact the credential columns of one table's rows. */
+function redactRows(table: string, rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  const columns = secretColumnsOf(table);
+  if (!columns.length && table !== 'app_config') return rows;
   return rows.map(row => {
     const copy: Record<string, unknown> = { ...row };
-    for (const col of SECRET_COLUMNS) {
-      if (copy[col] !== null && copy[col] !== undefined) {
-        copy[col] = REDACTED_PLACEHOLDER;
-      }
+    for (const col of columns) {
+      if (copy[col] !== null && copy[col] !== undefined) copy[col] = REDACTED_PLACEHOLDER;
+    }
+    if (table === 'app_config' && isSecretConfigKey(copy.key) && copy.value !== null && copy.value !== undefined) {
+      copy.value = REDACTED_PLACEHOLDER;
     }
     return copy;
   });
+}
+
+/** Was this row redacted (so importing it would put a placeholder over a real credential)? */
+function rowIsRedacted(table: string, row: Record<string, unknown>): boolean {
+  if (secretColumnsOf(table).some(col => row[col] === REDACTED_PLACEHOLDER)) return true;
+  return table === 'app_config' && isSecretConfigKey(row.key) && row.value === REDACTED_PLACEHOLDER;
 }
 
 function timestamp(): string {
@@ -166,7 +262,7 @@ async function collectJsonTables(
   for (const table of tables) {
     const result = await rqlite.query(`SELECT * FROM ${table}`);
     const rows = rowsToObjects(result);
-    out[table] = includeSecrets ? rows : redactRows(rows);
+    out[table] = includeSecrets ? rows : redactRows(table, rows);
   }
   return out;
 }
@@ -342,11 +438,13 @@ export async function importDatabase(
     // A JSON export from before migration 31 stores the old grid units; convert its widget rows on the way in.
     const incomingRows = table === 'widgets' && oldGrid ? rows.map(row => scaleWidgetGridRow(row)) : rows;
     // Skip rows whose redacted secrets would overwrite real credentials with a placeholder.
-    const usableRows = incomingRows.filter(row =>
-      !SECRET_COLUMNS.some(col => row[col] === REDACTED_PLACEHOLDER),
-    );
-    if (usableRows.length < rows.length) {
-      warnings.push(`${table}: skipped ${rows.length - usableRows.length} row(s) with redacted secrets`);
+    const usableRows = incomingRows.filter(row => !rowIsRedacted(table, row));
+    const redactedRows = rows.length - usableRows.length;
+    if (redactedRows > 0) {
+      warnings.push(
+        `${table}: skipped ${redactedRows} row(s) with redacted secrets` +
+          (replace ? ' and kept the existing rows (a replace never deletes a table with redacted rows)' : ''),
+      );
     }
     if (usableRows.length === 0) continue;
 
@@ -369,8 +467,11 @@ export async function importDatabase(
     const upsert = pk.length
       ? `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders}) ON CONFLICT(${pk.join(', ')}) DO ${updates ? `UPDATE SET ${updates}` : 'NOTHING'}`
       : `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders})`;
+    // A replace clears the table first - unless some incoming rows were redacted. Those rows are skipped, so deleting
+    // the table would remove the very secrets and users the backup deliberately withheld. Keep the existing rows and
+    // merge the usable ones instead; a redacted backup must never destroy a credential.
     const statements = [
-      ...(replace ? [{ sql: `DELETE FROM ${table}`, params: [] as unknown[] }] : []),
+      ...(replace && redactedRows === 0 ? [{ sql: `DELETE FROM ${table}`, params: [] as unknown[] }] : []),
       ...usableRows.map(row => ({ sql: upsert, params: columns.map(c => row[c] ?? null) })),
     ];
     // One transaction per table: it is restored completely or not at all.

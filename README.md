@@ -86,7 +86,7 @@ join an existing cluster with a join code (see *Clustering*).
 
 | Variable | Purpose |
 | --- | --- |
-| `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). A value set here is also saved to that file, so recreating the container without it keeps the same key. Bosun never generates new secrets for a node that already has a database: if the file is lost, copy it back from another cluster node. |
+| `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). A value set here is also saved to that file, so recreating the container without it keeps the same key. Bosun never generates new secrets for a node that already has a database: if the file is lost, copy it back from another cluster node. A backup restored on another host also needs the same `MASTER_KEY` to read the encrypted values it contains. |
 | `AUTH_SECRET` | Signs login and terminal tokens. Generated like `MASTER_KEY` if unset. |
 | `COOKIE_SECURE` | `true` when served over HTTPS (e.g. behind Cloudflare). |
 | `OIDC_DISABLE` | `1` forces single sign-on off at startup, even if it is configured. The OIDC routes answer 404 and the normal login page appears. Use it to recover from a bad provider or settings. |
@@ -566,7 +566,7 @@ A denied request returns `403` with `{"error": {"code": "FORBIDDEN", "permission
 so a client (or an AI agent) can see exactly which permission is missing. `GET /api/auth/me`
 lists, for the signed-in user, each permission they hold and the server ids it covers
 (`"*"` = every server). Full access holds every permission, including ones added later.
-Permission groups are included in backups.
+Permission groups are included in backups, as are users, secrets, and widget and OS packages with their configuration (encrypted values need the same `MASTER_KEY` on the host that restores them).
 
 **Users** (Settings → Users, admins): create accounts, change their level, disable
 them (signed-in sessions stop within 30 s), or reset their password. The last active
