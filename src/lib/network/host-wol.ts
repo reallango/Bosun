@@ -75,6 +75,9 @@ export function selectWolInstallPlan(wol: OsWol, osType: string | null): WolInst
 /**
  * Run the wake command on a host. On failure, probe for the utility so the
  * caller can distinguish "not installed" from "installed but the send failed".
+ * `wakeRun` sends only the wake command, for a platform that needs its exit code
+ * reported; the check command always runs through `run`, since it is judged by
+ * its output.
  */
 export async function wakeViaHost(
   run: WolRun,
@@ -82,8 +85,9 @@ export async function wakeViaHost(
   broadcast: string,
   port: number,
   checkCommand: string,
+  wakeRun: WolRun = run,
 ): Promise<HostWakeOutcome> {
-  const result = await run(`${WOL_BIN} ${wakeArgs(mac, broadcast, port)}`);
+  const result = await wakeRun(`${WOL_BIN} ${wakeArgs(mac, broadcast, port)}`);
   if (result.exitCode === 0) {
     return { ok: true, needsInstall: false, broadcast, port, stdout: result.stdout, stderr: result.stderr };
   }

@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
-import { getAdapter } from './registry';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { clearAdapterCache, getAdapter } from './registry';
+import { clearOsPackagesCache } from './loader';
 import { getWebAdapter } from './web';
 import { isWolInstalled, selectWolInstallPlan, type WolInstallPlan } from '@/lib/network/host-wol';
 import type { OsWol } from './adapter';
@@ -34,6 +38,21 @@ const OS_TYPES: Array<string | null> = [
 
 function planOf(platform: 'linux' | 'windows', osType: string | null): WolInstallPlan {
   return selectWolInstallPlan(getAdapter(platform).manifest.wol, osType);
+}
+
+/** The report appended to a Windows command (see PlatformAdapter.reportExitCode). */
+const EXIT_REPORT = '\n\nif (-not $?) { if (Get-Variable LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue) { exit $LASTEXITCODE }; exit 1 }';
+
+const MAC = 'AA:BB:CC:DD:EE:FF';
+const WAKE_LINE = `wakeonlan -i 192.168.1.255 ${MAC}`;
+
+function recorder(replies: Record<string, Partial<CommandResult>> = {}) {
+  const calls: string[] = [];
+  const run = async (command: string) => {
+    calls.push(command);
+    return { stdout: '', stderr: '', exitCode: 0, durationMs: 1, ...(replies[command] || {}) };
+  };
+  return { run, calls };
 }
 
 describe('Wake-on-LAN data matches the pre-change plans', () => {
@@ -116,5 +135,85 @@ describe('the package install path', () => {
     expect(calls).toEqual([]);
     expect(result.supported).toBe(false);
     expect(result.note).toContain('Install a wakeonlan CLI');
+  });
+});
+
+describe('Wake-on-LAN sent through a host', () => {
+  it('reports the wake command on Windows and leaves the check command as it is', async () => {
+    const { run, calls } = recorder({ [`${WAKE_LINE}${EXIT_REPORT}`]: { exitCode: 1, stderr: 'not recognized' }, [WINDOWS_CHECK]: { stdout: 'MISSING' } });
+    const outcome = await getWebAdapter('windows').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: false, needsInstall: true });
+    expect(calls).toEqual([`${WAKE_LINE}${EXIT_REPORT}`, WINDOWS_CHECK]);
+  });
+
+  it('sends a successful Windows wake with the report and returns ok', async () => {
+    const { run, calls } = recorder();
+    const outcome = await getWebAdapter('windows').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: true, needsInstall: false });
+    expect(calls).toEqual([`${WAKE_LINE}${EXIT_REPORT}`]);
+  });
+
+  it('keeps an installed-but-failed Windows send as a send failure, not an install', async () => {
+    const { run, calls } = recorder({ [`${WAKE_LINE}${EXIT_REPORT}`]: { exitCode: 1, stderr: 'send failed' }, [WINDOWS_CHECK]: { stdout: 'INSTALLED' } });
+    const outcome = await getWebAdapter('windows').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: false, needsInstall: false, error: 'send failed' });
+    expect(calls).toEqual([`${WAKE_LINE}${EXIT_REPORT}`, WINDOWS_CHECK]);
+  });
+
+  it('leaves the Linux wake and check commands byte for byte', async () => {
+    const { run, calls } = recorder({ [WAKE_LINE]: { exitCode: 1, stderr: 'not found' }, [LINUX_CHECK]: { stdout: 'MISSING' } });
+    const outcome = await getWebAdapter('linux').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: false, needsInstall: true });
+    expect(calls).toEqual([WAKE_LINE, LINUX_CHECK]);
+  });
+});
+
+describe('the Windows package install path', () => {
+  const repoOsDir = path.join(process.cwd(), 'os');
+  const tempDirs: string[] = [];
+  let previousOsDir: string | undefined;
+
+  /** The real Windows package with an installable Wake-on-LAN plan (the shipped one is manual only). */
+  function tempOsDir(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-wol-install-'));
+    tempDirs.push(dir);
+    fs.cpSync(path.join(repoOsDir, 'linux'), path.join(dir, 'linux'), { recursive: true });
+    fs.cpSync(path.join(repoOsDir, 'windows'), path.join(dir, 'windows'), { recursive: true });
+    const file = path.join(dir, 'windows', 'os.json');
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    manifest.wol = {
+      check: WINDOWS_CHECK,
+      installPlans: [{ match: { default: true }, label: 'winget', command: 'winget install wakeonlan', canInstall: true }],
+    };
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    return dir;
+  }
+
+  beforeEach(() => {
+    previousOsDir = process.env.BOSUN_OS_DIR;
+    process.env.BOSUN_OS_DIR = tempOsDir();
+    clearOsPackagesCache();
+    clearAdapterCache();
+  });
+
+  afterEach(() => {
+    if (previousOsDir === undefined) delete process.env.BOSUN_OS_DIR;
+    else process.env.BOSUN_OS_DIR = previousOsDir;
+    clearOsPackagesCache();
+    clearAdapterCache();
+    for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reports the install command and returns the plain one for people and audits', async () => {
+    const { run, calls } = recorder({ ['winget install wakeonlan' + EXIT_REPORT]: { stdout: 'installed' }, [WINDOWS_CHECK]: { stdout: 'INSTALLED' } });
+    const result = await getWebAdapter('windows').wol.install({ run, runPS: run }, 'windows');
+    expect(calls).toEqual(['winget install wakeonlan' + EXIT_REPORT, WINDOWS_CHECK]);
+    expect(result).toEqual({ supported: true, command: 'winget install wakeonlan', installed: true });
+  });
+
+  it('reports a non-zero install exit as the error', async () => {
+    const { run } = recorder({ ['winget install wakeonlan' + EXIT_REPORT]: { exitCode: 1, stderr: 'no such package' } });
+    const result = await getWebAdapter('windows').wol.install({ run, runPS: run }, 'windows');
+    expect(result).toMatchObject({ supported: true, command: 'winget install wakeonlan', error: 'no such package', installed: false });
   });
 });
