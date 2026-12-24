@@ -127,12 +127,48 @@ export async function runServerCommand(opts: RunCommandOptions): Promise<RunComm
   }
 }
 
+interface ContainerExec {
+  line: string;
+  /** True when the command travels as base64 and the container must decode it. */
+  viaBase64: boolean;
+}
+
+/**
+ * The `docker exec` line for one command, quoted for the shell that parses it on the host.
+ *
+ * POSIX hosts get the command as one single-quoted argument. A Windows host parses the line as PowerShell, where
+ * `'\''` does not escape a quote: a command holding a quote (or a typographic one, U+2018-U+201B) would end the string
+ * and run on the host, as the service account. So there the command is base64-encoded and decoded inside the
+ * container, leaving only the container name (checked by CONTAINER_NAME_RE) and base64 characters in the line.
+ * An unknown platform is refused rather than guessed: the adapter lookup throws.
+ */
+function buildContainerExec(platform: PlatformId, container: string, command: string): ContainerExec {
+  const adapter = getAdapter(platform);
+  if (adapter.family === 'powershell') {
+    const encoded = Buffer.from(command, 'utf8').toString('base64');
+    // `set -f` and an empty IFS keep the decoded command one word for `sh -c` (no globbing, no word splitting).
+    // `&&` means a missing base64 runs nothing and exits non-zero; `exec` passes the command's exit code on and
+    // leaves it the container's stdin, which piping the script into `sh` would take for the rest of the script.
+    return { line: `docker exec ${shq(container)} sh -c 'set -f;IFS=;x=$(echo ${encoded}|base64 -d)&&exec sh -c $x'`, viaBase64: true };
+  }
+  if (adapter.family !== 'posix') {
+    throw new CommandError(`A container command cannot be run on platform "${adapter.id}"`, 409, 'CONTAINER_COMMAND_UNSUPPORTED');
+  }
+  return { line: `docker exec ${shq(container)} sh -c ${shq(command)}`, viaBase64: false };
+}
+
+/** The `docker exec` line for a command in a container on `platform` (see buildContainerExec). */
+export function containerExecLine(platform: PlatformId, container: string, command: string): string {
+  return buildContainerExec(platform, container, command).line;
+}
+
 /**
  * Run one command inside a container as the host's service account.
  *
  * The command is passed to a shell *inside* the container (`docker exec <c> sh -c <command>`), never left in the host
  * command line: anything unquoted after the container name would run on the host, as an account that may have sudo and
- * Docker access, for a caller who only holds a grant for that one container.
+ * Docker access, for a caller who only holds a grant for that one container. buildContainerExec keeps caller text out
+ * of the host's own parser on Windows too.
  */
 export async function runContainerCommand(opts: { serverId: string; container: string; command: string; timeoutMs?: number; userId?: string; ip?: string }): Promise<RunCommandResult> {
   const container = opts.container.trim();
@@ -140,12 +176,21 @@ export async function runContainerCommand(opts: { serverId: string; container: s
   const command = validate(opts.command);
   const timeoutMs = timeoutOf(opts.timeoutMs);
   const started = Date.now();
-  const run = `docker exec ${shq(container)} sh -c ${shq(command)}`;
   try {
     const target = await loadServerTarget(opts.serverId);
+    const { line: run, viaBase64 } = buildContainerExec(target.platform, container, command);
     const r = await runOnServerId(opts.serverId, withRemoteTimeout(target.platform, run, timeoutMs), { timeoutMs: timeoutMs + REMOTE_TIMEOUT_GRACE_MS });
     if (r.exitCode !== 0 && /executable file not found|no such file or directory: sh\b/i.test(r.stderr)) {
       throw new CommandError('This container has no POSIX shell (sh), so a command cannot be run in it', 409, 'CONTAINER_NO_SHELL');
+    }
+    // A shell says "base64: not found" (dash, BusyBox) or "base64: command not found" (bash) and exits 127; the 127
+    // keeps a command that prints those words from being reported as a missing base64.
+    const noBase64 = viaBase64 && (
+      (r.exitCode === 127 && /base64: (command )?not found/i.test(r.stderr)) ||
+      /exec: "?base64"?:? executable file not found/i.test(r.stderr)
+    );
+    if (noBase64) {
+      throw new CommandError('This container has no base64, which a command run on this platform is passed through; install it (coreutils or busybox)', 409, 'CONTAINER_NO_BASE64');
     }
     await logAudit({
       userId: opts.userId, serverId: opts.serverId, ipAddress: opts.ip,
