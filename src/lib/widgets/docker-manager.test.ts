@@ -126,7 +126,7 @@ describe('the Docker manager package', () => {
     const tab = tabs.tabs.find(t => t.id === 'backups')!;
     expect(tab.count).toBe('datasets.backups.rows');
     expect(manage.load['backups']).toEqual({ dataset: 'backups', args: {} });
-    expect(spec.datasets!.backups).toMatchObject({ script: 'backup_restore', permission: 'docker.backup', resources: { container: 'container', stack: 'stack' } });
+    expect(spec.datasets!.backups).toMatchObject({ script: 'backup_list', permission: 'docker.backup', resources: { container: 'container', stack: 'stack' } });
     const view = tab.blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>;
     expect(view.path).toBe('datasets.backups.rows');
     expect((view.view as { columns?: { title: string }[] }).columns?.map(c => c.title)).toEqual(['Target', 'Destination', 'Kind', 'Time', 'Size', 'Added', 'Included', 'Pinned image', 'Snapshot']);
@@ -143,6 +143,42 @@ describe('the Docker manager package', () => {
     }
     expect(spec.actions.find(a => a.id === 'backup_run')).toMatchObject({ kind: 'script', permission: 'docker.backup', job: true });
     expect(spec.actions.find(a => a.id === 'backup_restore')).toMatchObject({ kind: 'script', permission: 'docker.restore', job: true });
+  });
+
+  it('keeps the backups listing on its own read-only script and restore/delete on the action script', () => {
+    const ds = spec.datasets!.backups!;
+    const list = spec.scripts![ds.script];
+    expect(ds.script).toBe('backup_list');
+    expect(list).toBeDefined();
+    expect(Object.keys(list.params).sort()).toEqual(['destination', 'kind']);
+    expect(ds.credentials).toMatchObject([{ kind: 'backup_destination', entry: 'destination', default: true }]);
+    // The destructive mode has no default, so a request that names no mode is refused instead of restoring.
+    const action = spec.actions.find(a => a.id === 'backup_restore')!;
+    expect(action.params!.mode).toMatchObject({ values: ['restore', 'forget'] });
+    expect(action.params!.mode.default).toBeUndefined();
+    expect(spec.scripts!.backup_restore.params.mode).toMatchObject({ values: ['restore', 'forget'] });
+    expect(spec.scripts!.backup_restore.params.mode.default).toBeUndefined();
+  });
+
+  it('never runs a dataset on a script an action can run (variants and before steps included)', () => {
+    const actionScripts = new Set<string>();
+    for (const action of spec.actions ?? []) {
+      if (action.stream?.script) actionScripts.add(action.stream.script);
+      for (const key of ['script', 'screenshot', 'input'] as const) {
+        const s = action.display?.[key];
+        if (s) actionScripts.add(s);
+      }
+      if (action.post?.script) actionScripts.add(action.post.script);
+      if (action.terminal?.check) actionScripts.add(action.terminal.check);
+      for (const variant of action.variants ?? []) {
+        actionScripts.add(variant.script);
+        if (variant.before?.script) actionScripts.add(variant.before.script);
+      }
+    }
+    expect(actionScripts.size).toBeGreaterThan(0);
+    for (const [id, dataset] of Object.entries(spec.datasets ?? {})) {
+      expect(actionScripts.has(dataset.script), `dataset ${id} runs the action script ${dataset.script}`).toBe(false);
+    }
   });
 
   it('offers the image update check and the new backup and update schedules', () => {

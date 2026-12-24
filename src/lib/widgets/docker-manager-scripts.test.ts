@@ -3795,7 +3795,7 @@ esac`);
       tags: ['bosun:kind=container', 'bosun:container=web', 'bosun:bytes=4509715660', 'bosun:added=39845888', 'bosun:added_files=12/3/480'],
     };
     backupDocker({ snapshots: JSON.stringify([snap]), stats: '{"total_size":4294967296}' });
-    const r = run('backup_restore.sh', { mode: 'list', kind: 'all', name: '-' }, env(repoPath()));
+    const r = run('backup_list.sh', { kind: 'all' }, env(repoPath()));
     expect(r.stdout).not.toContain('ERROR:');
     const data = JSON.parse(r.stdout);
     expect(data.status.size_bytes).toBe(4294967296);

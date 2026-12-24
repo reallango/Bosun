@@ -3574,8 +3574,7 @@
                 "values": [
                   "restore",
                   "forget"
-                ],
-                "default": "restore"
+                ]
               },
               "kind": {
                 "type": "string",
@@ -4854,12 +4853,43 @@
               }
             }
           },
+          "backup_list": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "linux": "scripts/backup_list.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/backup_common.sh",
+                "scripts/lib/restic_runner.sh",
+                "scripts/lib/registry_login.sh"
+              ]
+            },
+            "params": {
+              "kind": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "all",
+                  "container",
+                  "stack"
+                ],
+                "default": "all"
+              },
+              "destination": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "default": "auto"
+              }
+            }
+          },
           "backup_restore": {
             "as": "service",
             "timeoutSec": 1800,
             "linux": "scripts/backup_restore.sh",
             "include": {
               "linux": [
+                "scripts/lib/backup_common.sh",
                 "scripts/lib/restic_runner.sh",
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh"
@@ -4870,11 +4900,9 @@
                 "type": "string",
                 "maxLength": 20,
                 "values": [
-                  "list",
                   "restore",
                   "forget"
-                ],
-                "default": "list"
+                ]
               },
               "kind": {
                 "type": "string",
@@ -5285,7 +5313,7 @@
             "permission": "docker.view"
           },
           "backups": {
-            "script": "backup_restore",
+            "script": "backup_list",
             "cacheSec": 10,
             "permission": "docker.backup",
             "resources": {

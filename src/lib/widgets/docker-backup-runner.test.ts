@@ -4,7 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
+import { buildScriptInvocation, parseScriptOutput, validateParamValues } from './runtime/script-run';
 
 // The backup scripts against a fake `docker` that records its exact argv and answers with canned restic output. A real
 // POSIX shell is needed (Alpine's busybox sh in the Docker build). The restic engine runs as a container, so the order of
@@ -210,7 +210,7 @@ describe.skipIf(!hasSh)('the restic engine runs with the image after the docker 
 
   it('lists the repository, restores a snapshot and forgets one', () => {
     fakeDocker();
-    let r = run('backup_restore.sh', { mode: 'list', kind: 'all', name: '-', settings: 'mode=list' }, local());
+    let r = run('backup_list.sh', { kind: 'all' }, local());
     expect(parseScriptOutput(r.stdout).error).toBeNull();
     for (const [sub, call] of [['cat', 'cat config'], ['snapshots', 'snapshots'], ['stats', 'stats']] as const) {
       const argv = runCalls().find(c => c.join(' ').includes(call))!;
@@ -236,14 +236,14 @@ describe.skipIf(!hasSh)('the restic engine runs with the image after the docker 
 
   it('names the destination the status refers to, falling back to the repository path', () => {
     fakeDocker();
-    let r = run('backup_restore.sh', { mode: 'list', kind: 'all', name: '-', settings: 'mode=list' },
+    let r = run('backup_list.sh', { kind: 'all' },
       local({ BOSUN_CRED_BACKUP_DESTINATION_NAME: 'Backup-Test' }));
     expect(parseScriptOutput(r.stdout).error).toBeNull();
     expect(JSON.parse(r.stdout).status).toMatchObject({ destination_name: 'Backup-Test', repository: path.join(bin, 'repo') });
 
     fs.writeFileSync(log, '');
     fakeDocker();
-    r = run('backup_restore.sh', { mode: 'list', kind: 'all', name: '-', settings: 'mode=list' }, local());
+    r = run('backup_list.sh', { kind: 'all' }, local());
     expect(JSON.parse(r.stdout).status.destination_name).toBe(path.join(bin, 'repo'));
   });
 
@@ -262,7 +262,7 @@ describe.skipIf(!hasSh)('backup fixes from the test instance (#77)', () => {
     fakeDocker();
     fs.writeFileSync(path.join(bin, 'afile'), 'x');
     const repo = path.join(bin, 'afile', 'repo'); // a parent is a file: no account can create it
-    const r = run('backup_restore.sh', { mode: 'list', kind: 'all', name: '-', settings: 'mode=list' }, { ...local(), BOSUN_CRED_BACKUP_DESTINATION_REPOSITORY: repo });
+    const r = run('backup_list.sh', { kind: 'all' }, { ...local(), BOSUN_CRED_BACKUP_DESTINATION_REPOSITORY: repo });
     const last = r.stdout.trim().split('\n').pop()!;
     const out = JSON.parse(last) as { status: { state: string; message: string }; rows: unknown[] };
     expect(out.status.state).toBe('Problem');
@@ -286,5 +286,82 @@ describe.skipIf(!hasSh)('backup fixes from the test instance (#77)', () => {
     fs.mkdirSync(path.join(bin, 'repo'));
     run('backup_run.sh', { mode: 'init', kind: 'container', name: '-' }, { ...local(), FAKE_CONFIG_RC: '1' });
     expect(runCalls().some(c => c.join(' ').includes('--entrypoint /bin/mkdir'))).toBe(false);
+  });
+});
+
+describe.skipIf(!hasSh)('the backups dataset only lists, whatever it is sent', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'widgets', 'docker', 'manifest.json'), 'utf8')) as {
+    widgets: {
+      spec: {
+        scripts: Record<string, { params: Record<string, unknown> }>;
+        datasets: Record<string, { script: string; cacheSec: number; permission: string; resources?: unknown }>;
+      };
+    }[];
+  };
+  const spec = manifest.widgets[0].spec;
+  const ds = spec.datasets.backups;
+  const listParams = spec.scripts[ds.script].params;
+
+  /** Everything a restore, a delete or a restore's container/volume changes would run. */
+  const destructiveCalls = (): string[] => {
+    const calls = dockerCalls();
+    const restic = calls.filter(c => c[0] === 'run' && (c.includes('restore') || c.includes('forget')));
+    const direct = calls.filter(c => {
+      if (c[0] === 'volume') return ['create', 'rm', 'prune'].includes(c[1]);
+      return ['stop', 'start', 'create', 'rm', 'compose'].includes(c[0]);
+    });
+    return [...restic, ...direct].map(c => c.join(' '));
+  };
+
+  it('is the read-only listing script, with only the arguments listing needs', () => {
+    expect(ds.script).toBe('backup_list');
+    expect(ds).toMatchObject({ permission: 'docker.backup', resources: { container: 'container', stack: 'stack' }, cacheSec: 10 });
+    expect(Object.keys(listParams).sort()).toEqual(['destination', 'kind']);
+    expect(listParams).not.toHaveProperty('mode');
+    expect(listParams).not.toHaveProperty('snapshot');
+    expect(listParams).not.toHaveProperty('settings');
+  });
+
+  for (const mode of ['restore', 'forget'] as const) {
+    it(`refuses mode=${mode} with a valid kind, name and snapshot, and the listing script stays read-only`, () => {
+      // What resolveDatasetArgs does with the caller's arguments: a parameter the script does not declare is an error.
+      expect(() => validateParamValues(listParams, { mode, kind: 'container', name: 'web', snapshot: CID })).toThrow(/Unknown parameter/);
+
+      // Even if mode and the restore settings leak into the environment of the script the dataset runs, it only lists.
+      fakeDocker();
+      const r = run('backup_list.sh', { kind: 'container' }, local({
+        BOSUN_PARAM_mode: mode, BOSUN_PARAM_name: 'web', BOSUN_PARAM_snapshot: CID,
+        BOSUN_PARAM_settings: 'pin_image=true\nrestore_mode=replace',
+      }));
+      expect(parseScriptOutput(r.stdout).error).toBeNull();
+      expect(JSON.parse(r.stdout).rows).toEqual([]);
+      expect(destructiveCalls()).toEqual([]);
+    });
+  }
+
+  it('refuses extra snapshot and settings arguments at dataset resolution and writes nothing', () => {
+    for (const extra of [{ snapshot: CID }, { settings: 'pin_image=true\nrestore_mode=replace' }, { mode: 'restore', snapshot: CID }]) {
+      expect(() => validateParamValues(listParams, { kind: 'container', ...extra })).toThrow(/Unknown parameter/);
+    }
+    fakeDocker();
+    const r = run('backup_list.sh', { kind: 'container' }, local({
+      BOSUN_PARAM_snapshot: CID, BOSUN_PARAM_settings: 'restore_mode=replace',
+    }));
+    expect(parseScriptOutput(r.stdout).error).toBeNull();
+    expect(destructiveCalls()).toEqual([]);
+  });
+
+  it('backup_restore refuses mode=list and an empty mode without touching docker', () => {
+    for (const params of [
+      { mode: 'list', kind: 'container', name: 'web', snapshot: CID },
+      { kind: 'container', name: 'web', snapshot: CID },
+    ] as Record<string, string>[]) {
+      fs.writeFileSync(log, '');
+      fakeDocker();
+      const r = run('backup_restore.sh', params, local());
+      expect(r.stdout).toContain('ERROR: mode must be restore or forget');
+      expect(runCalls()).toEqual([]);
+      expect(destructiveCalls()).toEqual([]);
+    }
   });
 });
