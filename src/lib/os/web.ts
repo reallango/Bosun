@@ -206,7 +206,8 @@ export function getWebAdapter(platform?: string | null): WebAdapter {
           const asRoot = (await run(wol.install.rootCheck)).stdout.trim() === '0';
           if (!asRoot) command = `${wol.install.sudoPrefix || ''}${command}`;
         }
-        const r = await run(command);
+        // The package command's own exit code decides the result; `command` stays the plain one for people and audits.
+        const r = await run(adapter.reportExitCode(command));
         if (r.exitCode !== 0) {
           const detail = (r.stderr || r.stdout).trim() || `exit code ${r.exitCode}`;
           return { supported: true, command: plan.command, error: detail, installed: false };
@@ -214,7 +215,11 @@ export function getWebAdapter(platform?: string | null): WebAdapter {
         const installed = await isWolInstalled(run, wol.check);
         return { supported: true, command: plan.command, installed };
       },
-      wake: (ctx, mac, broadcast, port) => wakeViaHost(windows ? ctx.runPS : ctx.run, mac, broadcast, port, wol.check),
+      wake: (ctx, mac, broadcast, port) => {
+        const run = windows ? ctx.runPS : ctx.run;
+        // Only the send's exit code decides the result; the check is judged by its output and stays plain.
+        return wakeViaHost(run, mac, broadcast, port, wol.check, (command) => run(adapter.reportExitCode(command)));
+      },
     },
     provision: windows ? windowsProvisionAdapter() : linuxProvisionAdapter(),
   };
