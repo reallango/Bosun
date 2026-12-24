@@ -218,10 +218,14 @@ lv_json_isos() {
   # The .iso files under the two default folders (up to 200, with a little recursion). A missing folder is skipped.
   # The folders are root-owned 0711 on a stock Debian host, so the scan uses the same $S as the rest of the file work.
   _list=$(mktemp 2>/dev/null) || return 1
-  _dirs="${VM_ROOT}/var/lib/libvirt/images ${VM_ROOT}/var/lib/libvirt/images/iso"
-  # Unraid keeps installer media in its ISO share (a share), not in the RAM-backed image folder.
-  if lv_unraid; then _dirs="$(lv_unraid_isodir) $(lv_unraid_mediadir) $(lv_unraid_domaindir)"; fi
-  for _d in $_dirs; do
+  _dirs="${VM_ROOT}/var/lib/libvirt/images
+${VM_ROOT}/var/lib/libvirt/images/iso"
+  # Unraid keeps installer media in its ISO share (a share), not in the RAM-backed image folder. One folder per line:
+  # a share path may hold spaces, so the list is never word-split.
+  if lv_unraid; then _dirs="$(lv_unraid_isodir)
+$(lv_unraid_mediadir)
+$(lv_unraid_domaindir)"; fi
+  printf '%s\n' "$_dirs" | while IFS= read -r _d; do
     [ -d "$_d" ] || continue
     $S find "$_d" -maxdepth 3 -type f -iname '*.iso' 2>/dev/null >> "$_list"
   done
