@@ -584,7 +584,10 @@ const V12_PACKAGE_JOBS: string[] = [
         updated_at INTEGER NOT NULL,
         finished_at INTEGER
     )`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_package_jobs_running ON package_jobs(server_id, widget_type) WHERE status = 'running'`,
+    // V14 replaces the one-running-job-per-widget-type index with one that also covers action_id. It is not created
+    // here: on a database whose package_jobs is already newer (a dump restore re-runs this migration) rows a later
+    // version allows - two actions of one widget type running at once - would make the unique index fail. V14 still
+    // drops it for a database that applied this version.
     `CREATE INDEX IF NOT EXISTS idx_package_jobs_lookup ON package_jobs(server_id, widget_type, started_at)`,
 ];
 
@@ -798,39 +801,12 @@ const V25_WIDGET_PACKAGE_HISTORY: string[] = [
 // V26: reachability gates, not only container gates. The table is rebuilt so its resource kind is open to every kind
 // a widget can name and its widget-specific settings live in one JSON `options` column. Existing rows keep their ids,
 // owners, counters and held state; a stored network moves to options.network.
-const V26_REACHABILITY_GATES: string[] = [
-    `CREATE TABLE reachability_gates (
-        id TEXT PRIMARY KEY,
-        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
-        widget_type TEXT NOT NULL,
-        resource_kind TEXT NOT NULL,
-        resource_name TEXT NOT NULL,
-        url TEXT NOT NULL,
-        options TEXT NOT NULL DEFAULT '{}',
-        interval_s INTEGER NOT NULL DEFAULT 30,
-        timeout_s INTEGER NOT NULL DEFAULT 5,
-        fail_after INTEGER NOT NULL DEFAULT 3,
-        recover_after INTEGER NOT NULL DEFAULT 2,
-        accept TEXT NOT NULL DEFAULT '200-399',
-        enabled INTEGER NOT NULL DEFAULT 1,
-        consecutive_fail INTEGER NOT NULL DEFAULT 0,
-        consecutive_ok INTEGER NOT NULL DEFAULT 0,
-        last_checked_at TEXT,
-        last_ok_at TEXT,
-        last_result TEXT,
-        held INTEGER NOT NULL DEFAULT 0,
-        held_at TEXT,
-        paused_reason TEXT,
-        action_fail_action TEXT NOT NULL DEFAULT '',
-        action_fail_count INTEGER NOT NULL DEFAULT 0,
-        action_fail_notice_at TEXT,
-        created_by_type TEXT NOT NULL CHECK (created_by_type IN ('user', 'api_key')),
-        created_by_id TEXT NOT NULL,
-        created_by_name TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    )`,
-    `INSERT INTO reachability_gates (id, server_id, widget_type, resource_kind, resource_name, url, options, interval_s, timeout_s,
+//
+// reachability_gates is not part of a backup: a dump restore leaves the current table (with its rows) in place and
+// re-runs this migration from an older schema_migrations. So the target is created IF NOT EXISTS and the rows are
+// copied from container_gates only while that table is still there (a database that ran V26 no longer has it).
+export const V26_COPY_CONTAINER_GATES: string[] = [
+    `INSERT OR IGNORE INTO reachability_gates (id, server_id, widget_type, resource_kind, resource_name, url, options, interval_s, timeout_s,
         fail_after, recover_after, accept, enabled, consecutive_fail, consecutive_ok, last_checked_at, last_ok_at, last_result,
         held, held_at, paused_reason, action_fail_action, action_fail_count, action_fail_notice_at,
         created_by_type, created_by_id, created_by_name, created_at, updated_at)
@@ -842,9 +818,50 @@ const V26_REACHABILITY_GATES: string[] = [
         created_by_type, created_by_id, created_by_name, created_at, updated_at
      FROM container_gates`,
     `DROP TABLE container_gates`,
-    `CREATE INDEX IF NOT EXISTS idx_reachability_gates_server ON reachability_gates(server_id)`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_reachability_gates_resource ON reachability_gates(server_id, resource_kind, resource_name)`,
 ];
+
+const V26_REACHABILITY_GATES: Migration = {
+    version: 26,
+    name: 'reachability_gates',
+    statements: [
+        `CREATE TABLE IF NOT EXISTS reachability_gates (
+            id TEXT PRIMARY KEY,
+            server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+            widget_type TEXT NOT NULL,
+            resource_kind TEXT NOT NULL,
+            resource_name TEXT NOT NULL,
+            url TEXT NOT NULL,
+            options TEXT NOT NULL DEFAULT '{}',
+            interval_s INTEGER NOT NULL DEFAULT 30,
+            timeout_s INTEGER NOT NULL DEFAULT 5,
+            fail_after INTEGER NOT NULL DEFAULT 3,
+            recover_after INTEGER NOT NULL DEFAULT 2,
+            accept TEXT NOT NULL DEFAULT '200-399',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            consecutive_fail INTEGER NOT NULL DEFAULT 0,
+            consecutive_ok INTEGER NOT NULL DEFAULT 0,
+            last_checked_at TEXT,
+            last_ok_at TEXT,
+            last_result TEXT,
+            held INTEGER NOT NULL DEFAULT 0,
+            held_at TEXT,
+            paused_reason TEXT,
+            action_fail_action TEXT NOT NULL DEFAULT '',
+            action_fail_count INTEGER NOT NULL DEFAULT 0,
+            action_fail_notice_at TEXT,
+            created_by_type TEXT NOT NULL CHECK (created_by_type IN ('user', 'api_key')),
+            created_by_id TEXT NOT NULL,
+            created_by_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_reachability_gates_server ON reachability_gates(server_id)`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_reachability_gates_resource ON reachability_gates(server_id, resource_kind, resource_name)`,
+    ],
+    data: async () => ((await listTables()).includes('container_gates')
+        ? V26_COPY_CONTAINER_GATES.map(sql => ({ sql }))
+        : []),
+};
 
 const V22_WIDGET_CREDENTIALS: string[] = [
     // Entries of a widget package's credential kinds (a Git token for one owner, a backup destination for one host).
@@ -867,8 +884,10 @@ const V22_WIDGET_CREDENTIALS: string[] = [
         last_used_action TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS idx_widget_credentials_kind ON widget_credentials(package_id, kind)`,
-    // A package's entries go with it.
-    `DELETE FROM widget_credentials WHERE package_id NOT IN (SELECT id FROM widget_packages)`,
+    // The table is created empty right here, so it has nothing to clean up. A DELETE of the entries of packages that
+    // are gone (a package's entries go with it, see lib/widgets/credentials) must not run a second time: on a dump
+    // restore this migration runs again while widget_credentials itself is newer than the restored widget_packages,
+    // and it would delete entries of packages the old dump does not know.
 ];
 // V21: access requests may also ask for one command or one terminal session. SQLite cannot alter a CHECK
 // constraint, so the table is rebuilt with the wider kind list; every existing row is copied across.
@@ -1398,7 +1417,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 23, name: 'container_gates', statements: V23_CONTAINER_GATES },
     { version: 24, name: 'container_gate_action_failures', statements: V24_CONTAINER_GATE_ACTION_FAILURES },
     { version: 25, name: 'widget_package_history', statements: V25_WIDGET_PACKAGE_HISTORY },
-    { version: 26, name: 'reachability_gates', statements: V26_REACHABILITY_GATES },
+    V26_REACHABILITY_GATES,
     { version: 27, name: 'min_size_options', statements: V27_MIN_SIZE_OPTIONS },
     { version: 28, name: 'widget_repositories', statements: V28_WIDGET_REPOSITORIES },
     { version: 29, name: 'screen_dataset_cache', statements: V29_SCREEN_DATASET_CACHE },
@@ -1509,6 +1528,106 @@ export async function getCurrentVersion(): Promise<number> {
     return Number(r.values[0]?.[0] ?? 0) || 0;
 }
 
+/** `ALTER TABLE <table> ADD COLUMN <column>`; both names are plain identifiers in these migrations. */
+const ADD_COLUMN = /^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?["'`[]?(\w+)["'`\]]?\s+ADD\s+(?:COLUMN\s+)?["'`[]?(\w+)/i;
+/** `CREATE TABLE [IF NOT EXISTS] <table>`; group 1 is the IF NOT EXISTS clause, group 2 the table. */
+const CREATE_TABLE = /^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?["'`[]?(\w+)/i;
+/** `ALTER TABLE <old> RENAME TO <new>`. */
+const RENAME_TABLE = /^\s*ALTER\s+TABLE\s+["'`[]?(\w+)["'`\]]?\s+RENAME\s+TO\s+["'`[]?(\w+)/i;
+/** `DROP TABLE [IF EXISTS] <table>`. */
+const DROP_TABLE = /^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?["'`[]?(\w+)/i;
+
+/** Columns of a table, or null when the table does not exist. */
+async function tableColumns(table: string): Promise<Set<string> | null> {
+    const result = await rqlite.query(`PRAGMA table_info(${table})`);
+    if (!result.values.length) return null;
+    return new Set(result.values.map(row => String(row[1])));
+}
+
+/**
+ * A SQL dump restore replaces only the tables the dump holds and records the dump's `schema_migrations`, so every
+ * migration after that version runs again - against tables the dump did not contain at their current shape (secrets,
+ * display_sessions, registry_budget, ...). An ADD COLUMN on one of those would fail with "duplicate column name" and
+ * every later start with it, so such a statement is dropped when the column is already there. A table a later
+ * migration has since dropped or renamed has nothing left to alter either.
+ *
+ * The columns are read before the batch runs, so a table the batch itself creates (or renames to) is not in the schema
+ * yet: for those the ALTER is always kept, or its column would silently be missing from every fresh install. A
+ * `CREATE TABLE IF NOT EXISTS` may be a no-op on an existing table, so there the current columns still decide.
+ *
+ * (The other statement kinds are already re-run safe: CREATE ... IF NOT EXISTS, CREATE INDEX IF NOT EXISTS, INSERT OR
+ * IGNORE seeds, data steps that skip rows already in their new shape, and table rebuilds, which only run when the
+ * table they rebuild is older than them - a table the dump replaced.)
+ */
+export async function skipAppliedAddColumns(
+    statements: MigrationStatement[],
+    columnsOf: (table: string) => Promise<Set<string> | null> = tableColumns,
+): Promise<MigrationStatement[]> {
+    const columns = new Map<string, Set<string> | null>();
+    /** Tables an earlier statement of this batch makes: true when the batch certainly creates it, false for IF NOT EXISTS. */
+    const made = new Map<string, boolean>();
+    const dropped = new Set<string>();
+    const known = async (table: string) => {
+        if (!columns.has(table)) columns.set(table, await columnsOf(table));
+        return columns.get(table)!;
+    };
+    const kept: MigrationStatement[] = [];
+    for (const statement of statements) {
+        const create = CREATE_TABLE.exec(statement.sql);
+        if (create) {
+            made.set(create[2], !create[1] || dropped.has(create[2]));
+            columns.delete(create[2]);
+            kept.push(statement);
+            continue;
+        }
+        const rename = RENAME_TABLE.exec(statement.sql);
+        if (rename) {
+            made.set(rename[2], true);
+            columns.delete(rename[1]);
+            columns.delete(rename[2]);
+            dropped.delete(rename[2]);
+            kept.push(statement);
+            continue;
+        }
+        const drop = DROP_TABLE.exec(statement.sql);
+        if (drop) {
+            made.delete(drop[1]);
+            dropped.add(drop[1]);
+            columns.delete(drop[1]);
+            kept.push(statement);
+            continue;
+        }
+        const target = ADD_COLUMN.exec(statement.sql);
+        if (!target) {
+            kept.push(statement);
+            continue;
+        }
+        const [, table, column] = target;
+        const madeHere = made.get(table);
+        if (madeHere === true) {
+            kept.push(statement);
+            continue;
+        }
+        const current = await known(table);
+        if (madeHere === false && current === null) {
+            // CREATE TABLE IF NOT EXISTS makes it in this batch, and the columns read now do not know it yet.
+            kept.push(statement);
+            continue;
+        }
+        if (current === null) {
+            console.log(`[db] skipping "${statement.sql.trim()}": table ${table} no longer exists`);
+            continue;
+        }
+        if (current.has(column)) {
+            console.log(`[db] skipping "${statement.sql.trim()}": ${table}.${column} already exists`);
+            continue;
+        }
+        current.add(column);
+        kept.push(statement);
+    }
+    return kept;
+}
+
 export async function runMigrations(): Promise<void> {
     let tables = await listTables();
     const legacy = tables.includes('migrations') && !tables.includes('schema_migrations');
@@ -1536,11 +1655,14 @@ export async function runMigrations(): Promise<void> {
         if (m.version <= current) continue;
         try {
             const dataStatements = m.data ? await m.data() : [];
-            console.log(`[db] applying schema migration ${m.version} (${m.name}, ${m.statements.length + dataStatements.length} statements)`);
+            const statements = await skipAppliedAddColumns([
+                ...m.statements.map(sql => ({ sql })),
+                ...dataStatements,
+            ]);
+            console.log(`[db] applying schema migration ${m.version} (${m.name}, ${statements.length + 1} statements)`);
             await rqlite.executeBatch(
                 [
-                    ...m.statements.map(sql => ({ sql })),
-                    ...dataStatements,
+                    ...statements,
                     { sql: 'INSERT INTO schema_migrations (version, name) VALUES (?, ?)', params: [m.version, m.name] },
                 ],
                 { transaction: true },

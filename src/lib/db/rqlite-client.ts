@@ -239,10 +239,16 @@ export class RqliteClient {
             headers: { ...rqliteAuthHeaders(), 'Content-Type': contentType },
             body: data as any,
         });
-        if (!res.ok) {
-            const body = await res.text().catch(() => '');
-            throw new Error(`rqlite load failed: ${res.status} ${body}`);
-        }
+        const text = await res.text().catch(() => '');
+        let json: any = null;
+        try { json = JSON.parse(text); } catch { /* a non-JSON body (or none) is handled below */ }
+        // A SQL dump is executed statement by statement, and rqlite reports a failed statement in a 200 response body:
+        // {"results":[{"error":"..."}]}. Ignoring it made a failed restore look like a successful one.
+        const statementError = Array.isArray(json?.results)
+            ? json.results.find((r: any) => r?.error)?.error
+            : undefined;
+        const err = json?.error || statementError || (res.ok ? '' : text || `HTTP ${res.status}`);
+        if (err) throw new Error(`rqlite load failed: ${res.status} ${String(err).slice(0, 300)}`);
     }
 }
 

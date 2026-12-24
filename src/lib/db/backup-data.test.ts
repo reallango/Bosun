@@ -27,6 +27,26 @@ vi.mock('./rqlite-client', () => {
       : (typeof stmt.columns === 'function' ? stmt.columns().map((c: any) => String(c.name)) : []);
     return { columns, types: [], values: rows.map((r: Record<string, unknown>) => columns.map(c => r[c] ?? null)) };
   };
+  const literal = (v: unknown) => (v === null || v === undefined ? 'NULL'
+    : typeof v === 'number' || typeof v === 'bigint' ? String(v) : `'${String(v).replace(/'/g, "''")}'`);
+  // rqlite /db/backup: the whole database as a SQL dump, which load() above puts back. The restore path takes one
+  // before it writes and refuses an empty one.
+  const dumpSql = () => {
+    const lines = ['BEGIN TRANSACTION;'];
+    const tables = state.db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
+    for (const table of tables) {
+      lines.push(`DROP TABLE IF EXISTS ${table.name};`, `${table.sql};`);
+      for (const row of state.db.prepare(`SELECT * FROM "${table.name}"`).all()) {
+        const cols = Object.keys(row);
+        lines.push(`INSERT INTO ${table.name} (${cols.join(', ')}) VALUES (${cols.map((c: string) => literal(row[c])).join(', ')});`);
+      }
+    }
+    for (const index of state.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name").all()) {
+      lines.push(`${index.sql};`);
+    }
+    lines.push('COMMIT;');
+    return lines.join('\n');
+  };
   const runOne = (sql: string, params: unknown[] = []) => {
     const result = state.db.prepare(sql).run(...params);
     return { last_insert_id: String(result.lastInsertRowid ?? 0), rows_affected: Number(result.changes ?? 0) };
@@ -51,7 +71,7 @@ vi.mock('./rqlite-client', () => {
         state.db.exec('PRAGMA foreign_keys = OFF');
         state.db.exec(text);
       },
-      backup: async () => new Uint8Array(),
+      backup: async () => new TextEncoder().encode(dumpSql()),
     },
     rowsToObjects: (result: { columns: string[]; values: unknown[][] }) => {
       if (!result.values?.length) return [];
