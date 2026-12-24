@@ -166,6 +166,71 @@ describe('Wake-on-LAN sent through a host', () => {
     expect(outcome).toMatchObject({ ok: false, needsInstall: true });
     expect(calls).toEqual([WAKE_LINE, LINUX_CHECK]);
   });
+
+  it('sends a successful Linux wake as one unchanged command', async () => {
+    const { run, calls } = recorder();
+    const outcome = await getWebAdapter('linux').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: true, needsInstall: false });
+    expect(calls).toEqual([WAKE_LINE]);
+  });
+});
+
+/** What wakeonlan 4.0.0 prints when it is given the old -i flag (exit 2). */
+const V4_REJECTS_I = 'usage: wakeonlan [-h] [-o HOST] [-p PORT] [-n INTERFACE] [-4] [-6]\n'
+  + '          mac address [mac address ...]\n'
+  + 'wakeonlan: error: unrecognized arguments: -i';
+
+describe('version 4 of the wakeonlan tool', () => {
+  it('retries with -o on Windows, both commands carrying the exit-code report', async () => {
+    const oldLine = `${WAKE_LINE}${EXIT_REPORT}`;
+    const newLine = `wakeonlan -o 192.168.1.255 ${MAC}${EXIT_REPORT}`;
+    const { run, calls } = recorder({ [oldLine]: { exitCode: 2, stderr: V4_REJECTS_I } });
+    const outcome = await getWebAdapter('windows').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: true, needsInstall: false });
+    expect(calls).toEqual([oldLine, newLine]);
+  });
+
+  it('retries with -o on Linux', async () => {
+    const newLine = `wakeonlan -o 192.168.1.255 ${MAC}`;
+    const { run, calls } = recorder({ [WAKE_LINE]: { exitCode: 2, stderr: V4_REJECTS_I } });
+    const outcome = await getWebAdapter('linux').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: true, needsInstall: false });
+    expect(calls).toEqual([WAKE_LINE, newLine]);
+  });
+
+  it('keeps a port other than 9 in both runs', async () => {
+    const oldLine = `wakeonlan -i 192.168.1.255 -p 7 ${MAC}`;
+    const newLine = `wakeonlan -o 192.168.1.255 -p 7 ${MAC}`;
+    const { run, calls } = recorder({ [oldLine]: { exitCode: 2, stderr: V4_REJECTS_I } });
+    const outcome = await getWebAdapter('linux').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 7);
+    expect(outcome).toMatchObject({ ok: true, needsInstall: false, port: 7 });
+    expect(calls).toEqual([oldLine, newLine]);
+  });
+
+  it('lets a failing second run decide the result', async () => {
+    const oldLine = `${WAKE_LINE}${EXIT_REPORT}`;
+    const newLine = `wakeonlan -o 192.168.1.255 ${MAC}${EXIT_REPORT}`;
+    const { run, calls } = recorder({
+      [oldLine]: { exitCode: 2, stderr: V4_REJECTS_I },
+      [newLine]: { exitCode: 1, stderr: 'permission denied' },
+      [WINDOWS_CHECK]: { stdout: 'INSTALLED' },
+    });
+    const outcome = await getWebAdapter('windows').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: false, needsInstall: false, error: 'permission denied' });
+    expect(calls).toEqual([oldLine, newLine, WINDOWS_CHECK]);
+  });
+
+  it.each([
+    ['the tool is missing', { exitCode: 127, stderr: 'wakeonlan: not found' }],
+    ['the address is rejected', { exitCode: 1, stderr: 'OSError: address is not valid' }],
+    ['another flag is unknown', { exitCode: 2, stderr: 'wakeonlan: error: unrecognized arguments: -x' }],
+    ['the long flag is unknown', { exitCode: 2, stderr: 'wakeonlan: error: unrecognized arguments: --ip' }],
+  ])('does not retry when %s', async (_label, reply) => {
+    const { run, calls } = recorder({ [WAKE_LINE]: reply, [LINUX_CHECK]: { stdout: 'MISSING' } });
+    const outcome = await getWebAdapter('linux').wol.wake({ run, runPS: run }, MAC, '192.168.1.255', 9);
+    expect(outcome).toMatchObject({ ok: false, needsInstall: true });
+    expect(calls).toEqual([WAKE_LINE, LINUX_CHECK]);
+  });
 });
 
 describe('the Windows package install path', () => {
