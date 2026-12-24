@@ -563,6 +563,131 @@ grep -q 'Moved 1 item' "$OUT/move-skip-some.json" || fail_now 'move skip-some me
 [ -f "$ROOT/skip-dest-move/b" ] || fail_now 'move skip-some did not move the free name'
 unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail BOSUN_PARAM_conflict BOSUN_PARAM_overwrite
 
+# A nested x/x destination contains the source. keepboth and skip must still work: only a real overwrite refuses a
+# destination that contains the source.
+mkdir -p "$ROOT/nested-copy/a/x/x"
+printf 'keep\n' > "$ROOT/nested-copy/a/x/x/keep.txt"
+BOSUN_PARAM_paths="$ROOT/nested-copy/a/x/x"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/nested-copy/a"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_PARAM_conflict=keepboth; export BOSUN_PARAM_conflict
+BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
+run_sh "$BIN/copy.sh" > "$OUT/copy-nested-keepboth.json" 2> "$OUT/copy-nested-keepboth.err"; check copy-nested-keepboth 0 $?
+[ -f "$ROOT/nested-copy/a/x (1)/keep.txt" ] || fail_now 'copy nested keepboth did not choose a free name'
+[ -f "$ROOT/nested-copy/a/x/x/keep.txt" ] || fail_now 'copy nested keepboth removed the source'
+
+mkdir -p "$ROOT/nested-move/a/x/x"
+printf 'keep\n' > "$ROOT/nested-move/a/x/x/keep.txt"
+BOSUN_PARAM_paths="$ROOT/nested-move/a/x/x"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/nested-move/a"; export BOSUN_PARAM_to
+run_sh "$BIN/move.sh" > "$OUT/move-nested-keepboth.json" 2> "$OUT/move-nested-keepboth.err"; check move-nested-keepboth 0 $?
+[ ! -e "$ROOT/nested-move/a/x/x" ] || fail_now 'move nested keepboth left the source'
+[ -f "$ROOT/nested-move/a/x (1)/keep.txt" ] || fail_now 'move nested keepboth did not choose a free name'
+
+mkdir -p "$ROOT/nested-skip-copy/a/x/x"
+printf 'keep\n' > "$ROOT/nested-skip-copy/a/x/x/keep.txt"
+BOSUN_PARAM_paths="$ROOT/nested-skip-copy/a/x/x"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/nested-skip-copy/a"; export BOSUN_PARAM_to
+BOSUN_PARAM_conflict=skip; export BOSUN_PARAM_conflict
+run_sh "$BIN/copy.sh" > "$OUT/copy-nested-skip.json" 2> "$OUT/copy-nested-skip.err"; check copy-nested-skip 0 $?
+grep -q 'Nothing to copy: every name already exists in the destination' "$OUT/copy-nested-skip.json" || fail_now 'copy nested skip message'
+[ -f "$ROOT/nested-skip-copy/a/x/x/keep.txt" ] || fail_now 'copy nested skip removed the source'
+[ ! -e "$ROOT/nested-skip-copy/a/x (1)" ] || fail_now 'copy nested skip created a copy'
+
+mkdir -p "$ROOT/nested-skip-move/a/x/x"
+printf 'keep\n' > "$ROOT/nested-skip-move/a/x/x/keep.txt"
+BOSUN_PARAM_paths="$ROOT/nested-skip-move/a/x/x"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/nested-skip-move/a"; export BOSUN_PARAM_to
+run_sh "$BIN/move.sh" > "$OUT/move-nested-skip.json" 2> "$OUT/move-nested-skip.err"; check move-nested-skip 0 $?
+grep -q 'Nothing to move: every name already exists in the destination' "$OUT/move-nested-skip.json" || fail_now 'move nested skip message'
+[ -f "$ROOT/nested-skip-move/a/x/x/keep.txt" ] || fail_now 'move nested skip removed the source'
+[ ! -e "$ROOT/nested-skip-move/a/x (1)" ] || fail_now 'move nested skip moved the source'
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail BOSUN_PARAM_conflict BOSUN_PARAM_overwrite
+
+# A hard link at the destination is only a refusal when that destination is really replaced.
+mkdir "$ROOT/hard-copy-a" "$ROOT/hard-copy-b" "$ROOT/hard-move-a" "$ROOT/hard-move-b" "$ROOT/hard-exists-a" "$ROOT/hard-exists-b"
+printf 'new\n' > "$ROOT/hard-copy-a/f"
+ln "$ROOT/hard-copy-a/f" "$ROOT/hard-copy-b/f" || fail_now 'hard link for copy keepboth'
+printf 'new\n' > "$ROOT/hard-move-a/f"
+ln "$ROOT/hard-move-a/f" "$ROOT/hard-move-b/f" || fail_now 'hard link for move keepboth'
+printf 'new\n' > "$ROOT/hard-exists-a/f"
+ln "$ROOT/hard-exists-a/f" "$ROOT/hard-exists-b/f" || fail_now 'hard link for exists'
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_PARAM_conflict=keepboth; export BOSUN_PARAM_conflict
+BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
+BOSUN_PARAM_paths="$ROOT/hard-copy-a/f"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/hard-copy-b"; export BOSUN_PARAM_to
+run_sh "$BIN/copy.sh" > "$OUT/copy-hardlink-keepboth.json" 2> "$OUT/copy-hardlink-keepboth.err"; check copy-hardlink-keepboth 0 $?
+[ -f "$ROOT/hard-copy-a/f" ] || fail_now 'copy hardlink keepboth removed the source'
+[ -f "$ROOT/hard-copy-b/f (1)" ] || fail_now 'copy hardlink keepboth did not choose a free name'
+BOSUN_PARAM_paths="$ROOT/hard-move-a/f"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/hard-move-b"; export BOSUN_PARAM_to
+run_sh "$BIN/move.sh" > "$OUT/move-hardlink-keepboth.json" 2> "$OUT/move-hardlink-keepboth.err"; check move-hardlink-keepboth 0 $?
+[ ! -e "$ROOT/hard-move-a/f" ] || fail_now 'move hardlink keepboth left the source'
+[ -f "$ROOT/hard-move-b/f (1)" ] || fail_now 'move hardlink keepboth did not choose a free name'
+BOSUN_PARAM_conflict=; export BOSUN_PARAM_conflict
+BOSUN_PARAM_paths="$ROOT/hard-exists-a/f"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/hard-exists-b"; export BOSUN_PARAM_to
+run_sh "$BIN/copy.sh" > "$OUT/copy-hardlink-exists.json" 2> "$OUT/copy-hardlink-exists.err"; check copy-hardlink-exists 1 $?
+grep -q '"error":"exists"' "$OUT/copy-hardlink-exists.json" || fail_now 'copy hardlink exists marker'
+[ -f "$ROOT/hard-exists-a/f" ] || fail_now 'copy hardlink exists removed the source'
+[ -f "$ROOT/hard-exists-b/f" ] || fail_now 'copy hardlink exists removed the destination'
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail BOSUN_PARAM_conflict BOSUN_PARAM_overwrite
+
+# A failed copy with no old item keeps what was copied. A failed overwrite restores the old item and says so.
+{
+  head -n 1 "$PKG/scripts/copy.sh"
+  cat "$PKG/scripts/lib/common.sh"
+  cat <<'FAKE'
+priv() {
+  case "${1:-}" in
+    cp)
+      shift 3
+      if [ "${BOSUN_TEST_COPY_PARTIAL_TREE:-}" = true ]; then
+        command mkdir -p -- "$2" || return 1
+        command cp -a -- "$1/one" "$2/one" || return 1
+      else
+        command cp -a -- "$1" "$2" || return 1
+      fi
+      return 1
+      ;;
+    *) "$@" ;;
+  esac
+}
+FAKE
+  tail -n +2 "$PKG/scripts/copy.sh"
+} > "$BIN/copy-fail.sh" || fail_now 'compose copy-fail'
+mkdir "$ROOT/fail-copy-a" "$ROOT/fail-copy-dest" "$ROOT/fail-copy-old-a" "$ROOT/fail-copy-old-b" "$ROOT/fail-tree-a" "$ROOT/fail-tree-dest"
+printf 'new\n' > "$ROOT/fail-copy-a/f"
+printf 'new\n' > "$ROOT/fail-copy-old-a/f"
+printf 'old\n' > "$ROOT/fail-copy-old-b/f"
+printf 'one\n' > "$ROOT/fail-tree-a/one"
+printf 'two\n' > "$ROOT/fail-tree-a/two"
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_PARAM_conflict=; export BOSUN_PARAM_conflict
+BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
+BOSUN_PARAM_paths="$ROOT/fail-copy-a/f"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/fail-copy-dest"; export BOSUN_PARAM_to
+run_sh "$BIN/copy-fail.sh" > "$OUT/copy-fail-kept.json" 2> "$OUT/copy-fail-kept.err"; check copy-fail-kept 1 $?
+[ -f "$ROOT/fail-copy-dest/f" ] || fail_now 'a failed copy with no old item discarded the copy'
+grep -q 'cannot copy' "$OUT/copy-fail-kept.err" || fail_now 'a failed copy with no old item did not report the error'
+BOSUN_PARAM_paths="$ROOT/fail-tree-a"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/fail-tree-dest"; export BOSUN_PARAM_to
+BOSUN_TEST_COPY_PARTIAL_TREE=true; export BOSUN_TEST_COPY_PARTIAL_TREE
+run_sh "$BIN/copy-fail.sh" > "$OUT/copy-fail-tree.json" 2> "$OUT/copy-fail-tree.err"; check copy-fail-tree 1 $?
+[ -f "$ROOT/fail-tree-dest/fail-tree-a/one" ] || fail_now 'a partial tree copy with no old item discarded the copied file'
+[ ! -e "$ROOT/fail-tree-dest/fail-tree-a/two" ] || fail_now 'the partial tree copy fixture copied too much'
+[ -f "$ROOT/fail-tree-a/two" ] || fail_now 'a partial tree copy removed the source'
+unset BOSUN_TEST_COPY_PARTIAL_TREE
+BOSUN_PARAM_paths="$ROOT/fail-copy-old-a/f"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/fail-copy-old-b"; export BOSUN_PARAM_to
+BOSUN_PARAM_overwrite=true; export BOSUN_PARAM_overwrite
+run_sh "$BIN/copy-fail.sh" > "$OUT/copy-fail-restored.json" 2> "$OUT/copy-fail-restored.err"; check copy-fail-restored 1 $?
+[ "$(cat "$ROOT/fail-copy-old-b/f")" = old ] || fail_now 'a failed overwrite did not restore the old item'
+grep -q 'old item was restored' "$OUT/copy-fail-restored.err" || fail_now 'a failed overwrite did not say the old item was restored'
+[ -z "$(ls -A "$ROOT/fail-copy-old-b" | grep '^\.bosun-replace\.')" ] || fail_now 'a failed overwrite left an aside copy'
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail BOSUN_PARAM_conflict BOSUN_PARAM_overwrite
+
 # upload, then download the uploaded bytes
 printf 'uploaded body\n' > "$OUT/upload.body"
 BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir

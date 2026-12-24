@@ -6,6 +6,8 @@
 # <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
+REPLACE_MODE=move
+replace_trap
 to=${BOSUN_PARAM_to:-}
 overwrite=${BOSUN_PARAM_overwrite:-false}
 conflict=${BOSUN_PARAM_conflict:-}
@@ -33,11 +35,19 @@ move_one() {
     else
       [ "$overwrite" = true ] || die "exists"
     fi
-    if [ -d "$dest" ] && [ ! -L "$dest" ]; then priv rm -rf -- "$dest" || die "cannot replace the destination"
-    else priv rm -f -- "$dest" || die "cannot replace the destination"
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+      refuse_self_replace "$src" "$dest" moved || die "$ERR"
+      replace_begin "$dest" || die "$ERR"
     fi
   fi
-  priv mv -- "$src" "$dest" || die "cannot move $src"
+  REPLACE_DEST=$dest
+  REPLACE_ACTIVE=1
+  if ! priv mv -- "$src" "$dest"; then
+    replace_abandon move
+    if [ -n "$REPLACE_NOTE" ]; then die "cannot move $src; $REPLACE_NOTE"; fi
+    die "cannot move $src"
+  fi
+  replace_commit
   touched_add "$dest"
   n=$((n + 1))
 }

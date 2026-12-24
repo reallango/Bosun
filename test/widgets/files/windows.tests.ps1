@@ -69,6 +69,28 @@ Check ("every Bosun helper a script calls is defined (" + ($undefined -join ' ')
 # ---- the pure helpers ----------------------------------------------------------------------------
 . (Join-Path $scripts 'lib/common.ps1')
 
+# The copy undo helpers: a failed copy with no old item keeps what was copied; an overwrite restores the old item.
+$undoRoot = Join-Path ([IO.Path]::GetTempPath()) ('bosun-undo-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $undoRoot | Out-Null
+try {
+  $kept = Join-Path $undoRoot 'kept.txt'
+  Set-Content -NoNewline -LiteralPath $kept -Value 'copied'
+  $keptNote = Undo-BosunFailedCopy $kept $null
+  Check 'a failed copy with no old item keeps what was copied' ((Test-Path -LiteralPath $kept) -and [string]::IsNullOrEmpty($keptNote))
+  $destFile = Join-Path $undoRoot 'dest.txt'
+  $asideFile = Join-Path $undoRoot '.bosun-replace.test'
+  Set-Content -NoNewline -LiteralPath $destFile -Value 'new'
+  Set-Content -NoNewline -LiteralPath $asideFile -Value 'old'
+  $restoredNote = Undo-BosunFailedCopy $destFile $asideFile
+  Check 'a failed copy restores the old item and says so' (
+    ((Get-Content -Raw -LiteralPath $destFile) -eq 'old') -and
+    (-not (Test-Path -LiteralPath $asideFile)) -and
+    ($restoredNote -like '*restored*')
+  )
+} finally {
+  Remove-Item -LiteralPath $undoRoot -Recurse -Force
+}
+
 # [IO.Path] is POSIX on Linux, so path normalization can only be checked where Windows path rules apply.
 if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Check 'C:\x stays' ((ConvertTo-BosunNormalPath 'C:\x') -eq 'C:\x')
@@ -581,6 +603,103 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $backup 'renamed.txt')) + ',"to":' + (ConvertTo-BosunJsonString $archive) + ',"jail":' + $quoted + '}'
   $moved = ((& ([scriptblock]::Create($moveText))) | Select-Object -First 1) | ConvertFrom-Json
   Check 'move moves the file' (($moved.ok) -and (Test-Path -LiteralPath (Join-Path $archive 'renamed.txt')) -and (-not (Test-Path -LiteralPath (Join-Path $backup 'renamed.txt'))))
+
+  # A nested x/x destination contains the source. keepboth and skip must still work; only an overwrite refuses it.
+  $nestedCopy = Join-Path $root 'nested-copy'
+  $nestedCopyA = Join-Path $nestedCopy 'a'
+  $nestedCopyX = Join-Path $nestedCopyA 'x'
+  New-Item -ItemType Directory -Force -Path (Join-Path $nestedCopyX 'x') | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path (Join-Path $nestedCopyX 'x') 'keep.txt') -Value 'keep'
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $nestedCopyX 'x')) + ',"to":' + (ConvertTo-BosunJsonString $nestedCopyA) + ',"jail":' + $quoted + ',"conflict":"keepboth","overwrite":"false"}'
+  $nestedCopyKept = ((& ([scriptblock]::Create($copyText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'copy keepboth accepts a destination that contains the source' (
+    ($nestedCopyKept.ok) -and
+    (Test-Path -LiteralPath (Join-Path (Join-Path $nestedCopyA 'x (1)') 'keep.txt')) -and
+    (Test-Path -LiteralPath (Join-Path (Join-Path $nestedCopyX 'x') 'keep.txt'))
+  )
+
+  $nestedMove = Join-Path $root 'nested-move'
+  $nestedMoveA = Join-Path $nestedMove 'a'
+  $nestedMoveX = Join-Path $nestedMoveA 'x'
+  New-Item -ItemType Directory -Force -Path (Join-Path $nestedMoveX 'x') | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path (Join-Path $nestedMoveX 'x') 'keep.txt') -Value 'keep'
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $nestedMoveX 'x')) + ',"to":' + (ConvertTo-BosunJsonString $nestedMoveA) + ',"jail":' + $quoted + ',"conflict":"keepboth","overwrite":"false"}'
+  $nestedMoveKept = ((& ([scriptblock]::Create($moveText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'move keepboth accepts a destination that contains the source' (
+    ($nestedMoveKept.ok) -and
+    (Test-Path -LiteralPath (Join-Path (Join-Path $nestedMoveA 'x (1)') 'keep.txt')) -and
+    (-not (Test-Path -LiteralPath (Join-Path $nestedMoveX 'x')))
+  )
+
+  $nestedSkipCopy = Join-Path $root 'nested-skip-copy'
+  $nestedSkipCopyA = Join-Path $nestedSkipCopy 'a'
+  $nestedSkipCopyX = Join-Path $nestedSkipCopyA 'x'
+  New-Item -ItemType Directory -Force -Path (Join-Path $nestedSkipCopyX 'x') | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path (Join-Path $nestedSkipCopyX 'x') 'keep.txt') -Value 'keep'
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $nestedSkipCopyX 'x')) + ',"to":' + (ConvertTo-BosunJsonString $nestedSkipCopyA) + ',"jail":' + $quoted + ',"conflict":"skip","overwrite":"false"}'
+  $nestedSkipCopyResult = ((& ([scriptblock]::Create($copyText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'copy skip accepts a destination that contains the source' (
+    ($nestedSkipCopyResult.ok) -and ($nestedSkipCopyResult.count -eq 0) -and
+    (Test-Path -LiteralPath (Join-Path (Join-Path $nestedSkipCopyX 'x') 'keep.txt')) -and
+    (-not (Test-Path -LiteralPath (Join-Path $nestedSkipCopyA 'x (1)')))
+  )
+
+  $nestedSkipMove = Join-Path $root 'nested-skip-move'
+  $nestedSkipMoveA = Join-Path $nestedSkipMove 'a'
+  $nestedSkipMoveX = Join-Path $nestedSkipMoveA 'x'
+  New-Item -ItemType Directory -Force -Path (Join-Path $nestedSkipMoveX 'x') | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path (Join-Path $nestedSkipMoveX 'x') 'keep.txt') -Value 'keep'
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $nestedSkipMoveX 'x')) + ',"to":' + (ConvertTo-BosunJsonString $nestedSkipMoveA) + ',"jail":' + $quoted + ',"conflict":"skip","overwrite":"false"}'
+  $nestedSkipMoveResult = ((& ([scriptblock]::Create($moveText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'move skip accepts a destination that contains the source' (
+    ($nestedSkipMoveResult.ok) -and ($nestedSkipMoveResult.count -eq 0) -and
+    (Test-Path -LiteralPath (Join-Path (Join-Path $nestedSkipMoveX 'x') 'keep.txt')) -and
+    (-not (Test-Path -LiteralPath (Join-Path $nestedSkipMoveA 'x (1)')))
+  )
+
+  $hardCopyA = Join-Path $root 'hard-copy-a'
+  $hardCopyB = Join-Path $root 'hard-copy-b'
+  New-Item -ItemType Directory -Force -Path $hardCopyA | Out-Null
+  New-Item -ItemType Directory -Force -Path $hardCopyB | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $hardCopyA 'f') -Value 'new'
+  New-Item -ItemType HardLink -Path (Join-Path $hardCopyB 'f') -Target (Join-Path $hardCopyA 'f') | Out-Null
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $hardCopyA 'f')) + ',"to":' + (ConvertTo-BosunJsonString $hardCopyB) + ',"jail":' + $quoted + ',"conflict":"keepboth","overwrite":"false"}'
+  $hardCopy = ((& ([scriptblock]::Create($copyText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'copy keepboth accepts a hard link to the source' (
+    ($hardCopy.ok) -and (Test-Path -LiteralPath (Join-Path $hardCopyB 'f (1)')) -and
+    (Test-Path -LiteralPath (Join-Path $hardCopyA 'f'))
+  )
+
+  # A failed move must never delete the destination: a cross-device move can copy everything and then fail while
+  # removing the source. The partial copy is kept under a "(partial)" name and the old item goes back.
+  $undoDir = Join-Path $root 'undo'
+  New-Item -ItemType Directory -Force -Path $undoDir | Out-Null
+  $undoDest = Join-Path $undoDir 'src'
+  $undoAside = Join-Path $undoDir '.bosun-replace.test'
+  New-Item -ItemType Directory -Force -Path $undoDest | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $undoDest 'new.txt') -Value 'new'
+  New-Item -ItemType Directory -Force -Path $undoAside | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $undoAside 'old.txt') -Value 'old'
+  $undoNote = Undo-BosunFailedMove $undoDest $undoAside
+  Check 'a failed move keeps the partial copy and restores the old item' (
+    (Test-Path -LiteralPath (Join-Path $undoDest 'old.txt')) -and
+    (Test-Path -LiteralPath (Join-Path (Join-Path $undoDir 'src (partial)') 'new.txt')) -and
+    (-not (Test-Path -LiteralPath $undoAside)) -and
+    ($undoNote -like '*partial*') -and ($undoNote -like '*restored*')
+  )
+  $copyDest = Join-Path $undoDir 'copy'
+  $copyAside = Join-Path $undoDir '.bosun-replace.copy'
+  New-Item -ItemType Directory -Force -Path $copyDest | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $copyDest 'new.txt') -Value 'new'
+  New-Item -ItemType Directory -Force -Path $copyAside | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $copyAside 'old.txt') -Value 'old'
+  $copyNote = Undo-BosunFailedCopy $copyDest $copyAside
+  Check 'a failed copy removes its partial copy and restores the old item' (
+    (Test-Path -LiteralPath (Join-Path $copyDest 'old.txt')) -and
+    (-not (Test-Path -LiteralPath (Join-Path $copyDest 'new.txt'))) -and
+    (-not (Test-Path -LiteralPath $copyAside)) -and
+    ($copyNote -like '*restored*')
+  )
 
   $deleteText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'delete.ps1'))
   $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $archive 'renamed.txt')) + ',"jail":' + $quoted + '}'

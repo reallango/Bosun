@@ -209,6 +209,7 @@ file_mode() { stat_read '%a' '%Lp' "$1"; }
 file_owner() { stat_read '%U' '%Su' "$1"; }
 file_group() { stat_read '%G' '%Sg' "$1"; }
 file_dev() { stat_read '%d' '%d' "$1"; }
+file_inode() { stat_read '%d:%i' '%d:%i' "$1"; }
 file_nlink() { stat_read '%h' '%l' "$1"; }
 
 # Result values for the JSON. A read that still fails becomes 0 (numbers) or "" (text) and records a warning, so a
@@ -386,6 +387,154 @@ refuse_destructive() {
   fi
   return 0
 }
+
+# Refuse a destination that would replace the source itself: the same item, an ancestor of it (the destination
+# contains the source), a path inside it, or another name for the same file. A real path catches a symlinked parent
+# and a symlink to the source; the device and inode catch a hard link. Call before anything is removed.
+refuse_self_replace() { # $1 source, $2 destination, $3 verb for the message
+  _s=$1; _d=$2; _v=${3:-changed}
+  _rs=$(real_path "$_s"); [ -n "$_rs" ] || _rs=$_s
+  _rd=$(real_path "$_d"); [ -n "$_rd" ] || _rd=$_d
+  case "$_rs" in //*) _rs=${_rs#/} ;; esac
+  case "$_rd" in //*) _rd=${_rd#/} ;; esac
+  if [ "$_rs" = "$_rd" ]; then ERR="the destination is the same file as the source"; return 1; fi
+  case "$_rs" in "$_rd"/*) ERR="the destination contains the item being $_v"; return 1 ;; esac
+  case "$_rd" in "$_rs"/*) ERR="a folder cannot be $_v into itself"; return 1 ;; esac
+  if [ -e "$_d" ] || [ -L "$_d" ]; then
+    _is=$(file_inode "$_s"); _id=$(file_inode "$_d")
+    if [ -n "$_is" ] && [ "$_is" = "$_id" ]; then ERR="the destination is the same file as the source"; return 1; fi
+  fi
+  return 0
+}
+
+# Signal and EXIT cleanup. More than one helper may need to undo something (a replacement aside, a temporary file),
+# so hooks are registered by name and one trap runs them all; a later helper no longer hides an earlier trap.
+BOSUN_CLEANUP_HOOKS=
+
+cleanup_add() { # $1 function name, registered once
+  case " $BOSUN_CLEANUP_HOOKS " in
+    *" $1 "*) ;;
+    *) BOSUN_CLEANUP_HOOKS="$BOSUN_CLEANUP_HOOKS $1" ;;
+  esac
+}
+
+cleanup_run() {
+  for _hook in $BOSUN_CLEANUP_HOOKS; do "$_hook"; done
+}
+
+cleanup_trap() { trap 'cleanup_run; exit 1' 1 2 15; trap 'cleanup_run' 0; }
+
+# Replace an existing destination without ever losing it. The old item is renamed aside in its own folder, the new
+# one takes its place, and the aside copy is deleted only once the replacement is in place. A failed move is never
+# deleted: it may hold the only copy of files the move already removed from the source, so it is kept under a
+# "(partial)" name (or where it is) and the old item is put back. A copy leaves the source untouched, so its partial
+# destination can be removed.
+REPLACE_ASIDE=
+REPLACE_DEST=
+REPLACE_ACTIVE=
+REPLACE_MODE=copy
+REPLACE_NOTE=
+
+replace_aside_name() { # $1 destination; sets REPLACE_ASIDE to a free sibling name
+  _dir=${1%/*}
+  [ -n "$_dir" ] || _dir=/
+  _i=0
+  while [ "$_i" -lt 100 ]; do
+    _i=$((_i + 1))
+    _cand="$_dir/.bosun-replace.$$.$_i"
+    if [ ! -e "$_cand" ] && [ ! -L "$_cand" ]; then REPLACE_ASIDE=$_cand; return 0; fi
+  done
+  ERR="cannot replace the destination"
+  return 1
+}
+
+replace_sibling_name() { # $1 destination, $2 label; sets REPLACE_NAME to a free sibling
+  _dir=${1%/*}
+  [ -n "$_dir" ] || _dir=/
+  _base=${1##*/}
+  _n=0
+  REPLACE_NAME="$_dir/$_base ($2)"
+  while [ -e "$REPLACE_NAME" ] || [ -L "$REPLACE_NAME" ]; do
+    _n=$((_n + 1))
+    [ "$_n" -gt 999 ] && return 1
+    REPLACE_NAME="$_dir/$_base ($2 $_n)"
+  done
+  return 0
+}
+
+replace_begin() { # $1 existing destination
+  replace_aside_name "$1" || return 1
+  REPLACE_DEST=$1
+  if ! priv mv -- "$1" "$REPLACE_ASIDE"; then
+    REPLACE_ASIDE=
+    ERR="cannot replace the destination"
+    return 1
+  fi
+  return 0
+}
+
+replace_commit() {
+  REPLACE_ACTIVE=
+  REPLACE_DEST=
+  [ -n "$REPLACE_ASIDE" ] || return 0
+  _a=$REPLACE_ASIDE
+  REPLACE_ASIDE=
+  if [ -d "$_a" ] && [ ! -L "$_a" ]; then priv rm -rf -- "$_a" || true
+  else priv rm -f -- "$_a" || true
+  fi
+}
+
+# Undo a failed placement. A move keeps the new destination, because a cross-device move can copy everything and then
+# fail while removing the source. If the old item was moved aside, the partial copy is renamed to a free "(partial)"
+# name and the old item goes back to its name. A copy only removes its partial destination when an old item was moved
+# aside; with nothing aside, what was copied is left for the person and the error is reported.
+replace_abandon() { # $1 move|copy; sets REPLACE_NOTE
+  _mode=${1:-copy}
+  _dest=$REPLACE_DEST
+  _aside=$REPLACE_ASIDE
+  REPLACE_ACTIVE=
+  REPLACE_ASIDE=
+  REPLACE_DEST=
+  REPLACE_NOTE=
+  _partial=
+  _old=
+  _has_dest=false
+  if [ -n "$_dest" ]; then
+    if [ -e "$_dest" ] || [ -L "$_dest" ]; then _has_dest=true; fi
+  fi
+  if [ "$_mode" = copy ]; then
+    if [ -n "$_aside" ] && [ "$_has_dest" = true ]; then
+      if ! priv rm -rf -- "$_dest" >/dev/null 2>&1; then _partial=$_dest; fi
+    fi
+  else
+    if [ "$_has_dest" = true ]; then
+      _partial=$_dest
+      if [ -n "$_aside" ] && replace_sibling_name "$_dest" partial; then
+        if priv mv -- "$_dest" "$REPLACE_NAME" >/dev/null 2>&1; then _partial=$REPLACE_NAME; fi
+      fi
+    fi
+  fi
+  if [ -n "$_aside" ]; then
+    if [ -z "$_dest" ]; then _old="kept at $_aside"
+    elif [ -n "$_partial" ] && [ "$_partial" = "$_dest" ]; then _old="kept at $_aside"
+    elif priv mv -- "$_aside" "$_dest" >/dev/null 2>&1; then _old="restored to $_dest"
+    else _old="kept at $_aside"
+    fi
+  fi
+  if [ -n "$_partial" ]; then REPLACE_NOTE="the partial copy was kept at $_partial"; fi
+  if [ -n "$_old" ]; then
+    if [ -n "$REPLACE_NOTE" ]; then REPLACE_NOTE="$REPLACE_NOTE; the old item was $_old"
+    else REPLACE_NOTE="the old item was $_old"; fi
+  fi
+}
+
+replace_restore() {
+  [ -n "$REPLACE_ACTIVE" ] || return 0
+  replace_abandon "${REPLACE_MODE:-copy}"
+}
+
+replace_cleanup() { replace_restore; }
+replace_trap() { cleanup_add replace_cleanup; cleanup_trap; }
 
 # True when the caller sent one source path (`path`), rather than the newline-separated `paths` list. A single path may
 # contain a newline itself, so the scripts use this instead of trying to split `paths`.
@@ -869,9 +1018,12 @@ EOF
 }
 
 # One root pass records every blocked inode that exists, including glob matches anywhere under /boot.
+boot_cleanup() { rm -f "$BOOT_BLOCKED_INODES"; }
+
 boot_prepare() {
   BOOT_BLOCKED_INODES=$(mktemp 2>/dev/null) || die "cannot write a temporary file"
-  trap 'rm -f "$BOOT_BLOCKED_INODES"' 0 1 2 15
+  cleanup_add boot_cleanup
+  cleanup_trap
   # The list holds globs; keep the shell from expanding them while it splits the lines into arguments.
   set -f
   priv sh -c '

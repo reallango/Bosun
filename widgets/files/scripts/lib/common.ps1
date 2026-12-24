@@ -267,6 +267,33 @@ using Microsoft.Win32.SafeHandles;
 public static class BosunWin32Path {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out BosunFileInformation info);
+  [StructLayout(LayoutKind.Sequential)]
+  public struct BosunFileTime { public uint Low; public uint High; }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct BosunFileInformation {
+    public uint FileAttributes;
+    public BosunFileTime CreationTime;
+    public BosunFileTime LastAccessTime;
+    public BosunFileTime LastWriteTime;
+    public uint VolumeSerialNumber;
+    public uint FileSizeHigh;
+    public uint FileSizeLow;
+    public uint NumberOfLinks;
+    public uint FileIndexHigh;
+    public uint FileIndexLow;
+  }
+  // The volume and file index that identify one file, so a hard link is recognised as the same item.
+  public static string FileId(string path) {
+    SafeFileHandle h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+    if (h.IsInvalid) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    using (h) {
+      BosunFileInformation info;
+      if (!GetFileInformationByHandle(h, out info)) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+      return info.VolumeSerialNumber.ToString("x8") + ":" + info.FileIndexHigh.ToString("x8") + ":" + info.FileIndexLow.ToString("x8");
+    }
+  }
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -1030,6 +1057,133 @@ function Resolve-BosunItemPath([string]$raw, [string]$jail) {
 # A destination whose name may not exist yet. An existing link is allowed here: a replace removes the link itself.
 function Resolve-BosunDestPath([string]$raw, [string]$jail) {
   return (Get-BosunParentInside $raw $jail)
+}
+
+# True when two names reach the same item: the same path (Windows compares case-insensitively), a link resolved to
+# the same target, or a hard link, whose volume serial number and file index match.
+function Test-BosunSameFile([string]$a, [string]$b) {
+  if ([string]::Equals($a, $b, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  $ra = $null
+  $rb = $null
+  try { $ra = Resolve-BosunFinalPath $a } catch { }
+  try { $rb = Resolve-BosunFinalPath $b } catch { }
+  if ($null -ne $ra -and $null -ne $rb -and [string]::Equals($ra, $rb, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  if ('BosunWin32Path' -as [type]) {
+    try {
+      $ia = [BosunWin32Path]::FileId((Get-BosunLongPath $a))
+      $ib = [BosunWin32Path]::FileId((Get-BosunLongPath $b))
+      if ([string]::Equals($ia, $ib, [StringComparison]::Ordinal)) { return $true }
+    } catch { }
+  }
+  return $false
+}
+
+# Refuse a destination that would replace the source itself: the same item, an ancestor of it (the destination
+# contains the source), a path inside it, or another name for the same file. Call before anything is removed.
+function Refuse-BosunSelfReplace([string]$source, [string]$destination, [string]$verb) {
+  if ([string]::Equals($source, $destination, [StringComparison]::OrdinalIgnoreCase)) {
+    throw ('an item cannot be ' + $verb + ' onto itself')
+  }
+  $rs = $source
+  $rd = $destination
+  try { $rs = Resolve-BosunFinalPath $source } catch { }
+  try { $rd = Resolve-BosunFinalPath $destination } catch { }
+  if ([string]::Equals($rs, $rd, [StringComparison]::OrdinalIgnoreCase)) { throw 'the destination is the same file as the source' }
+  if (Test-BosunInJail $rd $rs) { throw ('a folder cannot be ' + $verb + ' into itself') }
+  if (Test-BosunInJail $rs $rd) { throw ('the destination contains the item being ' + $verb) }
+  if ((Test-BosunExists $destination) -or (Test-BosunLink $destination)) {
+    if (Test-BosunSameFile $source $destination) { throw 'the destination is the same file as the source' }
+  }
+}
+
+# Rename an existing destination aside in its own folder, so the new item takes its place without the old one being
+# deleted first. Returns the aside path; the caller removes it after success or restores it on failure.
+function Move-BosunDestAside([string]$path) {
+  $dir = Get-BosunParentPath $path
+  $aside = $null
+  for ($i = 1; $i -le 100; $i++) {
+    $candidate = Join-BosunPath $dir ('.bosun-replace.' + [string]$PID + '.' + [string]$i)
+    if (-not (Test-BosunExists $candidate) -and -not (Test-BosunLink $candidate)) { $aside = $candidate; break }
+  }
+  if ($null -eq $aside) { throw 'cannot replace the destination' }
+  Move-BosunPath $path $aside
+  return $aside
+}
+
+function Remove-BosunDestAside([string]$aside, [switch]$ForceReadOnly) {
+  if ($null -eq $aside -or $aside.Length -eq 0) { return }
+  try { Remove-BosunItem $aside -Recursive -ForceReadOnly:$ForceReadOnly } catch { }
+}
+
+function Get-BosunFreeSibling([string]$path, [string]$label) {
+  $dir = Get-BosunParentPath $path
+  $base = Get-BosunLeafName $path
+  $name = $base + ' (' + $label + ')'
+  for ($i = 1; $i -le 1000; $i++) {
+    $candidate = Join-BosunPath $dir $name
+    if (-not (Test-BosunExists $candidate) -and -not (Test-BosunLink $candidate)) { return $candidate }
+    $name = $base + ' (' + $label + ' ' + [string]$i + ')'
+  }
+  return $null
+}
+
+function New-BosunUndoNote([string]$partial, [string]$old) {
+  $parts = New-Object System.Collections.Generic.List[string]
+  if (-not [string]::IsNullOrEmpty($partial)) { [void]$parts.Add('the partial copy was kept at ' + $partial) }
+  if (-not [string]::IsNullOrEmpty($old)) { [void]$parts.Add('the old item was ' + $old) }
+  return ($parts -join '; ')
+}
+
+# A failed move may have copied everything and then failed while removing the source, so the destination is never
+# deleted: it is renamed to a free "(partial)" name when the old item must go back to its name. A failed copy only
+# undoes its destination when an old item was moved aside; with nothing aside, what was copied is left in place.
+function Undo-BosunFailedMove([string]$Destination, [string]$Aside, [switch]$ForceReadOnly) {
+  $partial = $null
+  $old = ''
+  try {
+    $hasDest = ((Test-BosunExists $Destination) -or (Test-BosunLink $Destination))
+    if ($hasDest) {
+      $partial = $Destination
+      if (-not [string]::IsNullOrEmpty($Aside)) {
+        $candidate = Get-BosunFreeSibling $Destination 'partial'
+        if ($null -ne $candidate) {
+          try { Move-BosunPath $Destination $candidate; $partial = $candidate } catch { $partial = $Destination }
+        }
+      }
+    }
+    if (-not [string]::IsNullOrEmpty($Aside)) {
+      if ([string]::IsNullOrEmpty($Destination) -or $partial -eq $Destination) {
+        $old = 'kept at ' + $Aside
+      } else {
+        try { Move-BosunPath $Aside $Destination; $old = 'restored to ' + $Destination }
+        catch { $old = 'kept at ' + $Aside }
+      }
+    }
+  } catch {
+    if (-not [string]::IsNullOrEmpty($Aside)) { $old = 'kept at ' + $Aside }
+    if ($null -eq $partial -and (Test-BosunExists $Destination)) { $partial = $Destination }
+  }
+  return (New-BosunUndoNote $partial $old)
+}
+
+function Undo-BosunFailedCopy([string]$Destination, [string]$Aside, [switch]$ForceReadOnly) {
+  if ([string]::IsNullOrEmpty($Aside)) { return '' }
+  $partial = $null
+  $old = ''
+  try {
+    if ((Test-BosunExists $Destination) -or (Test-BosunLink $Destination)) {
+      try { Remove-BosunItem $Destination -Recursive -ForceReadOnly:$ForceReadOnly } catch { $partial = $Destination }
+    }
+    if ($partial -eq $Destination) {
+      $old = 'kept at ' + $Aside
+    } else {
+      try { Move-BosunPath $Aside $Destination; $old = 'restored to ' + $Destination }
+      catch { $old = 'kept at ' + $Aside }
+    }
+  } catch {
+    $old = 'kept at ' + $Aside
+  }
+  return (New-BosunUndoNote $partial $old)
 }
 
 # A folder a script works in. A link is followed (the target must stay inside the jail) and must be a real folder.
