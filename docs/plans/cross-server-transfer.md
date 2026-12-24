@@ -79,7 +79,7 @@ never imports SSH, the File Manager or the database; tests use in-memory fakes.
 | `openDownload(path, jail?)` | Stream session with the file's bytes, the header size (or `null`), and `abort()`/`done`. Uses the File Manager `download` stream action. |
 | `openUpload(dir, name, declaredSize, conflict, jail?)` | Stream session using the `upload` stream action. The script writes a temp file and renames it; `declaredSize` is the `expected_bytes`/Content-Length value (required on Windows). |
 | `hash(path, jail?)` | `{size, sha256, modified}` re-read from that host's disk. |
-| `mkdir`, `rename`, `stat` | One directory, one rename inside a parent, one stat (`null` when absent). |
+| `mkdir`, `rename`, `stat`, `list` | One directory, one rename inside a parent, one stat (`null` when absent), one readable listing. `stat` lists the parent; when that listing is truncated and the name is not in it, it asks about the exact path through the `hash` dataset instead (success = file, "is a folder" = dir, "symbolic link" = link, a definite "does not exist" = `null`, any other error throws). `list` throws when the directory cannot be read and is used as the positive control for a marker lookup that answered "absent". |
 | `freeSpace(dir, jail?)` | Free bytes on the destination filesystem. |
 | `deleteVerified(base, files[{rel,size,modified,sha256}], dirs[rel], jail?)` | Deletes only the named files after re-reading size, modified time and SHA-256; a missing or different hash is skipped, never deleted on size and time alone. Then removes named empty directories. `''` names `base` itself. Returns `{deleted[], skipped[{rel,reason}], failed[{rel,reason}]}`. Never recursive. |
 | `setMtime?` | Optional. When absent or failing, the result records `mtimeNotPreserved`. |
@@ -159,22 +159,44 @@ Stops both stream sessions and cleans staging. Returns `409 NOT_RUNNING` when th
 
 ### `POST /api/transfers/:id/delete-source`
 
-The explicit manual delete for a finished copy, an un-deleted move, or a cancelled transfer (which keeps
-any verified files it had already copied).
+The explicit manual delete for a finished copy or an un-deleted move.
 
 ```json
 {"confirm": true, "scope": "verified"}
 ```
 
+- Only `verified` is accepted. A job whose `result.verified` is not true is refused with `409 COPY_NOT_VERIFIED`:
+  its staged copies may have been discarded (a cancel, a failed file, a lost worker or a failed rename), so no
+  source file of it is known to exist at the destination. This also protects records stored before the engine
+  cleared `verifiedRels` when it discarded a staging folder.
 - `verified`: only files whose three hashes agreed (recorded in `result.verifiedRels` and
-  `result.verifiedHashes`). Empty manifest directories may be removed; unverified files keep their folder.
-  The manual delete passes the recorded hash, so the script re-checks the content once more before each unlink.
-- `all`: allowed only for a `failed` job whose copy failed verification. Requires
-  `{"confirm": true, "scope": "all", "acknowledge": "unverified"}`. It still deletes only manifest items
-  one by one through `deleteVerified`, never recursively. It is audited on both servers with a loud
-  warning flag.
+  `result.verifiedHashes`). The destination is read once with a `tree` call on `result.destinationRoot`; a file is
+  named only when its kind is `file`, its size matches, and either its modified time matches the manifest or its
+  content hash matches the recorded hash. A file whose copy is missing, is not a regular file, has a different size,
+  content or hash, or could not be checked is skipped, never deleted. A truncated or unreadable tree covers only the
+  entries it returned; files it does not cover are skipped. An expected destination directory that is now a link,
+  a file, unreadable or missing skips its files. Empty manifest directories may be removed; unverified files keep
+  their folder. The manual delete passes the recorded hash, so the script re-checks the content once more before each
+  unlink.
+- Two server entries can reach one storage. Before any source item is named (the manual delete and the automatic
+  move delete), a uniquely named marker file is written in the destination directory and looked up by its exact path
+  through the source port (the `hash` dataset, never a listing, which a large folder can truncate). A visible marker
+  proves both names reach one directory; when the item names are equal too, the source is the copy itself, so it is
+  skipped with a "same file" reason and `sourceKept` stays true. For a single file the probe compares its parent
+  directories; for a folder it compares the source root with `destinationRoot` once, because the destination tree
+  check has proved every accepted destination subfolder is a real directory under that root (and the automatic move
+  delete has just created that tree). Probing every subfolder would cost one upload, hash and delete each and take
+  hours on a large tree. Every marker is removed. A marker that cannot be written or removed, or a probe error,
+  refuses the delete (`409 SAME_STORAGE_UNKNOWN`; a move keeps its source): nothing is deleted without a successful
+  probe. This is checked live, so old records are covered too.
+- The service-account retry deletes with a stronger account than the one that ran the probe. A marker-absent answer is
+  therefore trusted only after listing the probed source directory succeeds; a source folder that is already gone must
+  be shown absent from a listable parent, and every other error refuses with `409 SAME_STORAGE_UNKNOWN` and deletes
+  nothing. The normal account and the automatic move keep the cheaper probe.
+- The old `all` scope, which deleted unverified source items after an acknowledgement, was removed. Sending it
+  is refused with `400 SCOPE_ALL_REFUSED`.
 
-Both scopes need `files.delete` on the source. The response is
+The verified scope needs `files.delete` on the source. The response is
 `{deleted[], skipped[], failed[], sourceKept}`.
 
 ## Database

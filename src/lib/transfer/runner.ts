@@ -8,6 +8,7 @@ import { loadTransferLimits } from './limits';
 import { newTransferResult, runTransferEngine } from './engine';
 import { createFilesTransferPort } from './adapter';
 import { isAlreadyGoneReason } from './delete-reasons';
+import { SAME_FILE_REASON, SAME_FOLDER_REASON, SameStorageProbe, type SameStorageItems } from './same-storage';
 import { ACTIVE_TRANSFER_STATUSES, nodeName, transferStore, type TransferStore } from './store';
 import type { DeleteSourceAccount, TransferFileRef, TransferJobRecord, TransferLimits, TransferManifest, TransferPort, TransferProgress, TransferResult } from './types';
 
@@ -314,10 +315,121 @@ function remainingFailureMessage(result: TransferResult): string {
   return `Failed: the source could not be fully deleted; ${left} item${left === 1 ? ' is' : 's are'} still there`;
 }
 
+interface DestinationCheck {
+  files: TransferFileRef[];
+  dirs: string[];
+  skipped: Array<{ rel: string; reason: string }>;
+}
+
+const parentRel = (rel: string): string => {
+  const cut = rel.lastIndexOf('/');
+  return cut < 0 ? '' : rel.slice(0, cut);
+};
+
 /**
- * The explicit manual delete for a finished copy or an un-deleted move. `verified` touches only files whose three hashes
- * agreed; `all` is for a job whose copy failed verification, needs an explicit acknowledgement, and still deletes only
- * manifest items one by one through `deleteVerified` (never recursively).
+ * One `tree` call proves the destination still holds the verified copy. The tree is also what makes the source-delete
+ * probe cheap: every accepted file is a real file under `destinationRoot`, and every accepted folder is a real folder
+ * there, so the probe only has to compare the two roots (or a single file's parents). A truncated or unreadable tree
+ * only covers the entries it returned; a file it does not cover is skipped, never deleted.
+ */
+async function checkDestination(
+  destination: TransferPort,
+  destinationRoot: string,
+  jail: string | undefined,
+  manifestKind: 'file' | 'dir',
+  files: TransferFileRef[],
+  dirs: string[],
+  verifiedHashes: Record<string, string>,
+): Promise<DestinationCheck> {
+  const skipped: Array<{ rel: string; reason: string }> = [];
+  let tree: TransferManifest;
+  try {
+    tree = await destination.tree(destinationRoot, jail);
+  } catch (err) {
+    const reason = `the destination could not be checked: ${err instanceof Error ? err.message : String(err)}`;
+    return {
+      files: [],
+      dirs: [],
+      skipped: [...files.map(file => ({ rel: file.rel, reason })), ...dirs.map(rel => ({ rel, reason }))],
+    };
+  }
+
+  const entries = new Map<string, TransferManifest['entries'][number]>();
+  for (const entry of tree.entries) entries.set(entry.rel, entry);
+
+  const truncatedFolder = 'the destination listing was truncated before this folder';
+  const truncatedFile = 'the destination listing was truncated before this file';
+  const missingFolder = 'the destination folder is no longer at the destination';
+  const notFolder = 'the destination folder is no longer a folder at the destination';
+  const unreadableFolder = 'the destination folder could not be read at the destination';
+  const dirReason = new Map<string, string>();
+  if (manifestKind === 'dir') {
+    const root = entries.get('');
+    if (tree.kind !== 'dir' || (root && root.kind !== 'dir')) dirReason.set('', 'the destination is no longer a folder');
+    else if (root?.unreadable) dirReason.set('', unreadableFolder);
+  }
+  for (const rel of [...dirs].sort((a, b) => depthOf(a) - depthOf(b))) {
+    if (rel === '') continue;
+    const inherited = dirReason.get(parentRel(rel));
+    if (inherited) { dirReason.set(rel, inherited); continue; }
+    const entry = entries.get(rel);
+    if (!entry) { dirReason.set(rel, tree.truncated ? truncatedFolder : missingFolder); continue; }
+    if (entry.kind !== 'dir') { dirReason.set(rel, notFolder); continue; }
+    if (entry.unreadable) { dirReason.set(rel, unreadableFolder); continue; }
+  }
+  for (const rel of dirs) {
+    const reason = dirReason.get(rel);
+    if (reason) skipped.push({ rel, reason });
+  }
+
+  const accepted: TransferFileRef[] = [];
+  for (const file of files) {
+    const parentReason = manifestKind === 'dir' ? dirReason.get(parentRel(file.rel)) : undefined;
+    if (parentReason) { skipped.push({ rel: file.rel, reason: parentReason }); continue; }
+    const entry = entries.get(file.rel);
+    if (!entry) {
+      skipped.push({ rel: file.rel, reason: tree.truncated ? truncatedFile : 'the verified copy is no longer at the destination' });
+      continue;
+    }
+    if (entry.kind !== 'file') {
+      skipped.push({ rel: file.rel, reason: 'the verified copy is no longer a regular file at the destination' });
+      continue;
+    }
+    if (entry.size !== file.size) {
+      skipped.push({ rel: file.rel, reason: 'the destination copy no longer has the verified size' });
+      continue;
+    }
+    if (entry.modified === file.modified) { accepted.push(file); continue; }
+    const expected = file.sha256 ?? verifiedHashes[file.rel];
+    if (!expected) {
+      skipped.push({ rel: file.rel, reason: 'the verified content hash is missing, so the destination copy could not be checked' });
+      continue;
+    }
+    try {
+      const hash = await destination.hash(destination.join(destinationRoot, file.rel), jail);
+      if (hash.size !== file.size) {
+        skipped.push({ rel: file.rel, reason: 'the destination copy no longer has the verified size' });
+      } else if (hash.sha256 !== expected) {
+        skipped.push({ rel: file.rel, reason: 'the destination copy no longer has the verified content' });
+      } else {
+        accepted.push(file);
+      }
+    } catch (err) {
+      skipped.push({ rel: file.rel, reason: `the destination copy could not be checked: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+
+  return {
+    files: accepted,
+    dirs: dirs.filter(rel => !dirReason.has(rel)),
+    skipped,
+  };
+}
+
+/**
+ * The explicit manual delete for a finished copy or an un-deleted move. Only a verified copy may have its source deleted:
+ * the scope is always `verified`, and `result.verified` must be true. An unverified job is refused, because the copies it
+ * names may have been discarded and no file of it is known to exist at the destination.
  */
 export async function deleteTransferSource(
   id: string,
@@ -325,9 +437,9 @@ export async function deleteTransferSource(
 ): Promise<DeleteSourceResult> {
   const deps: TransferRunnerDeps = { ...defaults, ...opts.deps };
   const account: DeleteSourceAccount = opts.account ?? 'widget';
-  // The admin retry only ever runs the verified path: unverified source items are never deleted as the service account.
-  if (account === 'service' && opts.scope !== 'verified') {
-    throw new DeleteSourceError('The admin account may only delete verified items; use the "verified" scope', 400, 'SCOPE_ALL_REFUSED');
+  // Unverified source items are never deleted, as any account: the "all" scope was removed for that reason.
+  if (opts.scope !== 'verified') {
+    throw new DeleteSourceError('Source items are never deleted without a verified copy; the "all" scope is not available', 400, 'SCOPE_ALL_REFUSED');
   }
   const record = await deps.store.get(id);
   if (!record) throw new DeleteSourceError('Transfer not found', 404, 'NOT_FOUND');
@@ -337,54 +449,94 @@ export async function deleteTransferSource(
   const manifest: TransferManifest | null = record.manifest;
   const result = record.result ?? newTransferResult(record);
   if (!manifest) throw new DeleteSourceError('The transfer has no manifest to delete from', 409, 'NO_MANIFEST');
+  // Stored results from before the staging fix can name files whose copies were discarded. A record that is not verified
+  // may therefore not be trusted, whatever its verifiedRels says.
+  if (!result.verified) {
+    throw new DeleteSourceError('The copy was not verified, so no source file may be deleted; the original stays', 409, 'COPY_NOT_VERIFIED');
+  }
 
   const port = await deps.createPort(record.from.serverId);
-  const allFiles: TransferFileRef[] = [];
-  for (const entry of manifest.entries.filter(e => e.kind === 'file')) {
-    let sha256: string | undefined = (result.verifiedHashes ?? {})[entry.rel];
-    // The all scope is for unverified files; the current content is read once before the script re-reads it right
-    // before the unlink. The verified scope only uses the hash the copy actually verified.
-    if (opts.scope === 'all' && !sha256) {
-      try {
-        const path = entry.rel ? port.join(record.from.path, entry.rel) : record.from.path;
-        sha256 = (await port.hash(path, record.from.jail)).sha256;
-      } catch {
-        sha256 = undefined;
-      }
-    }
-    allFiles.push({ rel: entry.rel, size: entry.size, modified: entry.modified, sha256 });
-  }
+  const allFiles: TransferFileRef[] = manifest.entries.filter(e => e.kind === 'file').map(entry => ({
+    rel: entry.rel,
+    size: entry.size,
+    modified: entry.modified,
+    sha256: (result.verifiedHashes ?? {})[entry.rel],
+  }));
   const allDirs = manifest.kind === 'dir'
     ? ['', ...manifest.entries.filter(e => e.kind === 'dir').map(e => e.rel)]
     : [];
-  let files = allFiles;
-  const dirs = deepestFirst(allDirs);
-  if (opts.scope === 'verified') {
-    const verified = new Set(result.verifiedRels ?? []);
-    files = allFiles.filter(file => verified.has(file.rel));
-    if (!files.length) {
-      throw new DeleteSourceError('This transfer has no verified items to delete', 409, 'NO_VERIFIED_ITEMS');
-    }
-  } else if (result.verified) {
-    throw new DeleteSourceError('The copy was verified, so the "all" scope is not allowed; use "verified"', 400, 'SCOPE_ALL_REFUSED');
+  let dirs = deepestFirst(allDirs);
+  const verified = new Set(result.verifiedRels ?? []);
+  let files = allFiles.filter(file => verified.has(file.rel));
+  if (!files.length) {
+    throw new DeleteSourceError('This transfer has no verified items to delete', 409, 'NO_VERIFIED_ITEMS');
   }
 
-  let deleted: string[];
-  let skipped: Array<{ rel: string; reason: string }>;
-  let failed: Array<{ rel: string; reason: string }>;
+  // The source may only go while its verified copy is in place. A file whose destination counterpart is missing or has a
+  // different size is skipped, not deleted; an unreachable destination refuses the whole delete.
+  const destinationRoot = result.destinationRoot;
+  if (!destinationRoot) {
+    throw new DeleteSourceError('The verified copy has no recorded destination, so no source file may be deleted', 409, 'NO_DESTINATION');
+  }
+  let destination: TransferPort;
   try {
-    const outcome = await port.deleteVerified(record.from.path, files, dirs, record.from.jail, { account });
-    deleted = outcome.deleted;
-    skipped = outcome.skipped;
-    failed = outcome.failed;
+    destination = await deps.createPort(record.to.serverId);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const details = detailsOf({ job: id, scope: opts.scope, account, warning: opts.scope === 'all', error: message.slice(0, 300) });
-    await Promise.all([
-      deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.from.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
-      deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.to.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
-    ]);
-    throw err;
+    throw new DeleteSourceError(`The destination could not be checked, so no source file was deleted (${err instanceof Error ? err.message : String(err)})`, 502, 'DESTINATION_UNREACHABLE');
+  }
+  const checked = await checkDestination(
+    destination, destinationRoot, record.to.jail, manifest.kind, files, dirs, result.verifiedHashes ?? {},
+  );
+  const preSkipped = checked.skipped;
+  files = checked.files;
+  dirs = checked.dirs;
+
+  // The destination may be the source itself (two server entries, one storage). Nothing recorded at transfer time can
+  // prove otherwise, so probe the live directories before naming a source item.
+  const requestedFiles = files;
+  const requestedDirs = dirs;
+  const probe = new SameStorageProbe({
+    source: port, destination, sourceJail: record.from.jail, destinationJail: record.to.jail,
+    // The service account deletes, but the probe reads as the widget account. An "absent" marker from a folder the
+    // widget account cannot enter is not proof of different storage, so require a readable listing first.
+    listControl: account === 'service',
+  });
+  let same: SameStorageItems = { files: new Set(), dirs: new Set() };
+  if (requestedFiles.length || requestedDirs.length) {
+    try {
+      same = await probe.findSameItems(record.from.path, destinationRoot, requestedFiles, requestedDirs, manifest.kind);
+    } catch (err) {
+      throw new DeleteSourceError(
+        `The source and the destination could not be proven different, so no source file was deleted (${err instanceof Error ? err.message : String(err)})`,
+        409, 'SAME_STORAGE_UNKNOWN',
+      );
+    }
+  }
+  const sameSkipped = [
+    ...Array.from(same.files, rel => ({ rel, reason: SAME_FILE_REASON })),
+    ...Array.from(same.dirs, rel => ({ rel, reason: SAME_FOLDER_REASON })),
+  ];
+  files = requestedFiles.filter(file => !same.files.has(file.rel));
+  dirs = requestedDirs.filter(rel => !same.dirs.has(rel));
+
+  let deleted: string[] = [];
+  let skipped: Array<{ rel: string; reason: string }> = [...preSkipped, ...sameSkipped];
+  let failed: Array<{ rel: string; reason: string }> = [];
+  if (files.length || dirs.length) {
+    try {
+      const outcome = await port.deleteVerified(record.from.path, files, dirs, record.from.jail, { account });
+      deleted = outcome.deleted;
+      skipped = [...skipped, ...outcome.skipped];
+      failed = outcome.failed;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const details = detailsOf({ job: id, scope: opts.scope, account, error: message.slice(0, 300) });
+      await Promise.all([
+        deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.from.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
+        deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.to.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
+      ]);
+      throw err;
+    }
   }
 
   const allRequested = files.length === allFiles.length && dirs.length === allDirs.length;
@@ -397,8 +549,8 @@ export async function deleteTransferSource(
   const complete = !failed.length && !stillThere.length && deleted.length + skipped.length + failed.length === files.length + dirs.length;
   const sourceKept = !(allRequested && complete);
   // A retry replaces this attempt's entries for the items it named, so a file it has just deleted never stays listed as
-  // "not deleted" from the attempt before.
-  const attempted = new Set([...files.map(file => file.rel), ...dirs]);
+  // "not deleted" from the attempt before. A file skipped because its destination copy is gone counts as named too.
+  const attempted = new Set([...requestedFiles.map(file => file.rel), ...preSkipped.map(item => item.rel), ...requestedDirs]);
   const reconciled = reconcileDelete({
     result, attempted, gone, alreadyGone, failed, sourceKept, account, mode: record.mode, allFiles,
   });
@@ -409,9 +561,7 @@ export async function deleteTransferSource(
     deleteFailed: [...(result.deleteFailed ?? []).filter(item => !attempted.has(item.rel)), ...failed],
     sourceKept,
     manualDelete: { scope: opts.scope, account, deleted, skipped, failed, at: deps.now(), ...(reconciled.serviceFailed.length ? { serviceFailed: reconciled.serviceFailed } : {}) },
-    warnings: opts.scope === 'all'
-      ? [...reconciled.result.warnings, 'A manual delete of unverified source items was acknowledged by the caller']
-      : reconciled.result.warnings,
+    warnings: reconciled.result.warnings,
   };
   // A job whose copy failed is never turned into a success, and a cancelled job keeps its status.
   let status: 'done' | 'failed' | 'cancelled' = record.status === 'cancelled' ? 'cancelled' : record.status === 'done' ? 'done' : 'failed';
@@ -424,7 +574,7 @@ export async function deleteTransferSource(
   }
   await deps.store.setOutcome(id, status, updated, message, deps.now());
   const details = detailsOf({
-    job: id, scope: opts.scope, account, warning: opts.scope === 'all', deleted: deleted.slice(0, 200),
+    job: id, scope: opts.scope, account, deleted: deleted.slice(0, 200),
     skipped: skipped.length, failed: failed.length, sourceKept,
   });
   const auditStatus = failed.length ? 'failure' : 'success';

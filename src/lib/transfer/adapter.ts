@@ -14,6 +14,7 @@ import { loadDataset, loadServer, loadWidgetSpec, prepareScriptAction, runScript
 import { prepareStreamAction, parseStreamError, parseStreamHeader, MAX_HEADER_BYTES, streamErrorStatus } from '@/lib/widgets/runtime/stream';
 import { openStreamSession } from '@/lib/ssh/stream';
 import { findAdapter } from '@/lib/os/registry';
+import { absentMessage } from './absent';
 import { loadTransferLimits } from './limits';
 import { FILES_PACKAGE_ID } from './files-package';
 import type {
@@ -95,13 +96,6 @@ export function datasetError(data: unknown): string | null {
   if (typeof error !== 'string') return null;
   const message = error.trim();
   return message ? message.slice(0, 500) : null;
-}
-
-/** A message that says the item (or its parent) is not there, as opposed to a refusal to look at it. */
-function absentMessage(message: string): boolean {
-  // A broken jail is a misconfiguration, not a missing item, even though the wording contains "does not exist".
-  if (/allowed folder/i.test(message)) return false;
-  return /does not exist|not a folder|no such file|cannot find|not found|ENOENT/i.test(message);
 }
 
 /** The tree script names each item with rel_b64, so a newline or a non-UTF-8 byte cannot break the JSON. */
@@ -301,6 +295,10 @@ class FilesTransferPort implements TransferPort {
     return parseHashResult(raw);
   }
 
+  async list(path: string, jail?: string): Promise<void> {
+    await this.readJson('list', { path, ...jailArg(jail) });
+  }
+
   async stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
     const parent = this.dirName(path);
     const name = this.baseName(path);
@@ -327,7 +325,27 @@ class FilesTransferPort implements TransferPort {
         return { kind: asKind(row.kind), size: Math.max(0, asNumber(row.size)), modified: asNumber(row.modified) };
       }
     }
+    // The listing is capped (6000 entries or the output budget). A missing name in a truncated listing may simply be
+    // past the cap, so never answer "absent" from it: ask about the exact path instead. The hash dataset already exists
+    // in File Manager 1.6.2 and reads one path, so no new script is needed.
+    if (data.truncated === true) return this.statDirect(path, jail);
     return null;
+  }
+
+  /** One direct lookup, for a name a truncated listing did not cover. Success is a regular file; a folder, a link and a
+   * definite absence are distinct answers, and anything else stays an error. */
+  private async statDirect(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
+    try {
+      const hash = await this.hash(path, jail);
+      return { kind: 'file', size: hash.size, modified: hash.modified };
+    } catch (err) {
+      if (err instanceof TransferPortError) {
+        if (/symbolic link|is a link|junction/i.test(err.message)) return { kind: 'link', size: 0, modified: 0 };
+        if (/is a folder|is a directory/i.test(err.message)) return { kind: 'dir', size: 0, modified: 0 };
+        if (absentMessage(err.message)) return null;
+      }
+      throw err;
+    }
   }
 
   async freeSpace(dir: string, jail?: string): Promise<number> {

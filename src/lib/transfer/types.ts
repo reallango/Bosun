@@ -121,6 +121,12 @@ export interface TransferPort {
   rename(from: string, to: string, jail?: string): Promise<void>;
   /** Stat one item, or null when it does not exist. */
   stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null>;
+  /**
+   * List one directory and throw when it cannot be read. The contents are not used; this is a positive control for a
+   * marker lookup that answered "absent", so an account that cannot enter the folder is not mistaken for a different
+   * storage location. A truncated listing still proves the folder is readable.
+   */
+  list(path: string, jail?: string): Promise<void>;
   /** Free bytes on the filesystem holding `dir`. */
   freeSpace(dir: string, jail?: string): Promise<number>;
   /**

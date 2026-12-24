@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
 import { runTransferEngine } from './engine';
 import { deferred, FakePort, type FakePortOptions } from './testing/fake-port';
+import { oneStorage, preserveOverwriteMtime } from './testing/fake-same-storage';
 import { DEFAULT_TRANSFER_LIMITS, type TransferLimits, type TransferRequest, type TransferResult } from './types';
 
 const LIMITS: TransferLimits = { ...DEFAULT_TRANSFER_LIMITS, maxBytes: 1_000_000, maxFiles: 1000, maxFileBytes: 1_000_000, streams: 2 };
@@ -84,6 +85,23 @@ describe('cross-server transfer engine', () => {
     expect(outcome.result.sourceKept).toBe(false);
     expect(file(destination, '/dest/a.txt')).toBe('move me');
     expect(source.nodes.has('/data/a.txt')).toBe(false);
+  });
+
+  it('keeps the source when a move reaches its own storage through a second server entry', async () => {
+    const { source, destination } = pair({ initial: { '/home/u/s': { kind: 'dir' }, '/home/u/s/b.txt': 'payload' } });
+    oneStorage(source, destination);
+    preserveOverwriteMtime(destination);
+    const outcome = await run(source, destination, {
+      mode: 'move', conflict: 'overwrite',
+      from: { serverId: 'source', path: '/home/u/s/b.txt' },
+      to: { serverId: 'destination', dir: '/home/u/s' },
+    });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(outcome.result.sourceKept).toBe(true);
+    expect(outcome.result.moved).toBe(0);
+    expect(source.nodes.get('/home/u/s/b.txt')?.data.toString()).toBe('payload');
+    expect(Array.from(destination.nodes.keys()).filter(key => key.includes('.bosun-same-storage-'))).toEqual([]);
   });
 
   it('moves a folder and removes it only when every item was verified and deleted', async () => {
@@ -205,6 +223,46 @@ describe('cross-server transfer engine', () => {
     expect(destination.nodes.has('/dest/data')).toBe(false);
     const staging = Array.from(destination.nodes.keys()).filter(key => key.includes('.bosun-transfer-'));
     expect(staging).toEqual([]);
+  });
+
+  it('does not claim a staged file as verified when a folder copy is cancelled', async () => {
+    const { source, destination } = pair({
+      initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a', '/data/b.txt': 'bb', '/data/c.txt': 'ccc' }, downloadDelayMs: 25,
+    }, { initial: { '/dest': { kind: 'dir' } } });
+    const controller = new AbortController();
+    const outcome = await run(source, destination, {}, {
+      signal: controller.signal,
+      limits: { ...LIMITS, streams: 1 },
+      onProgress: progress => { if (progress.filesDone === 1) controller.abort(); },
+    });
+    expect(outcome.status).toBe('cancelled');
+    expect(outcome.result.verified).toBe(false);
+    expect(outcome.result.verifiedRels).toEqual([]);
+    expect(outcome.result.verifiedHashes).toEqual({});
+    expect(destination.nodes.has('/dest/data')).toBe(false);
+  });
+
+  it('does not claim the staged files as verified when one file of a folder copy fails', async () => {
+    const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a', '/data/b.txt': 'bb' } }, { initial: { '/dest': { kind: 'dir' } }, corruptUpload: ['b.txt'] });
+    const outcome = await run(source, destination);
+    expect(outcome.status).toBe('failed');
+    expect(outcome.result.copied).toBe(1);
+    expect(outcome.result.verified).toBe(false);
+    expect(outcome.result.verifiedRels).toEqual([]);
+    expect(outcome.result.verifiedHashes).toEqual({});
+    expect(destination.nodes.has('/dest/data')).toBe(false);
+  });
+
+  it('does not claim the staged files as verified when the final rename fails', async () => {
+    const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a', '/data/b.txt': 'bb' } }, {
+      initial: { '/dest': { kind: 'dir' } }, fail: { rename: ['.bosun-transfer-job-1'] },
+    });
+    const outcome = await run(source, destination);
+    expect(outcome.status).toBe('failed');
+    expect(outcome.result.verified).toBe(false);
+    expect(outcome.result.verifiedRels).toEqual([]);
+    expect(outcome.result.verifiedHashes).toEqual({});
+    expect(destination.nodes.has('/dest/data')).toBe(false);
   });
 
   it('cancels during verification and removes the finished destination file', async () => {
