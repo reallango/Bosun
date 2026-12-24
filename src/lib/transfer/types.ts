@@ -117,8 +117,16 @@ export interface TransferPort {
   hash(path: string, jail?: string): Promise<{ size: number; sha256: string; modified: number }>;
   /** Create one directory. The parent must exist. */
   mkdir(path: string, jail?: string): Promise<void>;
-  /** Rename an item inside its current parent. The destination must not exist. */
-  rename(from: string, to: string, jail?: string): Promise<void>;
+  /**
+   * Rename an item inside its current parent. The destination must not exist, except with `opts.replace`, which
+   * atomically replaces one existing regular file (the final step of an overwrite, after the copy verified).
+   */
+  rename(from: string, to: string, jail?: string, opts?: { replace?: boolean }): Promise<void>;
+  /**
+   * Optional: called during preflight when an existing file would be replaced. A port whose host package cannot do that
+   * throws a `TransferPreflightError`, so the transfer is refused before any byte moves instead of after the copy.
+   */
+  assertCanReplace?(): void;
   /** Stat one item, or null when it does not exist. */
   stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null>;
   /**
@@ -167,6 +175,8 @@ export interface TransferIssue {
   rel: string;
   reason: string;
   stage?: 'copy' | 'verify' | 'delete';
+  /** A machine-readable reason when the cause is a known condition, e.g. `PACKAGE_OUTDATED`. */
+  code?: string;
 }
 
 /**
@@ -312,9 +322,12 @@ export class TransferFileError extends Error {
 /** A problem found before any byte moved. The whole request is refused. */
 export class TransferPreflightError extends Error {
   problems: string[];
-  constructor(problems: string[]) {
+  /** A machine-readable reason for a refusal the person can fix, e.g. `PACKAGE_OUTDATED`. */
+  code?: string;
+  constructor(problems: string[], code?: string) {
     super(problems.join('; ') || 'The transfer cannot start');
     this.name = 'TransferPreflightError';
     this.problems = problems;
+    this.code = code;
   }
 }

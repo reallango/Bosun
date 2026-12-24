@@ -45,7 +45,7 @@ export interface FakePortOptions {
   downloadDelayMs?: number;
   initial?: Record<string, FakeInitial>;
   fail?: Partial<Record<'tree' | 'download' | 'upload' | 'hash' | 'mkdir' | 'rename' | 'stat' | 'freeSpace' | 'delete', string[] | boolean>>;
-  fatal?: Partial<Record<'download' | 'upload' | 'hash', string[]>>;
+  fatal?: Partial<Record<'download' | 'upload' | 'hash', string[] | boolean>>;
   downloadErrorAt?: Record<string, number>;
   uploadErrorAt?: Record<string, number>;
   uploadError?: Record<string, string>;
@@ -64,6 +64,10 @@ export interface FakePortOptions {
   /** Absolute folder paths that `list` refuses, like a folder the account cannot enter. */
   unlistableDirs?: string[];
   gates?: Partial<Record<'openDownload' | 'openUpload' | 'hash' | 'deleteVerified' | 'rename' | 'mkdir', Deferred>>;
+  /** A tree shared with another port: two server entries that reach one storage. */
+  store?: Map<string, FakeNode>;
+  /** A rename that takes effect and then reports an error, like a lost answer after the host replaced the file. */
+  renameAfterApplyError?: string[] | boolean;
 }
 
 function toKey(path: string): string {
@@ -86,7 +90,7 @@ export class FakePort implements TransferPort {
   readonly caseInsensitive: boolean;
   readonly separator: '/' | '\\';
   readonly maxPathLength: number;
-  readonly nodes = new Map<string, FakeNode>();
+  readonly nodes: Map<string, FakeNode>;
   readonly calls = {
     tree: 0, openDownload: 0, openUpload: 0, hash: 0, mkdir: 0, rename: 0, stat: 0, list: 0, freeSpace: 0, deleteVerified: 0, setMtime: 0,
   };
@@ -108,6 +112,7 @@ export class FakePort implements TransferPort {
     this.caseInsensitive = opts.caseInsensitive ?? this.family === 'powershell';
     this.separator = opts.separator ?? (this.family === 'powershell' ? '\\' : '/');
     this.maxPathLength = opts.maxPathLength ?? (this.family === 'powershell' ? 260 : 4096);
+    this.nodes = opts.store ?? new Map<string, FakeNode>();
     for (const [path, value] of Object.entries(opts.initial ?? {})) {
       if (typeof value === 'string' || Buffer.isBuffer(value)) this.addFile(path, value);
       else if (value.kind === 'dir') this.addDir(path, value.modified);
@@ -195,6 +200,14 @@ export class FakePort implements TransferPort {
     return value.includes(key) || value.includes(key.split('/').pop() ?? '');
   }
 
+  private fatalAt(kind: keyof NonNullable<FakePortOptions['fatal']>, path: string): boolean {
+    const value = this.opts.fatal?.[kind];
+    if (value === true) return true;
+    if (!Array.isArray(value)) return false;
+    const key = toKey(path);
+    return value.includes(key) || value.includes(key.split('/').pop() ?? '');
+  }
+
   private async gate(name: keyof NonNullable<FakePortOptions['gates']>): Promise<void> {
     const gate = this.opts.gates?.[name];
     if (gate) await gate.promise;
@@ -247,7 +260,7 @@ export class FakePort implements TransferPort {
     const key = this.findKey(path);
     if (!key) throw new Error('not found');
     if (this.fail('download', key)) throw new Error('download failed');
-    if (this.opts.fatal?.download?.includes(key) || this.opts.fatal?.download?.includes(key.split('/').pop() ?? '')) throw new TransferFatalError('the SSH connection was lost');
+    if (this.fatalAt('download', key)) throw new TransferFatalError('the SSH connection was lost');
     const node = this.nodes.get(key)!;
     if (node.kind !== 'file') throw new Error('not a file');
     this.downloads.push(key);
@@ -296,7 +309,7 @@ export class FakePort implements TransferPort {
     const dirKey = this.findKey(dir);
     if (!dirKey || this.nodes.get(dirKey)?.kind !== 'dir') throw new Error('the destination folder does not exist');
     if (this.fail('upload', `${dirKey}/${name}`)) throw new Error('upload failed');
-    if (this.opts.fatal?.upload?.includes(`${dirKey}/${name}`) || this.opts.fatal?.upload?.includes(name)) throw new TransferFatalError('the SSH connection was lost');
+    if (this.fatalAt('upload', `${dirKey}/${name}`) || this.fatalAt('upload', name)) throw new TransferFatalError('the SSH connection was lost');
     this.uploads.push({ dir: dirKey, name, conflict });
     let finalName = name;
     const existing = this.findKey(`${dirKey}/${name}`);
@@ -380,7 +393,7 @@ export class FakePort implements TransferPort {
     const key = this.findKey(path);
     if (!key) throw new Error('the path does not exist');
     if (this.fail('hash', key)) throw new Error('hash failed');
-    if (this.opts.fatal?.hash?.includes(key) || this.opts.fatal?.hash?.includes(key.split('/').pop() ?? '')) throw new TransferFatalError('the SSH connection was lost');
+    if (this.fatalAt('hash', key)) throw new TransferFatalError('the SSH connection was lost');
     this.hashes.push(key);
     const node = this.nodes.get(key)!;
     return { size: node.data.length, sha256: createHash('sha256').update(node.data).digest('hex'), modified: node.modified };
@@ -396,14 +409,19 @@ export class FakePort implements TransferPort {
     this.nodes.set(key, { kind: 'dir', data: Buffer.alloc(0), modified: Math.floor(Date.now() / 1000) });
   }
 
-  async rename(from: string, to: string): Promise<void> {
+  async rename(from: string, to: string, _jail?: string, opts?: { replace?: boolean }): Promise<void> {
     this.calls.rename += 1;
     await this.gate('rename');
     const fromKey = this.findKey(from);
     if (!fromKey) throw new Error('not found');
     if (this.fail('rename', fromKey)) throw new Error('rename failed');
     const toKeyValue = toKey(to);
-    if (this.findKey(toKeyValue)) throw new Error('the destination already exists');
+    const existing = this.findKey(toKeyValue);
+    if (existing) {
+      if (!opts?.replace) throw new Error('the destination already exists');
+      if (this.nodes.get(existing)!.kind !== 'file') throw new Error('only a regular file can be replaced');
+      this.nodes.delete(existing);
+    }
     const node = this.nodes.get(fromKey)!;
     this.nodes.delete(fromKey);
     this.nodes.set(toKeyValue, node);
@@ -417,6 +435,10 @@ export class FakePort implements TransferPort {
       }
     }
     this.renames.push({ from: fromKey, to: toKeyValue });
+    const lost = this.opts.renameAfterApplyError;
+    if (lost === true || (Array.isArray(lost) && (lost.includes(fromKey) || lost.includes(fromKey.split('/').pop() ?? '')))) {
+      throw new Error('the rename answer was lost');
+    }
   }
 
   async list(path: string): Promise<void> {

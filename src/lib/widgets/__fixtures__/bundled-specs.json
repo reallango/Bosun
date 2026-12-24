@@ -11098,6 +11098,10 @@
                   "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
                 "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -14583,6 +14587,10 @@
                   "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
                 "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
               }
             }
           },

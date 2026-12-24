@@ -455,6 +455,30 @@ BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/rename.sh" > "$OUT/rename-exists.json" 2> "$OUT/rename-exists.err"; check rename-exists 1 $?
 unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
 
+# rename with overwrite replaces one regular file (the engine's last step of an overwrite) and keeps its mode
+printf 'new\n' > "$ROOT/replace-src"
+printf 'old\n' > "$ROOT/replace-dest"
+chmod 640 "$ROOT/replace-dest"
+BOSUN_PARAM_path="$ROOT/replace-src"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="replace-dest"; export BOSUN_PARAM_to
+BOSUN_PARAM_overwrite=true; export BOSUN_PARAM_overwrite
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/rename.sh" > "$OUT/rename-overwrite.json" 2> "$OUT/rename-overwrite.err"; check rename-overwrite 0 $?
+[ "$(cat "$ROOT/replace-dest")" = new ] || fail_now 'rename overwrite did not replace the content'
+[ "$(stat -c '%a' "$ROOT/replace-dest" 2>/dev/null || stat -f '%Lp' "$ROOT/replace-dest")" = 640 ] || fail_now 'rename overwrite did not keep the replaced mode'
+[ ! -e "$ROOT/replace-src" ] || fail_now 'rename overwrite left the source name'
+mkdir "$ROOT/replace-dir"
+BOSUN_PARAM_path="$ROOT/replace-dest"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="replace-dir"; export BOSUN_PARAM_to
+run_sh "$BIN/rename.sh" > "$OUT/rename-overwrite-dir.json" 2> "$OUT/rename-overwrite-dir.err"; check rename-overwrite-dir 1 $?
+grep -q 'only a regular file can be replaced' "$OUT/rename-overwrite-dir.err" || fail_now 'rename overwrite folder message'
+ln -s "$ROOT/keep" "$ROOT/replace-link"
+BOSUN_PARAM_path="$ROOT/replace-dest"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="replace-link"; export BOSUN_PARAM_to
+run_sh "$BIN/rename.sh" > "$OUT/rename-overwrite-link.json" 2> "$OUT/rename-overwrite-link.err"; check rename-overwrite-link 1 $?
+[ -L "$ROOT/replace-link" ] && [ "$(cat "$ROOT/keep")" = keep ] || fail_now 'rename overwrite replaced a symlink'
+unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_overwrite BOSUN_PARAM_jail
+
 # a folder cannot be copied into itself
 mkdir "$ROOT/self"
 BOSUN_PARAM_paths="$ROOT/self"; export BOSUN_PARAM_paths
