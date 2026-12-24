@@ -15,6 +15,7 @@ import { ErrorState } from '@/components/shared/ErrorState';
 import { useToast } from '@/components/ui/toast';
 import { ConfirmActionDialog, apiAction } from '@/components/widgets/shared/ConfirmActionDialog';
 import { AdminOnlyNotice, LevelBadge, LevelSelect, When } from '@/components/settings/access-ui';
+import { CreatorDeletedBadge } from '@/components/settings/api-access-orphans';
 import { GroupPicker } from '@/components/settings/permissions/GroupPicker';
 import { KeyGroupsDialog } from '@/components/settings/permissions/KeyGroupsDialog';
 import type { PermissionGroup } from '@/components/settings/permissions/data';
@@ -31,6 +32,7 @@ interface ApiKey {
   prefix: string;
   role: string;
   created_by_username: string | null;
+  creator_deleted: boolean;
   created_at: string | null;
   last_used_at: string | null;
   last_used_ip: string | null;
@@ -289,6 +291,7 @@ export default function ApiAccessPage() {
                             <span>Created <When value={k.created_at} /></span>
                             <span>Used <When value={k.last_used_at} empty="never" /></span>
                             <span>Expires <When value={k.expires_at} empty="never" /></span>
+                            {k.creator_deleted && <CreatorDeletedBadge />}
                           </div>
                           <KeyActions k={k} onPending={setPending} onGroups={setGroupsFor} />
                         </li>
@@ -311,7 +314,10 @@ export default function ApiAccessPage() {
                         <TableBody>
                           {keys.map(k => (
                             <TableRow key={k.id}>
-                              <TableCell className="max-w-[14rem] truncate px-4 font-medium">{k.name}</TableCell>
+                              <TableCell className="max-w-[14rem] px-4">
+                                <div className="truncate font-medium">{k.name}</div>
+                                {k.creator_deleted && <div className="mt-1"><CreatorDeletedBadge /></div>}
+                              </TableCell>
                               <TableCell>
                                 <LevelBadge role={k.role} />
                                 {!!k.group_ids?.length && <span className="ml-1.5 text-xs text-muted-foreground">+ {k.group_ids.length} group{k.group_ids.length === 1 ? '' : 's'}</span>}

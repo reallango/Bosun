@@ -290,7 +290,7 @@ export default function UsersPage() {
     if (pending.kind === 'delete') {
       return {
         title: `Delete ${u.username}?`,
-        description: 'The account and its sessions are removed. Audit log entries are kept. This cannot be undone.',
+        description: 'The account and its sessions are removed, and the API keys it created are revoked. Audit log entries are kept. This cannot be undone.',
         confirmLabel: 'Delete user', destructive: true, requireText: u.username,
       };
     }

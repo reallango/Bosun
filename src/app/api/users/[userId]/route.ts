@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
+import { invalidateApiKeyCache } from '@/lib/auth/api-key-auth';
 import { hashPassword } from '@/lib/auth/password';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
+import { invalidatePermissionCache } from '@/lib/permissions/store';
 import {
   checkLastLocalAdmin, checkUserChange, validateDisplayName, validateEmail, validatePassword, validateRole,
   type LocalAdminGuardUser, type UserForGuard,
@@ -140,21 +142,31 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     }
 
     // Explicit cleanup: does not rely on SQLite foreign-key enforcement.
-    await rqlite.executeBatch([
+    // Keys created by this user are revoked, not orphaned: clearing created_by would make a live key look like one
+    // whose creator was deleted (refused at sign-in and revoked by the orphan sweep) and lose which user owned it.
+    // The revoke stays first so its rows_affected is the count returned to the caller.
+    const results = await rqlite.executeBatch([
+      { sql: 'UPDATE api_keys SET revoked_at = ? WHERE created_by = ? AND revoked_at IS NULL',
+        params: [new Date().toISOString(), userId] },
+      { sql: 'DELETE FROM api_key_groups WHERE api_key_id IN (SELECT id FROM api_keys WHERE created_by = ?)',
+        params: [userId] },
       { sql: 'DELETE FROM sessions WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM password_resets WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM mfa_challenges WHERE user_id = ?', params: [userId] },
-      { sql: 'UPDATE api_keys SET created_by = NULL WHERE created_by = ?', params: [userId] },
       { sql: 'DELETE FROM user_groups WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM oidc_identities WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM users WHERE id = ?', params: [userId] },
     ], { transaction: true });
+    const apiKeysRevoked = Number(results[0]?.rows_affected ?? 0);
     invalidateUserStatus();
+    invalidateApiKeyCache();
+    invalidatePermissionCache();
     await logAudit({
       userId: auth.userId, action: AuditActions.USER_DELETE, category: 'user', status: 'success',
-      details: `Deleted ${target.username} (${roleLabel(target.role)})`, ipAddress: clientIp(request) ?? undefined,
+      details: `Deleted ${target.username} (${roleLabel(target.role)}); API keys revoked: ${apiKeysRevoked}`,
+      ipAddress: clientIp(request) ?? undefined,
     });
-    return ok({ success: true });
+    return ok({ success: true, apiKeysRevoked });
   } catch (error) {
     console.error('User delete error:', error);
     return internalError(error);

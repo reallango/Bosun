@@ -5,7 +5,7 @@
  */
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { getUserStatus } from '@/lib/auth/user-status';
-import { isRole, minRole, type Role } from '@/lib/auth/levels';
+import { isRole, minRole } from '@/lib/auth/levels';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 
 export async function requesterPayload(type: string, id: string): Promise<TokenPayload | null> {
@@ -16,11 +16,11 @@ export async function requesterPayload(type: string, id: string): Promise<TokenP
   }
   const k = rowsToObjects(await rqlite.query('SELECT id, name, role, revoked_at, expires_at, created_by FROM api_keys WHERE id = ?', [id]))[0];
   if (!k || k.revoked_at || (k.expires_at && Date.parse(String(k.expires_at)) <= Date.now()) || !isRole(k.role)) return null;
-  let role: Role = k.role;
-  if (k.created_by) {
-    const creator = await getUserStatus(String(k.created_by));
-    if (!creator || creator.disabled || !isRole(creator.role)) return null;
-    role = minRole(role, creator.role);
-  }
+  // A key without a creator was orphaned by a user deletion before keys were revoked. Stored requests, schedules and
+  // gates must not run as it.
+  if (!k.created_by) return null;
+  const creator = await getUserStatus(String(k.created_by));
+  if (!creator || creator.disabled || !isRole(creator.role)) return null;
+  const role = minRole(k.role, creator.role);
   return { userId: `apikey:${k.id}`, username: String(k.name), role, authType: 'api_key', apiKeyId: String(k.id) };
 }

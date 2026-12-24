@@ -353,7 +353,7 @@ async function approvedGroupFor(type: 'user' | 'api_key', id: string, name: stri
   return groupId;
 }
 
-/** The person behind an API key (whoever created it), or null when the key records no creator. */
+/** The person behind an API key (whoever created it), or null when the key records no creator (no longer valid). */
 async function apiKeyCreator(apiKeyId: string): Promise<string | null> {
   const r = await rqlite.query('SELECT created_by FROM api_keys WHERE id = ?', [apiKeyId]);
   const v = r.values?.[0]?.[0];

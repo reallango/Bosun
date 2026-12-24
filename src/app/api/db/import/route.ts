@@ -26,6 +26,16 @@ export async function POST(request: NextRequest) {
     const data = new Uint8Array(await file.arrayBuffer());
     const result = await importDatabase(data, { replace });
 
+    // A restore can bring back keys whose creator was deleted before keys were revoked. Never let this turn a
+    // successful restore into an error.
+    try {
+      const { revokeApiKeysWithoutCreator } = await import('@/lib/auth/api-key-orphans');
+      const revoked = await revokeApiKeysWithoutCreator();
+      if (revoked > 0) console.info(`[import] revoked ${revoked} API key(s) whose creator was deleted`);
+    } catch (error) {
+      console.error('API key revoke after import failed:', error);
+    }
+
     await logAudit({
       userId: auth.userId,
       action: 'database.import',
