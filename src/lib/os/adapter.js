@@ -47,6 +47,24 @@ function shq(s) {
 }
 
 /**
+ * The command plus a report of the last statement's exit code, for a PowerShell host.
+ *
+ * PowerShell exits 1 whenever the last statement failed, whatever the program returned, and exits 0 when the last
+ * statement succeeded even if a program failed before it: `cmd /c exit 7` reached the caller as 1 through a child
+ * `powershell.exe`, and as 0 (success) through the stdin launcher. The appended line exits with $LASTEXITCODE when a
+ * program ran, else 1. Get-Variable is used because reading $LASTEXITCODE directly throws under Set-StrictMode when
+ * no program ran. Two empty lines are needed: the command may end in a comment or a line-continuation backtick.
+ * It is appended, not wrapped in `& { }` or a script block (that loses $?), and nothing is reset before the command,
+ * which may start with `param` or `using`. Known and accepted: when a program failed earlier and a cmdlet fails last,
+ * the program's code is reported (still a failure).
+ * @param {string} command
+ * @returns {string}
+ */
+function reportExitCodePs(command) {
+  return `${command}\n\nif (-not $?) { if (Get-Variable LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue) { exit $LASTEXITCODE }; exit 1 }`;
+}
+
+/**
  * The command that gives a command its own deadline on the host (moved verbatim from exec/run-command.ts).
  * @param {string} command
  * @param {number} timeoutMs
@@ -54,17 +72,18 @@ function shq(s) {
  */
 function remoteTimeoutPs(command, timeoutMs) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-  const encoded = Buffer.from(command, 'utf16le').toString('base64');
+  const encoded = Buffer.from(reportExitCodePs(command), 'utf16le').toString('base64');
   return [
     `$bt = [IO.Path]::GetTempFileName(); $bo = "$bt.out"; $be = "$bt.err"`,
+    `$bto = $false`,
     `$bp = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}' -NoNewWindow -PassThru -RedirectStandardOutput $bo -RedirectStandardError $be`,
     `$null = $bp.Handle`,
-    `if ($bp.WaitForExit(${seconds * 1000})) { $bx = $bp.ExitCode } else { & taskkill.exe /PID $bp.Id /T /F 2>&1 | Out-Null; if (-not $bp.WaitForExit(1000)) { try { $bp.Kill() } catch {}; $null = $bp.WaitForExit(3000) }; $bx = 124 }`,
+    `if ($bp.WaitForExit(${seconds * 1000})) { $bx = $bp.ExitCode } else { & taskkill.exe /PID $bp.Id /T /F 2>&1 | Out-Null; if (-not $bp.WaitForExit(1000)) { try { $bp.Kill() } catch {}; $null = $bp.WaitForExit(3000) }; $bx = 124; $bto = $true }`,
     `$benc = [Console]::OutputEncoding`,
     `function Read-BosunFile($p) { try { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete'); try { (New-Object IO.StreamReader($fs, $benc)).ReadToEnd() } finally { $fs.Dispose() } } catch { $null } }`,
     `$bout = Read-BosunFile $bo; if ($bout) { [Console]::Out.Write($bout) }`,
     `$berr = Read-BosunFile $be; if ($berr) { [Console]::Error.Write($berr) }`,
-    `if ($bx -eq 124) { [Console]::Error.WriteLine('Stopped after ${seconds} s (timeout)') }`,
+    `if ($bto) { [Console]::Error.WriteLine('Stopped after ${seconds} s (timeout)') }`,
     `Remove-Item -LiteralPath $bt, $bo, $be -Force -ErrorAction SilentlyContinue`,
     `exit $bx`,
   ].join('\n');
@@ -114,6 +133,8 @@ function buildAdapter(manifest) {
     },
     cleanOutput: powershell ? windows.cleanPowerShellOutput : identity,
     quote: powershell ? quotePs : quoteSh,
+    /** PowerShell exits 1 for any failed last statement; POSIX shells already report the command's own code. */
+    reportExitCode: powershell ? reportExitCodePs : identity,
     collector: {
       tiers: manifest.collector.tiers,
       normalizer: normalizer.name,

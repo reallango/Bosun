@@ -41,6 +41,12 @@ vi.mock('@/lib/audit/logger', async (importOriginal) => {
 vi.mock('@/lib/utils/rate-limiter', () => ({ consumeActionRateLimit: () => ({ allowed: h.rateAllowed }) }));
 
 import { commandRateLimited, containerExecLine, runContainerCommand, runServerCommand, withRemoteTimeout, REMOTE_TIMEOUT_GRACE_MS } from './run-command';
+import { getAdapter } from '@/lib/os/registry';
+import { execScript, PS_STDIN_INNER } from '@/lib/collect/windows';
+
+/** The report appended to a Windows command (see PlatformAdapter.reportExitCode). */
+const EXIT_REPORT = '\n\nif (-not $?) { if (Get-Variable LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue) { exit $LASTEXITCODE }; exit 1 }';
+const reported = (command: string) => Buffer.from(command + EXIT_REPORT, 'utf16le').toString('base64');
 
 describe('runServerCommand', () => {
   beforeEach(() => {
@@ -90,7 +96,7 @@ describe('runServerCommand', () => {
   it('gives a Windows command its deadline too', async () => {
     h.platform = 'windows';
     await runServerCommand({ serverId: 'srv-1', command: 'Get-Process', as: 'service', timeoutMs: 3_000 });
-    expect(h.serviceRuns[0].command).toContain(`'-EncodedCommand','${Buffer.from('Get-Process', 'utf16le').toString('base64')}'`);
+    expect(h.serviceRuns[0].command).toContain(`'-EncodedCommand','${reported('Get-Process')}'`);
     expect(h.serviceRuns[0].command).toContain('WaitForExit(3000)');
   });
 
@@ -389,6 +395,65 @@ describe('containerExecLine on a Windows host', () => {
   });
 });
 
+/**
+ * The exit-code report run in real PowerShell, where there is one: the `-EncodedCommand` form a Windows command runs
+ * in (see remoteTimeoutPs) and the stdin launcher's dot-sourced script block the REST exec routes use. The last
+ * statement decides. A POSIX machine runs `sh -c 'exit 7'` where the table says `cmd /c exit 7`.
+ */
+describe('the exit-code report in real PowerShell', () => {
+  const pwsh = process.env.BOSUN_PWSH || 'pwsh';
+  const hasPwsh = (() => {
+    try { return spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { timeout: 60_000 }).status === 0; } catch { return false; }
+  })();
+  const failing = process.platform === 'win32' ? 'cmd /c exit 7' : "sh -c 'exit 7'";
+  const missing = process.platform === 'win32' ? 'C:\\nope' : '/nonexistent-bosun';
+
+  const cases: Array<{ name: string; command: string; exitCode: number }> = [
+    { name: 'a failing program reports its own code', command: failing, exitCode: 7 },
+    { name: 'with a trailing comment', command: `${failing} # note`, exitCode: 7 },
+    { name: 'with a trailing line-continuation backtick', command: failing + ' `', exitCode: 7 },
+    { name: 'piped to Out-Null', command: `${failing} | Out-Null`, exitCode: 7 },
+    { name: 'assigned to a variable', command: `$x = ${failing}`, exitCode: 7 },
+    { name: 'inside a block', command: `if (1) { ${failing} }`, exitCode: 7 },
+    { name: 'after a failed cmdlet', command: `Get-Item ${missing}; ${failing}`, exitCode: 7 },
+    { name: 'an explicit exit', command: 'exit 5', exitCode: 5 },
+    { name: 'a failed cmdlet', command: `Get-Item ${missing}`, exitCode: 1 },
+    { name: 'a throw', command: 'throw "x"', exitCode: 1 },
+    { name: 'an unknown program', command: 'bosun-no-such-program', exitCode: 1 },
+    { name: 'a syntax error', command: 'if (', exitCode: 1 },
+    { name: 'a program followed by output', command: `${failing}; "after"`, exitCode: 0 },
+    { name: 'plain output', command: '"ok"', exitCode: 0 },
+    { name: 'strict mode with a failed cmdlet', command: `Set-StrictMode -Version Latest; Get-Item ${missing}`, exitCode: 1 },
+  ];
+
+  /** The child PowerShell remoteTimeoutPs starts (`Get-Process` there is any command). */
+  function viaEncodedCommand(command: string): number | null {
+    const encoded = Buffer.from(getAdapter('windows').reportExitCode(command), 'utf16le').toString('base64');
+    return spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { encoding: 'utf8', timeout: 60_000 }).status;
+  }
+
+  /** The stdin launcher: execScript's dot-sourced script block, run the way OpenSSH runs it. */
+  function viaStdinLauncher(command: string): number | null {
+    const { stdin } = execScript(getAdapter('windows').reportExitCode(command));
+    return spawnSync(pwsh, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', PS_STDIN_INNER],
+      { encoding: 'utf8', input: stdin, timeout: 60_000 }).status;
+  }
+
+  it('appends the report on Windows and leaves a POSIX command alone', () => {
+    expect(getAdapter('windows').reportExitCode('Get-Process')).toBe('Get-Process' + EXIT_REPORT);
+    expect(getAdapter('linux').reportExitCode('uptime')).toBe('uptime');
+    expect(getAdapter('freebsd').reportExitCode('uptime')).toBe('uptime');
+  });
+
+  it.skipIf(!hasPwsh)('reports the last statement\'s exit code through -EncodedCommand', () => {
+    for (const c of cases) expect({ name: c.name, code: viaEncodedCommand(c.command) }).toEqual({ name: c.name, code: c.exitCode });
+  });
+
+  it.skipIf(!hasPwsh)('reports the last statement\'s exit code through the stdin launcher', () => {
+    for (const c of cases) expect({ name: c.name, code: viaStdinLauncher(c.command) }).toEqual({ name: c.name, code: c.exitCode });
+  });
+});
+
 describe('runContainerCommand on a Windows host', () => {
   beforeEach(() => {
     h.serviceRuns.length = 0; h.audits.length = 0; h.platform = 'windows';
@@ -448,10 +513,15 @@ describe('withRemoteTimeout', () => {
 
   it('gives a Windows command a deadline: a child PowerShell, its tree ended with taskkill (#76)', () => {
     const wrapped = withRemoteTimeout('windows', 'Get-Process', 3_000);
-    expect(wrapped).toContain(`'-EncodedCommand','${Buffer.from('Get-Process', 'utf16le').toString('base64')}'`);
+    expect(wrapped).toContain(`'-EncodedCommand','${reported('Get-Process')}'`);
     expect(wrapped).toContain('WaitForExit(3000)');
     expect(wrapped).toContain('taskkill.exe /PID $bp.Id /T /F');
     expect(wrapped).toContain('exit $bx');
+    // "Stopped after" belongs to the deadline, not to a program that exits 124 itself: only the timeout branch sets the flag.
+    expect(wrapped).toContain('$bto = $false');
+    expect(wrapped).toContain('$bx = 124; $bto = $true');
+    expect(wrapped).toContain('if ($bto) { [Console]::Error.WriteLine(');
+    expect(wrapped).not.toContain('if ($bx -eq 124)');
     // The child shares the console and writes in its output encoding (UTF-8 after the transport preamble): the files are
     // read back with that encoding, not as ANSI ("café" came back double-encoded, live on Windows Server 2025).
     expect(wrapped).toContain('$benc = [Console]::OutputEncoding');
@@ -482,6 +552,13 @@ describe('withRemoteTimeout', () => {
     const ok = run('Write-Output "hi `"quoted`" $([int]2+2)"; exit 3', 10_000);
     expect(ok.status).toBe(3);
     expect(ok.stdout).toContain('hi "quoted" 4');
+    // A failing program's own code survives the child PowerShell.
+    const failing = run('cmd /c exit 7', 10_000);
+    expect(failing.status).toBe(7);
+    // A program that exits 124 itself is not a timeout: no "Stopped after" line.
+    const own124 = run('cmd /c exit 124', 10_000);
+    expect(own124.status).toBe(124);
+    expect(own124.stderr).not.toContain('Stopped after');
   }, 40_000);
 });
 
