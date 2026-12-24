@@ -263,6 +263,12 @@ changes what runs on a host.
 > an unreadable value then arrives as `$null`/`0` rather than as an error. Read what a standard user can (`$env:NUMBER_OF_PROCESSORS`, files, `Get-Process` for its own
 > processes), or use `as: service` for anything that needs admin rights, and exit non-zero with a message on stderr when a value cannot be read.
 
+> **A Windows script sets its own result.** PowerShell does not pass on the exit code of a failing program, so a
+> `.ps1` that ends on a failed cmdlet or program can still look like success to Bosun. End the script with `exit 0` or
+> `exit 1` (`exit N` for another code), or set `$ErrorActionPreference = 'Stop'` and catch the error, print it and
+> `exit 1`. Bosun does not append an exit-code check to a script: that would turn a harmless ending (a cleanup
+> `Remove-Item ... -ErrorAction SilentlyContinue`, a `finally` block) into a failure.
+
 | `timeoutSec` | 1 to 3600, default 60. |
 | `files` | Level 26: `{ "<platformId>": "scripts/x.sh" }`, one package file per platform id. A platform with no entry is not available there; the widget is refused with "This widget is not available on <name> hosts". A platform whose OS package extends another also tries the parent's entry (`unraid` then `linux`), so a widget does not need to duplicate Linux files for Unraid. A file must end `.sh` for a posix-family OS package and `.ps1` for a powershell-family one. |
 | `linux` / `windows` | The old aliases of `files.linux` / `files.windows`; either form may be used, but not both for the same platform. A widget with only a Linux file is not offered on Windows hosts. |
@@ -392,6 +398,10 @@ anything outside the widget's own stored settings.
 Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its old Windows alias. Level 26 adds
 `commands: { "<platformId>": "..." }`; the two old fields are aliases of `commands.linux` / `commands.windows` and may
 not be combined with the same platform in the map. Bosun picks the command for the host's platform id.
+
+On a Windows host an inline command reports the exit code of its last statement, so a failing program or cmdlet is a
+failed action. A command whose last program uses non-zero codes for success (`robocopy`, which returns 1-7 for a
+successful copy) must therefore end in its own `exit 0` (or `exit N` for the code it means).
 
 Placeholders: inline `command` actions may use `{{param}}` only for declared parameters (Bosun quotes the value; do not
 add quotes). The quoting dialect follows the platform's family (posix or powershell). Templates in views use `{field}`
