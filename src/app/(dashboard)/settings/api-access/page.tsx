@@ -15,7 +15,7 @@ import { ErrorState } from '@/components/shared/ErrorState';
 import { useToast } from '@/components/ui/toast';
 import { ConfirmActionDialog, apiAction } from '@/components/widgets/shared/ConfirmActionDialog';
 import { AdminOnlyNotice, LevelBadge, LevelSelect, When } from '@/components/settings/access-ui';
-import { CreatorDeletedBadge, OrphanedKeysWarning, creatorDeletedActiveCount } from '@/components/settings/api-access-orphans';
+import { CreatorDeletedBadge } from '@/components/settings/api-access-orphans';
 import { GroupPicker } from '@/components/settings/permissions/GroupPicker';
 import { KeyGroupsDialog } from '@/components/settings/permissions/KeyGroupsDialog';
 import type { PermissionGroup } from '@/components/settings/permissions/data';
@@ -248,7 +248,6 @@ export default function ApiAccessPage() {
   };
 
   const curl = `curl -H "Authorization: Bearer bosun_..." ${origin}/api/servers`;
-  const orphanedActive = creatorDeletedActiveCount(keys);
 
   return (
     <>
@@ -262,8 +261,6 @@ export default function ApiAccessPage() {
               <p className="text-sm text-muted-foreground">API keys let scripts and AI agents use the Bosun API without a browser session.</p>
               <Button size="lg" onClick={() => setCreateOpen(true)}><Plus />Create API key</Button>
             </div>
-
-            <OrphanedKeysWarning count={orphanedActive} />
 
             <Card className="py-0">
               <CardContent className="px-0">

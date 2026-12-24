@@ -140,6 +140,15 @@ beforeEach(() => {
 });
 
 describe('deleting a user', () => {
+  it('refuses an active key with no creator at sign-in', async () => {
+    const legacy = key(null, 'admin');
+
+    const result = await auth(legacy.full);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('API_KEY_OWNER_INACTIVE');
+    expect(db().apiKeys.find(k => k.id === legacy.id)?.revoked_at).toBeNull();
+  });
+
   it('revokes the keys they created, including after the creator was disabled', async () => {
     user('actor', 'admin');
     user('owner', 'admin');
@@ -187,7 +196,7 @@ describe('deleting a user', () => {
     if (!after.ok) expect(after.status).toBe(401);
   });
 
-  it('drops the keys\' group memberships and leaves keys without a creator alone', async () => {
+  it('drops the keys\' group memberships and does not touch keys without a creator', async () => {
     user('actor', 'admin');
     user('owner', 'operator');
     const key1 = key('owner', 'operator');
@@ -201,10 +210,10 @@ describe('deleting a user', () => {
     expect(db().keyGroups).toEqual([{ api_key_id: legacy.id, group_id: 'g-legacy' }]);
     expect(db().apiKeys.find(k => k.id === legacy.id)?.revoked_at).toBeNull();
 
-    // A legacy key (no creator) keeps working.
+    // The sweep owns keys without a creator; sign-in already refuses them.
     const legacyAuth = await auth(legacy.full);
-    expect(legacyAuth.ok).toBe(true);
-    if (legacyAuth.ok) expect(legacyAuth.payload.role).toBe('viewer');
+    expect(legacyAuth.ok).toBe(false);
+    if (!legacyAuth.ok) expect(legacyAuth.code).toBe('API_KEY_OWNER_INACTIVE');
   });
 
   it('leaves no principal behind for an access request or schedule made by the deleted user\'s key', async () => {

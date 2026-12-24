@@ -572,9 +572,9 @@ Permission groups are included in backups.
 them (signed-in sessions stop within 30 s), or reset their password. The last active
 admin cannot be demoted or disabled. Deleting a user revokes the API keys that user
 created. Only creating a key records its creator, so a key with no creator is one whose
-creator was deleted before keys were revoked. Those keys keep their own access level and
-are marked **Creator deleted** under Settings → API Access; review and revoke any you do
-not recognise. Everyone manages their own profile, password and two-step verification
+creator was deleted before keys were revoked. Such keys are refused at sign-in and
+revoked automatically at startup and after a restore; they are marked **Creator deleted**
+under Settings → API Access. Everyone manages their own profile, password and two-step verification
 under **My Account**.
 
 **API keys** (Settings → API Access, admins) let scripts and AI agents use the API
@@ -589,7 +589,7 @@ The key is shown once; only its hash is stored. Keys can expire and be revoked, 
 are limited to 300 requests per minute. A key never holds more than the person who
 created it holds now: demoting them lowers the key, and deleting them revokes the keys
 they created. A key marked **Creator deleted** lost its creator before keys were revoked;
-it keeps its own level until an admin revokes it. Keys never reach the web UI, terminals,
+it no longer works and is revoked automatically. Keys never reach the web UI, terminals,
 user and key management, or cluster management (join codes contain the cluster
 secrets), whatever their level. The API Access page lists the endpoints per level.
 

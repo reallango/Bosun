@@ -142,8 +142,8 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     }
 
     // Explicit cleanup: does not rely on SQLite foreign-key enforcement.
-    // Keys created by this user are revoked, not orphaned: a key with no creator keeps its own level, so setting
-    // created_by = NULL would let a key that was capped or blocked by this user come back at full strength.
+    // Keys created by this user are revoked, not orphaned: clearing created_by would make a live key look like one
+    // whose creator was deleted (refused at sign-in and revoked by the orphan sweep) and lose which user owned it.
     // The revoke stays first so its rows_affected is the count returned to the caller.
     const results = await rqlite.executeBatch([
       { sql: 'UPDATE api_keys SET revoked_at = ? WHERE created_by = ? AND revoked_at IS NULL',

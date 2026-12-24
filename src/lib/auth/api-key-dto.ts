@@ -11,7 +11,7 @@ export interface ApiKeyDto {
   role: string;
   created_by: string | null;
   created_by_username: string | null;
-  /** True when the creator is gone: the key was orphaned by a user deletion before keys were revoked. */
+  /** True when the creator is gone. Such keys are refused at sign-in and revoked by the startup/import sweep. */
   creator_deleted: boolean;
   created_at: string | null;
   last_used_at: string | null;

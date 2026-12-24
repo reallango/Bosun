@@ -52,10 +52,8 @@ describe('rebuilding the principal behind a stored request or schedule', () => {
     expect(await requesterPayload('api_key', 'k1')).toBeNull();
   });
 
-  it('still accepts a legacy key that records no creator', async () => {
+  it('refuses a key that records no creator', async () => {
     h.state.keys = [key({ created_by: null })];
-    expect(await requesterPayload('api_key', 'k1')).toMatchObject({
-      userId: 'apikey:k1', username: 'ci', role: 'admin', authType: 'api_key', apiKeyId: 'k1',
-    });
+    expect(await requesterPayload('api_key', 'k1')).toBeNull();
   });
 });

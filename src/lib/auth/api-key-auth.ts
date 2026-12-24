@@ -9,7 +9,7 @@
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { RateLimiter } from '@/lib/utils/rate-limiter';
 import { apiKeyState, parseApiKey, verifyApiKey } from './api-keys';
-import { isRole, minRole, type Role } from './levels';
+import { isRole, minRole } from './levels';
 import { getUserStatus } from './user-status';
 import type { TokenPayload } from './jwt';
 
@@ -80,16 +80,17 @@ export async function authenticateApiKey(key: string, ip: string | null): Promis
   if (!isRole(row.role)) return { ok: false, status: 401, code: 'INVALID_API_KEY', message: 'Invalid API key' };
 
   // A key never holds more than the person who created it holds now: demoting them lowers the key, and a creator who
-  // was deleted or disabled takes their keys with them. (Keys without a recorded creator keep their own level.)
-  let role: Role = row.role;
-  if (row.created_by) {
-    const creator = await getUserStatus(String(row.created_by));
-    // undefined = not in the (just reloaded) user list: the key's own row was read fine, so the creator is gone. Fail closed.
-    if (!creator || creator.disabled || !isRole(creator.role)) {
-      return { ok: false, status: 401, code: 'API_KEY_OWNER_INACTIVE', message: 'The account that created this API key no longer exists or is disabled' };
-    }
-    role = minRole(role, creator.role);
+  // was deleted or disabled takes their keys with them. A key with no recorded creator was orphaned by a user
+  // deletion before keys were revoked; refuse it the same way.
+  if (!row.created_by) {
+    return { ok: false, status: 401, code: 'API_KEY_OWNER_INACTIVE', message: 'The account that created this API key no longer exists or is disabled' };
   }
+  const creator = await getUserStatus(String(row.created_by));
+  // undefined = not in the (just reloaded) user list: the key's own row was read fine, so the creator is gone. Fail closed.
+  if (!creator || creator.disabled || !isRole(creator.role)) {
+    return { ok: false, status: 401, code: 'API_KEY_OWNER_INACTIVE', message: 'The account that created this API key no longer exists or is disabled' };
+  }
+  const role = minRole(row.role, creator.role);
 
   const limited = state.limiter.consume(row.id);
   if (!limited.allowed) {
