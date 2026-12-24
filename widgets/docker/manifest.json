@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.16.2",
+  "version": "1.16.3",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -1131,6 +1131,36 @@
               ]
             }
           },
+          "backup_list": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "linux": "scripts/backup_list.sh",
+            "params": {
+              "kind": {
+                "type": "string",
+                "values": [
+                  "all",
+                  "container",
+                  "stack"
+                ],
+                "maxLength": 20,
+                "default": "all"
+              },
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/backup_common.sh",
+                "scripts/lib/restic_runner.sh",
+                "scripts/lib/registry_login.sh"
+              ]
+            }
+          },
           "backup_restore": {
             "as": "service",
             "timeoutSec": 1800,
@@ -1139,12 +1169,10 @@
               "mode": {
                 "type": "string",
                 "values": [
-                  "list",
                   "restore",
                   "forget"
                 ],
-                "maxLength": 20,
-                "default": "list"
+                "maxLength": 20
               },
               "kind": {
                 "type": "string",
@@ -1184,6 +1212,7 @@
             },
             "include": {
               "linux": [
+                "scripts/lib/backup_common.sh",
                 "scripts/lib/restic_runner.sh",
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh"
@@ -3842,8 +3871,7 @@
                   "restore",
                   "forget"
                 ],
-                "maxLength": 10,
-                "default": "restore"
+                "maxLength": 10
               },
               "kind": {
                 "type": "string",
@@ -4195,7 +4223,7 @@
             "permission": "docker.view"
           },
           "backups": {
-            "script": "backup_restore",
+            "script": "backup_list",
             "cacheSec": 10,
             "permission": "docker.backup",
             "resources": {
@@ -9474,7 +9502,7 @@
       "supports": [
         "linux"
       ],
-      "version": "1.16.2",
+      "version": "1.16.3",
       "config_schema": [
         {
           "key": "orphan_policy",
