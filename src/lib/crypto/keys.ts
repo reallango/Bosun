@@ -5,9 +5,27 @@ const IV_LENGTH = 16;
 const TAG_LENGTH = 16;
 const KEY_LENGTH = 32;
 
-function deriveKey(masterKey: string): Buffer {
+export function deriveKey(masterKey: string): Buffer {
   const salt = 'bosun-ssh-key-encryption';
   return crypto.pbkdf2Sync(masterKey, salt, 100000, KEY_LENGTH, 'sha256');
+}
+
+/**
+ * True when `value` decrypts with an already derived `key`. The GCM tag check is proof; the plaintext is discarded
+ * and never returned, so a caller can recognise its own ciphertext without handling the secret.
+ */
+export function decryptsWithKey(value: string, key: Buffer): boolean {
+  try {
+    const combined = Buffer.from(value, 'base64');
+    if (combined.length < IV_LENGTH + TAG_LENGTH) return false;
+    const decipher = crypto.createDecipheriv(ALGORITHM, key, combined.subarray(0, IV_LENGTH));
+    decipher.setAuthTag(combined.subarray(IV_LENGTH, IV_LENGTH + TAG_LENGTH));
+    decipher.update(combined.subarray(IV_LENGTH + TAG_LENGTH));
+    decipher.final();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function encrypt(plaintext: string, masterKey: string): string {
