@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 const state = vi.hoisted(() => ({
   denied: null as NextResponse | null,
   found: true,
+  platform: 'linux',
   run: { stdout: 'BOSUN_SCHEDULED', stderr: '', exitCode: 0, timedOut: false } as { stdout: string; stderr: string; exitCode: number; timedOut: boolean },
   command: '',
   audited: [] as { status: string; details: string }[],
@@ -12,7 +13,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/lib/permissions/authorize', () => ({ requirePermission: async () => state.denied }));
 vi.mock('@/lib/db/rqlite-client', () => ({
-  rqlite: { query: async () => ({ values: state.found ? [['linux']] : [] }) },
+  rqlite: { query: async () => ({ values: state.found ? [[state.platform]] : [] }) },
 }));
 vi.mock('@/lib/ssh/connection-pool', () => ({
   runOnServerId: async (_id: string, command: string) => { state.command = command; return state.run; },
@@ -24,7 +25,10 @@ vi.mock('@/lib/audit/logger', () => ({
 }));
 
 import { performServerPower } from './power';
-import { NO_SUDO_MARKER } from '@/lib/ssh/power';
+import { NO_SUDO_MARKER, powerCommand } from '@/lib/ssh/power';
+
+/** The report appended to a Windows command (see PlatformAdapter.reportExitCode). */
+const EXIT_REPORT = '\n\nif (-not $?) { if (Get-Variable LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue) { exit $LASTEXITCODE }; exit 1 }';
 
 const auth = { userId: 'u1', role: 'operator', authType: 'session' } as never;
 const body = async (r: NextResponse) => ({ status: r.status, json: await r.json() });
@@ -32,6 +36,7 @@ const body = async (r: NextResponse) => ({ status: r.status, json: await r.json(
 beforeEach(() => {
   state.denied = null;
   state.found = true;
+  state.platform = 'linux';
   state.run = { stdout: 'BOSUN_SCHEDULED', stderr: '', exitCode: 0, timedOut: false };
   state.command = '';
   state.audited = [];
@@ -46,6 +51,42 @@ describe('performServerPower', () => {
     expect(state.audited).toHaveLength(1);
     expect(state.audited[0]).toMatchObject({ status: 'success' });
     expect(JSON.parse(state.audited[0].details)).toMatchObject({ action: 'restart' });
+  });
+
+  it('sends shutdown.exe\'s own exit code on Windows, for both actions', async () => {
+    state.platform = 'windows';
+    const restart = await performServerPower(auth, 's1', 'restart', true);
+    expect(restart).toEqual({ ok: true, action: 'restart' });
+    expect(state.command).toBe('shutdown.exe /r /t 3 /c "Bosun: restart requested"' + EXIT_REPORT);
+
+    const shutdown = await performServerPower(auth, 's1', 'shutdown', true);
+    expect(shutdown).toEqual({ ok: true, action: 'shutdown' });
+    expect(state.command).toBe('shutdown.exe /s /t 3 /c "Bosun: shutdown requested"' + EXIT_REPORT);
+  });
+
+  it('reports a refused shutdown.exe as 502 with its text and exit code', async () => {
+    state.platform = 'windows';
+    state.run = { stdout: '', stderr: 'Unable to shutdown system (1190)', exitCode: 1190, timedOut: false };
+    const outcome = await performServerPower(auth, 's1', 'shutdown', true);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error('expected a failure');
+    const r = await body(outcome.response);
+    expect(r.status).toBe(502);
+    expect(r.json.error.code).toBe('ACTION_FAILED');
+    expect(r.json.error.message).toContain('1190');
+    expect(JSON.parse(state.audited[0].details)).toMatchObject({ action: 'shutdown', exitCode: 1190 });
+    expect(state.audited[0]).toMatchObject({ status: 'failure' });
+  });
+
+  it('leaves Linux and FreeBSD commands byte for byte as they were', async () => {
+    await performServerPower(auth, 's1', 'restart', true);
+    expect(state.command).toBe(powerCommand('linux', 'restart'));
+    expect(state.command).not.toContain('LASTEXITCODE');
+
+    state.platform = 'freebsd';
+    await performServerPower(auth, 's1', 'shutdown', true);
+    expect(state.command).toBe(powerCommand('freebsd', 'shutdown'));
+    expect(state.command).not.toContain('LASTEXITCODE');
   });
 
   it('refuses without power.restart and never touches the host', async () => {

@@ -12,6 +12,7 @@ import { decrypt } from '@/lib/crypto/keys';
 import { getMasterKey } from '@/lib/secrets';
 import { getCachedDataset, putCachedDataset, invalidateAllDatasetCache } from './dataset-memory-cache';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
+import { hostExecCommand } from '@/lib/exec/host-command';
 import { loadShellTarget, assertShellAccountSafe, runOnShellTarget, ShellUnavailableError } from '@/lib/ssh/shell-target';
 import { validateWidgetSpec, applyConfigFilters, evalCond, fillTemplate, type ActionSpec, type DataSpec, type RunAs, type WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { commandFor, renderCommand, validateParams } from '@/lib/widgets/runtime/command';
@@ -180,7 +181,10 @@ export async function runAction(serverId: string, action: ActionSpec, params: un
   if (template === null) throw new RuntimeError(`"${action.label}" is not available on ${adapter.manifest.name} hosts`, 409, 'PLATFORM_UNSUPPORTED');
   const values = validateParams(action, params, server.platform);
   const command = renderCommand(template, values, server.platform);
-  const out = await runAs(server, action.as, command, action.timeoutSec);
+  // Inline commands only: a package script sets its own exit code. Appending the report to a .ps1 would turn a harmless
+  // last `Remove-Item ... -ErrorAction SilentlyContinue` or a `finally` cleanup into a failure, and a robocopy success
+  // code into one.
+  const out = await runAs(server, action.as, hostExecCommand(server.platform, command), action.timeoutSec);
   return { ...out, stdout: clipOutput(out.stdout), stderr: out.stderr.slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut };
 }
 
