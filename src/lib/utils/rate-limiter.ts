@@ -1,12 +1,17 @@
 /**
  * In-memory sliding-window rate limiter with optional lockout.
  *
- * Each bucket tracks attempt timestamps per key. When a key reaches
- * `maxAttempts` inside `windowMs` it is refused; if `lockoutMs` > 0 it is also
- * locked out for that long. A lockout is kept until it expires, even after the
- * attempts that caused it have aged out of the window (previously the cleanup
- * pass dropped the whole entry once attempts aged out, so a 30-minute login
- * lockout ended after the 15-minute window).
+ * Each bucket tracks failed attempt timestamps per key, plus the attempts that
+ * are still being checked. When a key reaches `maxAttempts` inside `windowMs`
+ * it is refused; if `lockoutMs` > 0 it is also locked out for that long. A
+ * lockout is kept until it expires, even after the attempts that caused it have
+ * aged out of the window (previously the cleanup pass dropped the whole entry
+ * once attempts aged out, so a 30-minute login lockout ended after the
+ * 15-minute window).
+ *
+ * An attempt that is still being checked reserves a slot (`begin`) so a burst
+ * cannot get more than `maxAttempts` checks at once, but it does not count as a
+ * failure until it is settled. Only real failures start a lockout.
  */
 
 export interface RateLimitConfig {
@@ -17,6 +22,8 @@ export interface RateLimitConfig {
 
 interface RateLimitEntry {
   attempts: number[];
+  /** Attempts reserved by begin() and not settled yet. */
+  pending: number;
   lockedUntil?: number;
 }
 
@@ -25,7 +32,12 @@ export interface RateLimitResult {
   remainingAttempts: number;
   lockedUntil?: number;
   retryAfterMs?: number;
+  /** Refused only because other attempts for this key are still being checked. */
+  inProgress?: boolean;
 }
+
+/** Short retry for a request refused only because of attempts in progress. */
+export const IN_PROGRESS_RETRY_MS = 2_000;
 
 export class RateLimiter {
   private entries = new Map<string, RateLimitEntry>();
@@ -33,14 +45,14 @@ export class RateLimiter {
 
   constructor(private readonly config: RateLimitConfig, private readonly now: () => number = Date.now) {}
 
-  /** Drop aged-out attempts; keep entries that are still locked out. */
+  /** Drop aged-out attempts; keep entries that are still locked out or in progress. */
   cleanup(): void {
     const now = this.now();
     for (const [key, entry] of Array.from(this.entries.entries())) {
       entry.attempts = entry.attempts.filter(t => now - t < this.config.windowMs);
       const locked = entry.lockedUntil !== undefined && entry.lockedUntil > now;
       if (!locked) entry.lockedUntil = undefined;
-      if (entry.attempts.length === 0 && !locked) this.entries.delete(key);
+      if (entry.attempts.length === 0 && entry.pending === 0 && !locked) this.entries.delete(key);
     }
     this.lastCleanup = now;
   }
@@ -53,15 +65,14 @@ export class RateLimiter {
   check(key: string): RateLimitResult {
     this.maybeCleanup();
     const now = this.now();
-    const entry = this.entries.get(key) || { attempts: [] };
+    const entry = this.entries.get(key) || { attempts: [], pending: 0 };
 
     if (entry.lockedUntil && now < entry.lockedUntil) {
       return { allowed: false, remainingAttempts: 0, lockedUntil: entry.lockedUntil, retryAfterMs: entry.lockedUntil - now };
     }
 
     const recent = entry.attempts.filter(t => now - t < this.config.windowMs);
-    const remaining = this.config.maxAttempts - recent.length;
-    if (remaining <= 0) {
+    if (recent.length >= this.config.maxAttempts) {
       if (this.config.lockoutMs > 0) {
         entry.lockedUntil = now + this.config.lockoutMs;
         this.entries.set(key, entry);
@@ -70,11 +81,16 @@ export class RateLimiter {
       const oldest = Math.min(...recent);
       return { allowed: false, remainingAttempts: 0, retryAfterMs: Math.max(0, oldest + this.config.windowMs - now) };
     }
+
+    const remaining = this.config.maxAttempts - recent.length - entry.pending;
+    if (remaining <= 0) {
+      return { allowed: false, remainingAttempts: 0, retryAfterMs: IN_PROGRESS_RETRY_MS, inProgress: true };
+    }
     return { allowed: true, remainingAttempts: remaining };
   }
 
   record(key: string): void {
-    const entry = this.entries.get(key) || { attempts: [] };
+    const entry = this.entries.get(key) || { attempts: [], pending: 0 };
     entry.attempts.push(this.now());
     this.entries.set(key, entry);
   }
@@ -89,12 +105,32 @@ export class RateLimiter {
     return result;
   }
 
-  /** Take back the most recent attempt (an attempt counted up front that turned out fine). */
-  unrecord(key: string): void {
+  /** Reserve a slot for one attempt that is about to be checked. */
+  begin(key: string): RateLimitResult {
+    const result = this.check(key);
+    if (!result.allowed) return result;
+    const entry = this.entries.get(key) || { attempts: [], pending: 0 };
+    entry.pending += 1;
+    this.entries.set(key, entry);
+    return { allowed: true, remainingAttempts: result.remainingAttempts - 1 };
+  }
+
+  /** Release a slot reserved by begin(); `failed` counts it against the limit. */
+  settle(key: string, failed: boolean): void {
     const entry = this.entries.get(key);
-    if (!entry || !entry.attempts.length) return;
-    entry.attempts.pop();
-    if (!entry.attempts.length && !entry.lockedUntil) this.entries.delete(key);
+    if (!entry) return;
+    const now = this.now();
+    if (entry.pending > 0) entry.pending -= 1;
+    if (failed) {
+      entry.attempts.push(now);
+      const failures = entry.attempts.filter(t => now - t < this.config.windowMs).length;
+      if (this.config.lockoutMs > 0 && failures >= this.config.maxAttempts) {
+        entry.lockedUntil = now + this.config.lockoutMs;
+      }
+    }
+    if (entry.attempts.length === 0 && entry.pending === 0 && !(entry.lockedUntil && entry.lockedUntil > now)) {
+      this.entries.delete(key);
+    }
   }
 
   reset(key: string): void {
@@ -149,10 +185,26 @@ export function recordLoginAttempt(ip: string, username?: string): void {
   if (username) accountLoginLimiter.record(username.toLowerCase());
 }
 
-/** Undo recordLoginAttempt for an attempt that succeeded (attempts are counted before the slow password check). */
-export function unrecordLoginAttempt(ip: string, username?: string): void {
-  loginLimiter.unrecord(ip);
-  if (username) accountLoginLimiter.unrecord(username.toLowerCase());
+/**
+ * Reserve one login attempt on the address and, when given, the account. The
+ * slots stay reserved until settleLoginAttempt, so a burst can never run more
+ * password checks than maxAttempts.
+ */
+export function beginLoginAttempt(ip: string, username?: string): RateLimitResult {
+  const byIp = loginLimiter.begin(ip);
+  if (!byIp.allowed || !username) return byIp;
+  const byAccount = accountLoginLimiter.begin(username.toLowerCase());
+  if (!byAccount.allowed) {
+    loginLimiter.settle(ip, false);
+    return byAccount;
+  }
+  return { ...byIp, remainingAttempts: Math.min(byIp.remainingAttempts, byAccount.remainingAttempts) };
+}
+
+/** Settle an attempt reserved by beginLoginAttempt: success releases it, failure counts it. */
+export function settleLoginAttempt(ip: string, username: string | undefined, failed: boolean): void {
+  loginLimiter.settle(ip, failed);
+  if (username) accountLoginLimiter.settle(username.toLowerCase(), failed);
 }
 
 export function checkSSHRateLimit(serverId: string): RateLimitResult {
