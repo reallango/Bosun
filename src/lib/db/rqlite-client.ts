@@ -75,6 +75,40 @@ export function isNoLeaderResponse(status: number, body: string): boolean {
 }
 
 /**
+ * rqlite's `/nodes` tests every node with `GetNodeMeta(addr, retries, timeout)`, and the request's `retries` defaults to
+ * 0 (`qp.Retries(0)` in `http/service.go` of 9.4.5). Each failed test throws one connection away; after a node restarts,
+ * the pool of connections to it (`maxPoolCapacity = 64` in `cluster/client.go`) holds only stale ones, so a peer reports
+ * it offline until the pool has been churned through. rqlite's own retry loop exists for exactly that case, and this is
+ * the pool's capacity, so one request can work through all of them.
+ */
+const NODE_TEST_RETRIES = 64;
+
+/** The whole answer (including the one retry) must fit the 8 s abort callers have always allowed `/nodes`. */
+const NODES_TIMEOUT_MS = 8000;
+
+/** A pooled connection that died: the node answered on it, then the connection failed (it may have restarted). */
+const STALE_CONNECTION = /\bEOF\b|broken pipe|connection reset by peer|use of closed network connection/i;
+/** No connection could be made at all, so the node is really down (or its address is wrong). */
+const NO_NEW_CONNECTION = /pool get:|connection refused|no route to host|network is unreachable|no such host|dial tcp/i;
+/** A timeout: rqlite's goroutine keeps retrying after the request has already answered, so this must not be repeated. */
+const NODE_TIMEOUT = /timeout waiting for node to respond|i\/o timeout|deadline exceeded/i;
+
+/**
+ * Should an unreachable node be asked again with `retries`, because its error looks like a stale pooled connection?
+ *
+ * Only then: with retries, rqlite's retry loop keeps running inside its goroutine after the request's own timeout has
+ * passed, so repeating a timeout against a powered-off host on every 20 s poll would pile up work inside rqlite. A
+ * failed dial is not retried for the same reason (and it would not help: the node is down). An unrecognised or empty
+ * error is not retried either: a false "offline" banner clears by itself within a minute, while extra work against a
+ * dead host does not.
+ */
+export function retryUnreachableNode(error?: string | null): boolean {
+    const e = String(error ?? '');
+    if (!e || NO_NEW_CONNECTION.test(e) || NODE_TIMEOUT.test(e)) return false;
+    return STALE_CONNECTION.test(e);
+}
+
+/**
  * rqlite HTTP client.
  *
  * Reads use rqlite's default (weak) consistency: on a follower they are
@@ -189,7 +223,22 @@ export class RqliteClient {
 
     /** Cluster membership with reachability, as seen from this node. */
     async getNodes(): Promise<ClusterNode[]> {
-        const res = await fetch(`${this.baseUrl}/nodes?nonvoters&ver=2&timeout=2s`, { headers: rqliteAuthHeaders(), cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        const started = Date.now();
+        const first = await this.fetchNodes(NODES_TIMEOUT_MS);
+        if (!first.some(n => !n.reachable && retryUnreachableNode(n.error))) return first;
+        // One more test with retries, inside the same overall budget: the first answer already used part of it.
+        const left = NODES_TIMEOUT_MS - (Date.now() - started);
+        if (left < 500) return first;
+        try {
+            return await this.fetchNodes(left, NODE_TEST_RETRIES);
+        } catch {
+            return first;
+        }
+    }
+
+    private async fetchNodes(timeoutMs: number, retries?: number): Promise<ClusterNode[]> {
+        const query = `nonvoters&ver=2&timeout=2s${retries ? `&retries=${retries}` : ''}`;
+        const res = await fetch(`${this.baseUrl}/nodes?${query}`, { headers: rqliteAuthHeaders(), cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
         if (!res.ok) throw new Error(`rqlite nodes failed: ${res.status}`);
         const json = await res.json();
         const list: any[] = Array.isArray(json?.nodes) ? json.nodes : Object.entries(json || {}).map(([id, n]: [string, any]) => ({ id, ...n }));

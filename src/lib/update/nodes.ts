@@ -4,12 +4,23 @@
  */
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { getConfig } from '@/lib/db/migrations';
-import { detectNodeHost, nodeName, ownContainerIds } from '@/lib/network/node-host';
+import { detectNodeHostWithReason, nodeName, ownContainerIds } from '@/lib/network/node-host';
+import type { HostMissReason } from '@/lib/network/node-host-reason';
 import { WIDGET_API_LEVEL } from '@/lib/widgets/api-level';
 import { OS_API_LEVEL } from '@/lib/os/api-level';
 import { bosunVersion, validVersion } from './version';
 
-export interface NodeRecord { server_id: string | null; container_id: string | null; commit: string; at: string }
+export interface NodeRecord {
+  server_id: string | null;
+  container_id: string | null;
+  commit: string;
+  at: string;
+  /**
+   * Why no server was found, when `server_id` is null. Optional: a record an older build wrote during a rolling update
+   * has none, and an older build ignores it. Server names and counts only, never command output.
+   */
+  reason?: HostMissReason;
+}
 export interface NodeStatus {
   id: string;
   leader: boolean;
@@ -40,11 +51,12 @@ const key = (node: string) => `update.node.${node.replace(/[^A-Za-z0-9_.-]/g, '_
 
 /** Remember which server and container this node runs in (started at boot and refreshed by the update check). */
 export async function recordSelf(): Promise<NodeRecord> {
-  const serverId = await detectNodeHost().catch(() => null);
+  const found = await detectNodeHostWithReason().catch(() => ({ serverId: null, reason: null }));
   const ids = ownContainerIds();
   const rec: NodeRecord = {
-    server_id: serverId, container_id: ids.find(i => i.length === 64) ?? ids[0] ?? null, commit: bosunVersion().commit, at: new Date().toISOString(),
+    server_id: found.serverId, container_id: ids.find(i => i.length === 64) ?? ids[0] ?? null, commit: bosunVersion().commit, at: new Date().toISOString(),
   };
+  if (!found.serverId && found.reason) rec.reason = found.reason;
   await rqlite.execute(
     `INSERT INTO app_config (key, value, description, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,

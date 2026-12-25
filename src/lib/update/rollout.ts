@@ -17,6 +17,7 @@ import { getConfig, setConfig } from '@/lib/db/migrations';
 import { logAudit } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import { nodeName } from '@/lib/network/node-host';
+import { describeHostMiss } from '@/lib/network/node-host-reason';
 import { imageRevision } from './registry';
 import { inspectBosunContainer, removeBosunBackup, replaceBosunContainer, restoreBosunContainer } from './self-container';
 import { health, listNodes, configuredWebPort, recordSelf, webAddress, type NodeStatus } from './nodes';
@@ -157,7 +158,7 @@ export async function plan(nodes: NodeStatus[], opts?: { updating?: ReadonlySet<
     // The node a running rollout is replacing restarts on purpose: its absence is progress, not a problem.
     const addProblem = (message: string) => { if (!opts?.updating?.has(n.id)) problems.push(message); };
     if (!n.reachable || !n.healthy) { addProblem(`${n.id} is not reachable${n.web ? ` at ${n.web}` : ''}`); continue; }
-    if (!n.record?.server_id) { addProblem(`${n.id} does not know which server it runs on (add that server, or set it under Settings → Wake-on-LAN)`); continue; }
+    if (!n.record?.server_id) { addProblem(describeHostMiss(n.id, n.record?.reason)); continue; }
     try {
       const c = await inspectBosunContainer(n.record.server_id, n.record.container_id || '');
       step.container = c.name;

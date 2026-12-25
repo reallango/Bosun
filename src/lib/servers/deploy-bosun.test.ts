@@ -22,7 +22,7 @@ vi.mock('@/lib/db/rqlite-client', () => ({
     getNodes: async () => nodes,
   },
 }));
-vi.mock('@/lib/network/node-host', () => ({ nodeName: () => me, detectNodeHost: async () => null, ownContainerIds: () => [] }));
+vi.mock('@/lib/network/node-host', () => ({ nodeName: () => me, detectNodeHost: async () => null, detectNodeHostWithReason: async () => ({ serverId: null, reason: null }), ownContainerIds: () => [] }));
 vi.mock('@/lib/db/migrations', () => ({ getConfig: async (k: string) => config.get(k) ?? null }));
 vi.mock('@/lib/audit/logger', () => ({ logAudit: async () => undefined }));
 vi.mock('@/lib/notifications/store', () => ({ notify: async (n: { title: string }) => { notices.push(n.title); return true; } }));

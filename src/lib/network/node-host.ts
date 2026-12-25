@@ -3,8 +3,10 @@ import os from 'os';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { getConfig, setConfig } from '@/lib/db/migrations';
 import { effectiveClusterConfig } from '@/lib/cluster/config';
+import { DOCKER } from '@/lib/docker/cli';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
 import { familyOf } from '@/lib/widgets/runtime/platform-ids';
+import type { HostMissReason } from './node-host-reason';
 
 /**
  * Which managed server is this Bosun node's container running on?
@@ -51,42 +53,90 @@ export function matchInspectOutput(ids: string[], stdout: string): boolean {
   return ids.some(id => full.startsWith(id.slice(0, 12)));
 }
 
-const g = globalThis as unknown as { __bosunNodeHost?: { at: number; serverId: string | null } };
+const g = globalThis as unknown as {
+  __bosunNodeHost?: { at: number; serverId: string | null; reason: HostMissReason | null };
+};
 const FOUND_TTL_MS = 10 * 60 * 1000;
 const MISS_TTL_MS = 2 * 60 * 1000;
+
+/** What one server answered about our container. */
+type HostProbe = 'found' | 'asked' | 'no_docker' | 'no_access' | 'unreachable';
+
+/**
+ * The command that asks one server whether its Docker daemon has our container. The exit code says what happened,
+ * so nothing but the container id can ever be read as an answer:
+ * 0 = Docker answered (stdout is the full id), 2 = Docker works but this container is not there,
+ * 3 = no Docker on this host (normal), 4 = Docker is installed but this account may not use it,
+ * 5 = Docker is installed but unusable for another reason (its daemon is not running, ...), which is also a host
+ * this container cannot be running on. Anything else (including a lost SSH connection) = the server could not be asked.
+ */
+function probeCommand(short: string): string {
+  return `${DOCKER}
+out=$($D inspect --format '{{.Id}}' ${short} 2>/dev/null) && { printf '%s\\n' "$out"; exit 0; }
+$D ps >/dev/null 2>&1 && exit 2
+command -v docker >/dev/null 2>&1 || exit 3
+docker ps 2>&1 >/dev/null | grep -qi 'permission denied' && exit 4
+exit 5`;
+}
+
+async function probeServer(serverId: string, short: string, ids: string[]): Promise<HostProbe> {
+  try {
+    const out = await runOnServerId(serverId, probeCommand(short), { timeoutMs: 8000 });
+    if (out.exitCode === 0) return matchInspectOutput(ids, out.stdout) ? 'found' : 'asked';
+    if (out.exitCode === 2 || out.exitCode === 5) return 'asked';
+    if (out.exitCode === 3) return 'no_docker';
+    if (out.exitCode === 4) return 'no_access';
+    return 'unreachable';
+  } catch {
+    return 'unreachable';
+  }
+}
+
+export interface HostLookup {
+  serverId: string | null;
+  /** Why no server was found; null when one was found or the question does not apply (not in a container). */
+  reason: HostMissReason | null;
+}
 
 /**
  * Ask the managed Linux servers which one runs this container: `docker inspect <our container id>` succeeds
  * only on the host whose Docker daemon has it. This does not depend on any widget or on what the poller has
  * stored. The answer is remembered for 10 minutes (2 when nothing was found), since a container rarely moves.
+ * A miss also remembers why, so Settings → Updates can tell the user what to do about it.
  */
-async function pollForHost(ids: string[]): Promise<string | null> {
-  const now = Date.now();
+export async function findNodeHost(ids: string[]): Promise<HostLookup> {
   const hit = g.__bosunNodeHost;
-  if (hit && now - hit.at < (hit.serverId ? FOUND_TTL_MS : MISS_TTL_MS)) return hit.serverId;
+  if (hit && Date.now() - hit.at < (hit.serverId ? FOUND_TTL_MS : MISS_TTL_MS)) {
+    return { serverId: hit.serverId, reason: hit.reason };
+  }
 
   const short = ids.map(id => id.slice(0, 12)).find(s => /^[0-9a-f]{12}$/.test(s));
   let found: string | null = null;
+  const miss: HostMissReason = {};
   if (short) {
     // Any POSIX-family OS package may run Docker; the platform id is not assumed to be `linux`.
-    const r = await rqlite.query("SELECT id, COALESCE(platform, 'linux') FROM servers WHERE ssh_key_id IS NOT NULL ORDER BY name");
-    const candidates = (r.values || []).filter(v => familyOf(String(v[1])) === 'posix').map(v => String(v[0]));
+    const r = await rqlite.query("SELECT id, name, COALESCE(platform, 'linux') FROM servers WHERE ssh_key_id IS NOT NULL ORDER BY name");
+    const candidates = (r.values || []).filter(v => familyOf(String(v[2])) === 'posix')
+      .map(v => ({ id: String(v[0]), name: String(v[1]) }));
+    if (!candidates.length) miss.no_candidates = true;
     // A few at a time, so a large fleet is not asked all at once.
     for (let i = 0; i < candidates.length && !found; i += 6) {
       const batch = candidates.slice(i, i + 6);
-      const results = await Promise.all(batch.map(async (serverId) => {
-        try {
-          const out = await runOnServerId(serverId, `docker inspect --format '{{.Id}}' ${short} 2>/dev/null`, { timeoutMs: 8000 });
-          return out.exitCode === 0 && matchInspectOutput(ids, out.stdout) ? serverId : null;
-        } catch {
-          return null;   // offline, no Docker, no permission: not this one
-        }
-      }));
-      found = results.find(Boolean) ?? null;
+      const results = await Promise.all(batch.map(async c => ({ c, probe: await probeServer(c.id, short, ids) })));
+      for (const { c, probe } of results) {
+        if (probe === 'found') { found ??= c.id; continue; }
+        if (probe === 'asked') miss.asked = (miss.asked ?? 0) + 1;
+        else if (probe === 'no_docker') miss.no_docker = (miss.no_docker ?? 0) + 1;
+        else if (probe === 'no_access') (miss.no_access ??= []).push(c.name);
+        else (miss.unreachable ??= []).push(c.name);
+      }
     }
+  } else {
+    miss.no_candidates = true;
   }
-  g.__bosunNodeHost = { at: now, serverId: found };
-  return found;
+  const reason = found ? null : miss;
+  g.__bosunNodeHost = { at: Date.now(), serverId: found, reason };
+  return { serverId: found, reason };
 }
 
 /** Forget the remembered answer (after changing mappings or when asked to look again). */
@@ -95,13 +145,20 @@ export function forgetDetectedNodeHost(): void {
 }
 
 /**
- * The managed server this Bosun node's container runs on, or null (not in a container, or not found).
+ * The managed server this Bosun node's container runs on, and why when it found none.
  * The managed servers are asked directly (nothing depends on a widget or on what the poller has stored).
  */
-export async function detectNodeHost(): Promise<string | null> {
+export async function detectNodeHostWithReason(): Promise<HostLookup> {
   const ids = ownContainerIds();
-  if (!ids.length) return null;   // not running in a container: there is no host to find
-  return await pollForHost(ids);
+  if (!ids.length) return { serverId: null, reason: null };   // not running in a container: there is no host to find
+  return await findNodeHost(ids);
+}
+
+/**
+ * The managed server this Bosun node's container runs on, or null (not in a container, or not found).
+ */
+export async function detectNodeHost(): Promise<string | null> {
+  return (await detectNodeHostWithReason()).serverId;
 }
 
 export async function getNodeHostMapping(): Promise<string | null> {
