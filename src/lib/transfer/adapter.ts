@@ -230,7 +230,7 @@ class FilesTransferPort implements TransferPort {
   readonly caseInsensitive: boolean;
   readonly separator: '/' | '\\';
   readonly maxPathLength: number;
-  /** Whether the installed package's `rename` action can replace an existing file (1.6.3 and later). */
+  /** Whether the installed package's `rename` action can replace an existing file (1.6.4 and later). */
   readonly renameReplaces: boolean;
   setMtime?: (path: string, modified: number, jail?: string) => Promise<void>;
   private loaded: LoadedSpec;

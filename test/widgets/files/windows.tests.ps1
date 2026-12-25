@@ -429,6 +429,8 @@ function Get-BosunTestFunction([string]$file, [string]$name) {
 . (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Test-BosunDeleteRel')
 . (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Get-BosunDeleteItemPath')
 . (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Test-BosunDeletePathClear')
+. (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Get-BosunDeleteProbe')
+. (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Get-BosunDeleteProbeError')
 
 Check 'a tree row is the compact manifest row' ((New-BosunTreeRow 'docs/note.md' 'file' 2 1797824683) -eq '{"rel_b64":"ZG9jcy9ub3RlLm1k","kind":"file","size":2,"modified":1797824683}')
 Check 'an unreadable folder row says so' ((New-BosunTreeRow 'locked' 'dir' 0 5 -Unreadable) -eq '{"rel_b64":"bG9ja2Vk","kind":"dir","size":0,"modified":5,"unreadable":true}')
@@ -456,10 +458,21 @@ Check 'the base rel is the base' ((Get-BosunDeleteItemPath 'C:\base' '') -eq 'C:
 Check 'a path with no link is clear' (Test-BosunDeletePathClear 'C:\base' 'docs/note.md')
 Check 'the base itself is clear' (Test-BosunDeletePathClear 'C:\base' '')
 
+# "Already gone" needs proof: ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND are absence, ERROR_ACCESS_DENIED is not.
+Check 'a missing file is absent' ((Get-BosunDeleteProbeError (New-Object System.IO.FileNotFoundException 'no')) -eq 'absent')
+Check 'a missing path is absent' ((Get-BosunDeleteProbeError (New-Object System.IO.DirectoryNotFoundException 'no')) -eq 'absent')
+Check 'an access denial is not absence' ((Get-BosunDeleteProbeError (New-Object System.UnauthorizedAccessException 'no')) -eq 'denied')
+Check 'ERROR_FILE_NOT_FOUND is absent' ((Get-BosunDeleteProbeError (New-Object System.IO.IOException -ArgumentList 'no', -2147024894)) -eq 'absent')
+Check 'ERROR_PATH_NOT_FOUND is absent' ((Get-BosunDeleteProbeError (New-Object System.IO.IOException -ArgumentList 'no', -2147024893)) -eq 'absent')
+Check 'ERROR_ACCESS_DENIED is denied' ((Get-BosunDeleteProbeError (New-Object System.IO.IOException -ArgumentList 'no', -2147024891)) -eq 'denied')
+Check 'another error is unknown' ((Get-BosunDeleteProbeError (New-Object System.IO.IOException -ArgumentList 'no', -2147024751)) -eq 'unknown')
+
 $transferProbe = Join-Path ([IO.Path]::GetTempPath()) ('bosun-transfer-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $transferProbe | Out-Null
 $probeFile = Join-Path $transferProbe 'a.txt'
 Set-Content -NoNewline -LiteralPath $probeFile -Value 'abc'
+Check 'an existing file is present' ((Get-BosunDeleteProbe $probeFile) -eq 'present')
+Check 'a missing file is absent' ((Get-BosunDeleteProbe (Join-Path $transferProbe 'missing.txt')) -eq 'absent')
 $fileFacts = Get-BosunTreeFacts (Get-Item -LiteralPath $probeFile -Force)
 Check 'a file is kind file with its size' (($fileFacts[0] -eq 'file') -and ($fileFacts[1] -eq 3) -and ($fileFacts[2] -gt 0))
 $dirFacts = Get-BosunTreeFacts (Get-Item -LiteralPath $transferProbe -Force)
@@ -903,6 +916,16 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Check 'the base folder itself is refused' ($skippedRels[''] -match 'allowed folder')
   Check 'a junction is refused, never deleted' (($failedRels['linkdir'] -eq 'it is now a symbolic link') -and (Test-Path -LiteralPath (Join-Path $delRoot 'linkdir')))
   Check 'the junction target keeps its folder' (Test-Path -LiteralPath (Join-Path $delRoot 'sub'))
+
+  # A root that is really gone, under a folder that is readable, is still "already gone" and is not created.
+  $goneRoot = Join-Path $root 'delete-gone-base'
+  $goneFiles = (Get-BosunNameB64 'x.txt') + "`t1`t1`t" + ('0' * 64)
+  $goneRun = Invoke-BosunTransferScript 'delete_verified' ('{"base":' + (ConvertTo-BosunJsonString $goneRoot) + ',"files":' + (ConvertTo-BosunJsonString $goneFiles) + ',"dirs":"","jail":' + (ConvertTo-BosunJsonString $root) + '}')
+  Check 'delete_verified exits 0 for a missing base' ($goneRun.exit -eq 0)
+  $goneSkipped = @{}
+  foreach ($s in @($goneRun.json.skipped)) { $goneSkipped[(Get-BosunRelText $s.rel_b64)] = $s.reason }
+  Check 'a missing base is already gone' ($goneSkipped['x.txt'] -eq 'already gone')
+  Check 'a missing base is not created' (-not (Test-Path -LiteralPath $goneRoot))
 
   # ---- the engine's staging folder: mkdir, upload into it, then rename it into place --------------
   # The engine copies into a hidden staging folder and renames it onto the final name, both in the same parent.
