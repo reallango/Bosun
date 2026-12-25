@@ -3,9 +3,10 @@
  * confirms the channel close we ask for on timeout/abort/size-cap, and waiting for that
  * 'close' event used to hang the whole request (server provisioning included).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { exec, execRetrying, streamLines } from './ssh';
+import { writeInPieces } from '../ssh/pacing';
 import { PS_STDIN_COMMAND, PS_STDIN_INNER, SHELL_PROBE, parseShellProbe, isWrongShellResult } from './windows';
 
 const tick = () => new Promise(r => setImmediate(r));
@@ -17,11 +18,14 @@ class FakeStream extends EventEmitter {
   signals: string[] = [];
   sent: unknown;
   ended = false;
+  writes: Buffer[] = [];
+  writeAccepts = true;
 
   /** Deliberately never emits 'close': that is the Windows OpenSSH behaviour under test. */
   close() { this.closed += 1; }
   destroy() { this.destroyed += 1; }
   signal(name: string) { this.signals.push(name); }
+  write(chunk: Buffer) { this.writes.push(Buffer.from(chunk)); return this.writeAccepts; }
   end(data?: unknown) { this.ended = true; this.sent = data; }
 }
 
@@ -29,11 +33,13 @@ class FakeClient extends EventEmitter {
   streams: FakeStream[] = [];
   commands: string[] = [];
   execError: Error | null = null;
+  writeAccepts = true;
   onExec?: (cb: (err: Error | null, stream?: FakeStream) => void, stream: FakeStream) => void;
 
   exec(command: string, a: unknown, b?: unknown) {
     const cb = (typeof a === 'function' ? a : b) as (err: Error | null, stream?: FakeStream) => void;
     const stream = new FakeStream();
+    stream.writeAccepts = this.writeAccepts;
     this.commands.push(command);
     this.streams.push(stream);
     if (this.execError) { cb(this.execError); return undefined; }
@@ -164,6 +170,192 @@ describe('exec settle safety', () => {
     client.streams[0].emit('close', 0);
     await p;
     expect(client.streams[0].sent).toBe('Write-Output hi');
+  });
+});
+
+describe('a Windows script sent on stdin', () => {
+  /** A fake Windows host (DefaultShell cmd.exe) whose script channel stays open until the test closes it. */
+  function pacedHost(writeAccepts = true) {
+    const client = new FakeClient();
+    client.writeAccepts = writeAccepts;
+    client.onExec = (cb, stream) => {
+      cb(null, stream);
+      if (client.commands[client.commands.length - 1] === SHELL_PROBE) {
+        stream.emit('data', Buffer.from('C:\\Windows\\system32\\cmd.exe\r\n'));
+        stream.emit('close', 0);
+      }
+    };
+    return client;
+  }
+  /** Let the DefaultShell probe settle and the script channel open. */
+  const micro = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); };
+  const scriptStream = (client: FakeClient) => client.streams[client.streams.length - 1];
+
+  it('writes a script over 2048 bytes in pieces of at most 2048 bytes, 10 ms apart, then ends', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = pacedHost();
+      // 2048 bytes of the first piece end inside the 2-byte 'é', so a piece boundary splits a character.
+      const script = 'a'.repeat(2047) + 'é' + 'b'.repeat(2000);
+      const p = exec(client as any, PS_STDIN_COMMAND, { stdin: script, timeoutMs: 60000 });
+      await micro();
+      const stream = scriptStream(client);
+      expect(client.commands[client.commands.length - 1]).toBe(PS_STDIN_COMMAND);
+      expect(stream.writes.length).toBe(1);
+      expect(stream.writes[0].length).toBe(2048);
+      expect(stream.writes[0].toString('utf8').endsWith('\ufffd')).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(9);
+      expect(stream.writes.length).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stream.writes.length).toBe(2);
+
+      expect(stream.writes.every(w => w.length <= 2048)).toBe(true);
+      expect(Buffer.concat(stream.writes).equals(Buffer.from(script, 'utf8'))).toBe(true);
+      expect(stream.ended).toBe(true);
+      expect(stream.sent).toBeUndefined();
+      stream.emit('close', 0);
+      expect((await p).exitCode).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('sends a script that fits in one piece in one end(data), as before', async () => {
+    const client = pacedHost();
+    const p = exec(client as any, PS_STDIN_COMMAND, { stdin: 'Write-Output 1', timeoutMs: 5000 });
+    await micro();
+    const stream = scriptStream(client);
+    expect(stream.writes).toEqual([]);
+    expect(stream.sent).toBe('Write-Output 1');
+    expect(stream.ended).toBe(true);
+    stream.emit('close', 0);
+    await p;
+  });
+
+  it('leaves a Linux command alone: one end(data) however large the stdin', async () => {
+    const client = new FakeClient();
+    const stdin = 'x'.repeat(5000);
+    const p = exec(client as any, 'cat > /tmp/script.sh', { stdin, timeoutMs: 5000 });
+    const stream = client.streams[0];
+    expect(stream.writes).toEqual([]);
+    expect(stream.sent).toBe(stdin);
+    stream.emit('close', 0);
+    await p;
+  });
+
+  it('waits for drain when the channel is full', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = pacedHost(false);
+      const p = exec(client as any, PS_STDIN_COMMAND, { stdin: 'y'.repeat(5000), timeoutMs: 60000 });
+      await micro();
+      const stream = scriptStream(client);
+      expect(stream.writes.length).toBe(1);
+      // Backpressure, not the pause: no timer may push another piece out.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(stream.writes.length).toBe(1);
+      stream.writeAccepts = true;
+      stream.emit('drain');
+      expect(stream.writes.length).toBe(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(stream.writes.length).toBe(3);
+      expect(stream.ended).toBe(true);
+      stream.emit('close', 0);
+      await p;
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stops writing when the command times out mid-script, and leaves no timer behind', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = pacedHost();
+      const p = exec(client as any, PS_STDIN_COMMAND, { stdin: 'z'.repeat(10000), timeoutMs: 25, graceMs: 10 });
+      await vi.advanceTimersByTimeAsync(25);
+      const stream = scriptStream(client);
+      const written = stream.writes.length;
+      expect(written).toBeGreaterThan(0);
+      expect(written).toBeLessThan(5);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(stream.writes.length).toBe(written);
+      expect(stream.ended).toBe(false);
+      expect(await p).toMatchObject({ timedOut: true, exitCode: 124 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stops writing when the command is aborted mid-script, and leaves no timer behind', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = pacedHost();
+      const controller = new AbortController();
+      const p = exec(client as any, PS_STDIN_COMMAND, {
+        stdin: 'z'.repeat(10000), timeoutMs: 60000, graceMs: 10, signal: controller.signal,
+      });
+      await vi.advanceTimersByTimeAsync(15);
+      const stream = scriptStream(client);
+      const written = stream.writes.length;
+      expect(written).toBeGreaterThan(0);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(stream.writes.length).toBe(written);
+      expect(await p).toMatchObject({ aborted: true, exitCode: -1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stops writing when the channel closes or errors mid-script', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = pacedHost();
+      const p = exec(client as any, PS_STDIN_COMMAND, { stdin: 'w'.repeat(10000), timeoutMs: 60000 });
+      await vi.advanceTimersByTimeAsync(15);
+      const stream = scriptStream(client);
+      const written = stream.writes.length;
+      expect(written).toBeGreaterThan(0);
+      // Our writer listens for the error, so this is not an unhandled 'error' event.
+      stream.emit('error', new Error('channel broke'));
+      stream.emit('close', 3);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(stream.writes.length).toBe(written);
+      expect((await p).exitCode).toBe(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('marks the stdin as sent with the first piece, so a partly sent script is never retried', async () => {
+    const channel = new EventEmitter() as EventEmitter & { writes: Buffer[]; write(chunk: Buffer): boolean; end(): void };
+    channel.writes = [];
+    channel.write = (chunk: Buffer) => { channel.writes.push(Buffer.from(chunk)); return true; };
+    channel.end = () => undefined;
+    vi.useFakeTimers();
+    try {
+      let firstWrites = -1;
+      let firstCalls = 0;
+      const writer = writeInPieces(channel, 'v'.repeat(5000), {
+        end: true,
+        onFirstWrite: () => { firstCalls += 1; firstWrites = channel.writes.length; },
+      });
+      expect(firstCalls).toBe(1);
+      expect(firstWrites).toBe(0);
+      await vi.advanceTimersByTimeAsync(5);
+      writer.cancel();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(firstCalls).toBe(1);
+      expect(await writer.done).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('still reports stdinPending when the script channel never opened', async () => {
+    const client = new FakeClient();
+    client.onExec = (cb, stream) => {
+      if (client.commands[client.commands.length - 1] !== SHELL_PROBE) return; // the script's reply never comes
+      cb(null, stream);
+      stream.emit('data', Buffer.from('C:\\Windows\\system32\\cmd.exe\r\n'));
+      stream.emit('close', 0);
+    };
+    const err = await exec(client as any, PS_STDIN_COMMAND, { stdin: 'a'.repeat(5000), timeoutMs: 5000, startTimeoutMs: 20 }).catch(e => e);
+    expect(err.code).toBe('SSH_EXEC_NO_REPLY');
+    expect(err.stdinPending).toBe(true);
   });
 });
 

@@ -6,7 +6,9 @@
  */
 import type { ClientChannel } from 'ssh2';
 import { buildCancelInvocation } from '@/lib/widgets/runtime/script-run';
+import { getAdapter } from '@/lib/os/registry';
 import type { PlatformId } from '@/lib/os/platforms';
+import { writeInPieces } from './pacing';
 import { loadServerTarget, runOnServerId, sshPool } from './connection-pool';
 import { assertShellAccountSafe, loadShellTarget, runOnShellTarget, type ShellTarget } from './shell-target';
 
@@ -46,16 +48,40 @@ const START_TIMEOUT_MS = 20_000;
 const KILL_GRACE_MS = 5_000;
 
 /** The writable side of a channel: enough to write the Windows script prefix before the body. */
-export interface PrefixChannel { write(chunk: Buffer): unknown; end(): unknown }
+export interface PrefixChannel {
+  write(chunk: Buffer): unknown;
+  end(): unknown;
+  on?(event: string, listener: () => void): unknown;
+  removeListener?(event: string, listener: () => void): unknown;
+}
+
+/** A prefix being written: `done` is true once all of it went out, false if it was stopped first. */
+export interface PrefixWrite { done: Promise<boolean>; cancel(): void }
+
+const PREFIX_WRITTEN: PrefixWrite = { done: Promise.resolve(true), cancel: () => undefined };
 
 /**
  * Write a Windows stream's script (`<decimal length>\n<script>`) to the channel before the body. The prefix is not
  * body: the route's byte counters and `maxBytes` never see it. A download ends the writable side after it, so the
  * bootstrap reads only the prefix and sees EOF.
+ *
+ * A Windows SSH server can drop a large stdin sent in one write (see ssh/pacing), so a Windows prefix is written in
+ * paced pieces; `done` resolves when the whole prefix is out, which is what keeps the body's writes after it. On
+ * POSIX the prefix (if any) is still one write and one end, as before.
  */
-export function writeStreamPrefix(channel: PrefixChannel, prefix?: Buffer, endAfter = false): void {
+export function writeStreamPrefix(
+  channel: PrefixChannel,
+  prefix?: Buffer,
+  endAfter = false,
+  platform?: PlatformId,
+): PrefixWrite {
+  // The PowerShell family is the one that reads a script from stdin (and its server can drop a large one).
+  if (prefix && prefix.length && getAdapter(platform ?? null).family === 'powershell') {
+    return writeInPieces(channel, prefix, { end: endAfter });
+  }
   if (prefix && prefix.length) channel.write(prefix);
   if (endAfter) channel.end();
+  return PREFIX_WRITTEN;
 }
 
 export interface StreamOpenOptions {
@@ -125,12 +151,14 @@ export async function openStreamSession(
   let connectionLost = false;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  let prefixWriter: PrefixWrite | null = null;
   let resolveDone!: (end: StreamEnd) => void;
   const done = new Promise<StreamEnd>((resolve) => { resolveDone = resolve; });
 
   const finish = (exitCode: number, error?: Error) => {
     if (finished) return;
     finished = true;
+    if (prefixWriter) { prefixWriter.cancel(); prefixWriter = null; }
     if (idleTimer) clearTimeout(idleTimer);
     if (graceTimer) clearTimeout(graceTimer);
     idleTimer = null;
@@ -142,6 +170,7 @@ export async function openStreamSession(
   const kill = async (): Promise<void> => {
     if (killed) return;
     killed = true;
+    if (prefixWriter) { prefixWriter.cancel(); prefixWriter = null; }
     try { stream.signal('KILL'); } catch { /* not every server supports it */ }
     try { stream.close(); } catch { /* ignore */ }
     // The pid file is written by the launcher; killing that process and its children stops tar/cat/cp too.
@@ -176,14 +205,24 @@ export async function openStreamSession(
   stream.on('close', (code: number | null) => finish(typeof code === 'number' ? code : -1));
   stream.on('error', (err: Error) => { connectionLost = true; finish(-1, err); });
 
-  // The prefix is the Windows script, never body: writing it must not move the body byte count. Writes are ordered,
-  // so the route's body writes follow it.
-  try {
-    writeStreamPrefix(stream, opts.stdinPrefix, opts.endStdinAfterPrefix);
-  } catch (err) {
-    try { stream.close(); } catch { /* ignore */ }
-    finish(-1, err instanceof Error ? err : new Error(String(err)));
-    throw new StreamError('The host did not accept the stream script', 502, 'STREAM_OPEN_FAILED');
+  // The prefix is the Windows script, never body: writing it must not move the body byte count. The caller writes the
+  // body only after this resolves, so the body's bytes always follow the whole prefix; a download ends after it.
+  if (!killed) {
+    let writer: PrefixWrite;
+    try {
+      writer = writeStreamPrefix(stream, opts.stdinPrefix, opts.endStdinAfterPrefix, opts.platform);
+    } catch (err) {
+      try { stream.close(); } catch { /* ignore */ }
+      finish(-1, err instanceof Error ? err : new Error(String(err)));
+      throw new StreamError('The host did not accept the stream script', 502, 'STREAM_OPEN_FAILED');
+    }
+    prefixWriter = writer;
+    const written = await writer.done;
+    prefixWriter = null;
+    if (!written && !killed) {
+      // The channel closed or errored while the script was still being sent: the stream never started.
+      throw new StreamError('The host did not accept the stream script', 502, 'STREAM_OPEN_FAILED');
+    }
   }
 
   return { stream, done, touch: armIdle, kill };

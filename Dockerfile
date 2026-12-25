@@ -86,6 +86,8 @@ COPY --from=builder /app/src/lib/terminal ./src/lib/terminal
 # Remote display (ws-server.js): the browser-to-SSH bridge for graphical consoles.
 COPY --from=builder /app/src/lib/display ./src/lib/display
 COPY --from=builder /app/src/lib/ssh/shell-account.js /app/src/lib/ssh/windows-shell-account.js ./src/lib/ssh/
+# Paced stdin for a Windows script (collect/ssh.js requires it).
+COPY --from=builder /app/src/lib/ssh/pacing.js ./src/lib/ssh/pacing.js
 # Package widget data shaping and host script running, shared by the web app and the poller.
 # The ownership scan and reconcile the poller runs for packages that declare an ownership scan.
 COPY --from=builder /app/src/lib/widgets/ownership/scan.js /app/src/lib/widgets/ownership/reconcile.js /app/src/lib/widgets/ownership/orphans.js ./src/lib/widgets/ownership/

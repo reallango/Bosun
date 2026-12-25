@@ -20,6 +20,7 @@
 const crypto = require('crypto');
 
 const windows = require('./windows');
+const { writeInPieces } = require('../ssh/pacing');
 
 function loadSsh2() {
   // Required lazily so this module can be imported where ssh2 is unused (tests).
@@ -131,11 +132,13 @@ const NO_REPLY = 'SSH_EXEC_NO_REPLY';
 /**
  * @param {any} client
  * @param {string} command
- * @param {{ stdin?: string, timeoutMs?: number, startTimeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal, graceMs?: number }} [opts]
+ * @param {{ stdin?: string, windowsStdin?: boolean, timeoutMs?: number, startTimeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal, graceMs?: number }} [opts]
+ *   `windowsStdin` is set by the Windows launcher path only: the script is then written in paced pieces (see
+ *   ssh/pacing writeInPieces), because a Windows SSH server can drop a large stdin sent in one write.
  */
 function execRaw(client, command, opts = {}) {
   const {
-    stdin, timeoutMs = 30000, startTimeoutMs = EXEC_START_TIMEOUT_MS, maxBytes = 4 * 1024 * 1024,
+    stdin, windowsStdin = false, timeoutMs = 30000, startTimeoutMs = EXEC_START_TIMEOUT_MS, maxBytes = 4 * 1024 * 1024,
     pty, onData, signal, graceMs = CLOSE_GRACE_MS,
   } = opts;
   const start = Date.now();
@@ -151,6 +154,8 @@ function execRaw(client, command, opts = {}) {
     let stdinSent = false;
     /** @type {any} */
     let stream = null;
+    /** @type {{ done: Promise<boolean>, cancel: () => void } | null} */
+    let stdinWriter = null;
     /** @type {any} */
     let timer = null;
     /** @type {any} */
@@ -159,9 +164,14 @@ function execRaw(client, command, opts = {}) {
     let startTimer = null;
     let settled = false;
 
+    /** Stop sending stdin: nothing more may be written once the command is over or being closed. */
+    function stopStdin() {
+      if (stdinWriter) { stdinWriter.cancel(); stdinWriter = null; }
+    }
     function settle(error, value) {
       if (settled) return;
       settled = true;
+      stopStdin();
       clearTimeout(timer);
       clearTimeout(grace);
       clearTimeout(startTimer);
@@ -185,6 +195,7 @@ function execRaw(client, command, opts = {}) {
      */
     function closeChannel() {
       if (settled) return;
+      stopStdin();
       try { if (stream && stream.signal) stream.signal('KILL'); } catch { /* not supported everywhere */ }
       try { if (stream) stream.close(); } catch { /* ignore */ }
       // No channel to close (the server never answered): nothing to wait for.
@@ -229,8 +240,17 @@ function execRaw(client, command, opts = {}) {
       });
       if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
       if (timedOut || aborted) closeChannel();
-      stdinSent = stdin !== undefined;
-      if (stdin !== undefined) stream.end(stdin); else stream.end();
+      if (stdin !== undefined) {
+        if (windowsStdin) {
+          // `stdinSent` only once the first piece is written: a partly sent script is not "provably never ran".
+          stdinWriter = writeInPieces(stream, stdin, { end: true, onFirstWrite: () => { stdinSent = true; } });
+        } else {
+          stdinSent = true;
+          stream.end(stdin);
+        }
+      } else {
+        stream.end();
+      }
     };
     function take(chunk, toErr) {
       if (settled) return;
@@ -290,14 +310,16 @@ function windowsShell(client) {
  */
 async function execWindowsLauncher(client, opts) {
   const shell = await windowsShell(client);
-  const first = await execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, shell), opts);
+  // A Windows script is written to the channel in paced pieces: a large stdin sent in one write can be dropped.
+  const paced = { ...opts, windowsStdin: true };
+  const first = await execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, shell), paced);
   if (!windows.isWrongShellResult(shell, first)) return first;
   windowsShellOf.delete(client);
   // The failure itself says which shell it was not; a probe that cannot answer falls back to that.
   const next = (await windowsShell(client)) || (shell === 'powershell' ? 'cmd' : 'powershell');
   if (next === (shell || 'cmd')) return first;
   windowsShellOf.set(client, Promise.resolve(next));
-  return execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, next), opts);
+  return execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, next), paced);
 }
 
 /**
