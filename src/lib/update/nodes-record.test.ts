@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const state = vi.hoisted(() => ({
   stored: null as string | null,
   lookup: { serverId: null, reason: null } as { serverId: string | null; reason: Record<string, unknown> | null },
+  lookupError: null as null | Error,
   rows: [] as { key: string; value: string }[],
 }));
 
@@ -22,13 +23,17 @@ vi.mock('@/lib/db/migrations', () => ({ getConfig: async () => null, setConfig: 
 vi.mock('@/lib/network/node-host', () => ({
   nodeName: () => 'node0',
   ownContainerIds: () => ['d'.repeat(64)],
-  detectNodeHostWithReason: async () => state.lookup,
+  detectNodeHostWithReason: async () => {
+    if (state.lookupError) throw state.lookupError;
+    return state.lookup;
+  },
 }));
 
 beforeEach(() => {
   state.stored = null;
   state.rows = [];
   state.lookup = { serverId: null, reason: null };
+  state.lookupError = null;
   process.env.BOSUN_COMMIT = 'abcdef1234567890';
 });
 
@@ -52,6 +57,30 @@ describe('the record a node writes about itself', () => {
     expect(stored).toMatchObject({ server_id: null, reason: { no_access: ['node1'], asked: 2 } });
     // An older build reads the four fields it knows and ignores the rest.
     expect(stored).toMatchObject({ server_id: null, container_id: 'd'.repeat(64), commit: 'abcdef1234567890', at: expect.any(String) });
+  });
+
+  it('records a failed lookup without the error text, and warns instead', async () => {
+    state.lookupError = new Error('rqlite query failed: no leader at 10.0.0.1:4001');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { recordSelf } = await import('./nodes');
+      await recordSelf();
+      const stored = JSON.parse(state.stored!);
+      expect(stored).toMatchObject({ server_id: null, reason: { lookup_failed: true } });
+      expect(state.stored).not.toContain('no leader');
+      expect(state.stored).not.toContain('10.0.0.1');
+      expect(warn).toHaveBeenCalled();
+      expect(String(warn.mock.calls[0].join(' '))).toContain('no leader');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('records that Bosun could not tell which container it runs in', async () => {
+    state.lookup = { serverId: null, reason: { no_container: true } };
+    const { recordSelf } = await import('./nodes');
+    await recordSelf();
+    expect(JSON.parse(state.stored!)).toMatchObject({ server_id: null, reason: { no_container: true } });
   });
 
   it('writes nothing but the record: no secrets, no command output', async () => {

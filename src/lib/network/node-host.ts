@@ -94,8 +94,16 @@ async function probeServer(serverId: string, short: string, ids: string[]): Prom
 
 export interface HostLookup {
   serverId: string | null;
-  /** Why no server was found; null when one was found or the question does not apply (not in a container). */
+  /** Why no server was found; null only when one was found. */
   reason: HostMissReason | null;
+}
+
+/** The POSIX servers this node could be running on. */
+async function candidateServers(): Promise<{ id: string; name: string }[]> {
+  // Any POSIX-family OS package may run Docker; the platform id is not assumed to be `linux`.
+  const r = await rqlite.query("SELECT id, name, COALESCE(platform, 'linux') FROM servers WHERE ssh_key_id IS NOT NULL ORDER BY name");
+  return (r.values || []).filter(v => familyOf(String(v[2])) === 'posix')
+    .map(v => ({ id: String(v[0]), name: String(v[1]) }));
 }
 
 /**
@@ -113,11 +121,18 @@ export async function findNodeHost(ids: string[]): Promise<HostLookup> {
   const short = ids.map(id => id.slice(0, 12)).find(s => /^[0-9a-f]{12}$/.test(s));
   let found: string | null = null;
   const miss: HostMissReason = {};
-  if (short) {
-    // Any POSIX-family OS package may run Docker; the platform id is not assumed to be `linux`.
-    const r = await rqlite.query("SELECT id, name, COALESCE(platform, 'linux') FROM servers WHERE ssh_key_id IS NOT NULL ORDER BY name");
-    const candidates = (r.values || []).filter(v => familyOf(String(v[2])) === 'posix')
-      .map(v => ({ id: String(v[0]), name: String(v[1]) }));
+  if (!short) {
+    // No id we could look for, so there is nothing to ask any server: this says nothing about the servers.
+    miss.no_container = true;
+  } else {
+    let candidates: { id: string; name: string }[];
+    try {
+      candidates = await candidateServers();
+    } catch (error) {
+      // Not remembered: the next check asks again. The record keeps no error text, only that it failed.
+      console.warn('[node-host] could not read the server list:', error instanceof Error ? error.message : error);
+      return { serverId: null, reason: { lookup_failed: true } };
+    }
     if (!candidates.length) miss.no_candidates = true;
     // A few at a time, so a large fleet is not asked all at once.
     for (let i = 0; i < candidates.length && !found; i += 6) {
@@ -131,8 +146,6 @@ export async function findNodeHost(ids: string[]): Promise<HostLookup> {
         else (miss.unreachable ??= []).push(c.name);
       }
     }
-  } else {
-    miss.no_candidates = true;
   }
   const reason = found ? null : miss;
   g.__bosunNodeHost = { at: Date.now(), serverId: found, reason };
@@ -150,7 +163,8 @@ export function forgetDetectedNodeHost(): void {
  */
 export async function detectNodeHostWithReason(): Promise<HostLookup> {
   const ids = ownContainerIds();
-  if (!ids.length) return { serverId: null, reason: null };   // not running in a container: there is no host to find
+  // Not in a container: there is no host to find, and self-update cannot replace a container that is not there.
+  if (!ids.length) return { serverId: null, reason: { no_container: true } };
   return await findNodeHost(ids);
 }
 

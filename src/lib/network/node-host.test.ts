@@ -7,9 +7,15 @@ import { DOCKER } from '@/lib/docker/cli';
 
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
 
-const db = vi.hoisted(() => ({ rows: [] as unknown[][] }));
+const db = vi.hoisted(() => ({ rows: [] as unknown[][], calls: 0, fail: null as null | Error }));
 vi.mock('@/lib/db/rqlite-client', () => ({
-  rqlite: { query: async () => ({ columns: [], types: [], values: db.rows }) },
+  rqlite: {
+    query: async () => {
+      db.calls += 1;
+      if (db.fail) throw db.fail;
+      return { columns: [], types: [], values: db.rows };
+    },
+  },
 }));
 
 interface SshCall { serverId: string; command: string; timeoutMs: number | undefined }
@@ -77,6 +83,8 @@ beforeEach(() => {
     if (found) fs.symlinkSync(found, path.join(tools, tool));
   }
   db.rows = [];
+  db.calls = 0;
+  db.fail = null;
   ssh.calls = [];
   // The command really runs, with the fake docker and sudo of that server first on PATH (and no real Docker at all).
   ssh.run = async (serverId, command) => {
@@ -112,9 +120,9 @@ describe('matchInspectOutput', () => {
 });
 
 describe('finding the server this container runs on', () => {
-  const find = async () => {
+  const find = async (ids: string[] = [FULL]) => {
     const { findNodeHost } = await import('./node-host');
-    return await findNodeHost([FULL]);
+    return await findNodeHost(ids);
   };
 
   it.skipIf(!hasSh)('finds the host with plain docker', async () => {
@@ -190,6 +198,49 @@ describe('finding the server this container runs on', () => {
     const calls = ssh.calls.length;
     expect(await find()).toEqual({ serverId: null, reason: { asked: 1 } });
     expect(ssh.calls).toHaveLength(calls);
+  });
+
+  it('says it could not tell which container it runs in when there is no id to look for', async () => {
+    db.rows = [server('s1', 'node0')];
+    fakeServer('s1', 'ok');
+    expect(await find(['not-a-container-id'])).toEqual({ serverId: null, reason: { no_container: true } });
+    expect(await find([])).toEqual({ serverId: null, reason: { no_container: true } });
+    expect(ssh.calls).toHaveLength(0);
+    expect(db.calls).toBe(0);   // nothing to look up, so the server list is not read either
+  });
+
+  it('records that the lookup failed, warns, and tries again next time', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      db.fail = new Error('rqlite query failed: no leader');
+      expect(await find()).toEqual({ serverId: null, reason: { lookup_failed: true } });
+      expect(ssh.calls).toHaveLength(0);
+      expect(warn).toHaveBeenCalled();
+      expect(String(warn.mock.calls[0].join(' '))).toContain('no leader');
+      // Not remembered: the next check asks the database again.
+      expect(await find()).toEqual({ serverId: null, reason: { lookup_failed: true } });
+      expect(db.calls).toBe(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('says it is not in a container when it has no container id at all', async () => {
+    const read = fs.readFileSync;
+    const fsSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (String(file).startsWith('/proc/')) throw new Error('not in a container');
+      return (read as unknown as (...args: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync);
+    const hostSpy = vi.spyOn(os, 'hostname').mockReturnValue('my-host');
+    try {
+      const { detectNodeHostWithReason, detectNodeHost } = await import('./node-host');
+      expect(await detectNodeHostWithReason()).toEqual({ serverId: null, reason: { no_container: true } });
+      expect(await detectNodeHost()).toBe(null);   // Wake-on-LAN keeps its old answer, without throwing
+      expect(ssh.calls).toHaveLength(0);
+    } finally {
+      fsSpy.mockRestore();
+      hostSpy.mockRestore();
+    }
   });
 
   it.skipIf(!hasSh)('keeps detectNodeHost() answering the same as before (Wake-on-LAN uses it)', async () => {

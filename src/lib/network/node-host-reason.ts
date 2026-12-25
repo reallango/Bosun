@@ -5,6 +5,10 @@
  * Server names only: no secrets, no command output, no addresses.
  */
 export interface HostMissReason {
+  /** The lookup itself failed (the server list could not be read), so the answer is unknown. Not remembered: retried. */
+  lookup_failed?: boolean;
+  /** Bosun could not tell which container it runs in: it is not in one, or its id is unreadable. Self-update needs Docker. */
+  no_container?: boolean;
   /** No added server has an SSH key, so there was nobody to ask. */
   no_candidates?: boolean;
   /** Servers that could not be asked: Docker is installed, but the SSH account may not use it (no docker group, no passwordless sudo). */
@@ -33,12 +37,14 @@ function nameList(names: string[]): string {
 }
 
 /**
- * The message for a node that has no server recorded, from what its search found. `reason` is absent in a record an
- * older build wrote during a rolling update: then only a general answer is possible.
+ * The message for a node that has no server recorded, from what its search found. `reason` is absent only in a record
+ * an older build wrote during a rolling update: then nothing but the bare fact is known.
  */
 export function describeHostMiss(node: string, reason?: HostMissReason | null): string {
   const head = `${node} has not found which server it runs on.`;
-  if (!reason) return `${head} It did not record why (an older build wrote that record). ${ADD_SERVER} ${RECHECK}`;
+  if (!reason) return `${head} It did not record why. ${ADD_SERVER} ${RECHECK}`;
+  if (reason.lookup_failed) return `${head} The lookup failed, so it does not know yet, and it will be tried again. ${RECHECK}`;
+  if (reason.no_container) return `${head} It could not tell which container it runs in, or it is not running in one. Bosun updates itself only when it runs in Docker. ${RECHECK}`;
   if (reason.no_candidates) return `${head} No added server has an SSH key, so there was nothing to ask. ${ADD_SERVER} ${RECHECK}`;
 
   const access = reason.no_access ?? [];
