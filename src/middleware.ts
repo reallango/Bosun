@@ -66,5 +66,9 @@ export function loginUrl(request: NextRequest): URL {
 }
 
 export const config = {
-    matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+    // Only page navigation needs the sign-in redirect. API and WebSocket paths answer their own auth and must skip
+    // the middleware: Next 15 clones every matched request body for the middleware up to 10 MB
+    // (experimental.middlewareClientMaxBodySize) and truncates the rest, which would cut widget-stream uploads (2 GB)
+    // and database imports (256 MB).
+    matcher: ['/((?!_next/static|_next/image|favicon.ico|api/|ws/).*)'],
 };
