@@ -174,13 +174,13 @@ describe('exec settle safety', () => {
 });
 
 describe('a Windows script sent on stdin', () => {
-  /** A fake Windows host (DefaultShell cmd.exe) whose script channel stays open until the test answers it. */
-  function scriptHost() {
+  /** A fake Windows host whose script channel stays open until the test answers it. */
+  function scriptHost(defaultShell: 'cmd' | 'powershell' = 'cmd') {
     const client = new FakeClient();
     client.onExec = (cb, stream) => {
       cb(null, stream);
       if (client.commands[client.commands.length - 1] === SHELL_PROBE) {
-        stream.emit('data', Buffer.from('C:\\Windows\\system32\\cmd.exe\r\n'));
+        stream.emit('data', Buffer.from(defaultShell === 'cmd' ? 'C:\\Windows\\system32\\cmd.exe\r\n' : '%COMSPEC%\r\n'));
         stream.emit('close', 0);
       }
     };
@@ -288,7 +288,8 @@ describe('a Windows script sent on stdin', () => {
   });
 
   it('passes a wrong shell\'s error through and ends the channel at once', async () => {
-    const client = scriptHost();
+    // The host says its DefaultShell is PowerShell, but cmd.exe runs the inner form and cannot parse it.
+    const client = scriptHost('powershell');
     const p = exec(client as any, PS_STDIN_COMMAND, { stdin: 'script', timeoutMs: 5000 });
     await micro();
     const stream = scriptStream(client);
@@ -299,6 +300,129 @@ describe('a Windows script sent on stdin', () => {
     const r = await p;
     expect(r).toMatchObject({ stdout: '', exitCode: 1 });
     expect(r.stderr).toContain("'try' is not recognized");
+  });
+
+  it('keeps waiting for the ack through CLIXML progress on stderr', async () => {
+    const client = scriptHost();
+    const p = exec(client as any, PS_STDIN_COMMAND, { stdin: 'script', timeoutMs: 5000 });
+    await micro();
+    const stream = scriptStream(client);
+    // Autoloading a module on an account's first run writes progress as CLIXML before the launcher has read anything.
+    stream.stderr.emit('data', Buffer.from('#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><S N="Activity">Preparing modules for first use.</S></Obj></Objs>\r\n'));
+    expect(stream.ends).toBe(0);
+    stream.emit('data', Buffer.from(`${ACK_LINE}done\n`));
+    expect(stream.ends).toBe(1);
+    stream.emit('close', 0);
+    const r = await p;
+    expect(r.stdout).toBe('done\n');
+    expect(r.stderr).toContain('Preparing modules for first use');
+    expect(r.exitCode).toBe(0);
+  });
+
+  it('sends the end of input 3 s after stderr without an ack, and still strips a late ack', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = scriptHost();
+      const p = exec(client as any, PS_STDIN_COMMAND, { stdin: 'script', timeoutMs: 60000 });
+      await micro();
+      const stream = scriptStream(client);
+      stream.stderr.emit('data', Buffer.from('#< CLIXML\r\n<Objs>Preparing modules for first use.</Objs>\r\n'));
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(stream.ends).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stream.ends).toBe(1);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(stream.ends).toBe(1);
+      stream.emit('data', Buffer.from(`${ACK_LINE}done\n`));
+      expect(stream.ends).toBe(1);
+      stream.emit('close', 0);
+      expect((await p).stdout).toBe('done\n');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('ends the input at once on a wrong-shell error, without waiting out the stderr grace, and retries once', async () => {
+    vi.useFakeTimers();
+    try {
+      // A PowerShell DefaultShell that becomes cmd.exe: the inner form fails to parse, and cmd.exe then waits for an
+      // end of input it would never get from the timeout alone.
+      const client = new FakeClient();
+      let shell: 'cmd' | 'powershell' = 'powershell';
+      const scripts: FakeStream[] = [];
+      client.onExec = (cb, stream) => {
+        const cmd = client.commands[client.commands.length - 1];
+        cb(null, stream);
+        if (cmd === SHELL_PROBE) {
+          stream.emit('data', Buffer.from(shell === 'cmd' ? 'C:\\Windows\\system32\\cmd.exe\r\n' : '%COMSPEC%\r\n'));
+          stream.emit('close', 0);
+          return;
+        }
+        scripts.push(stream);
+        if (cmd === PS_STDIN_COMMAND) {
+          stream.emit('data', Buffer.from(`${ACK_LINE}ok\n`));
+          stream.emit('close', 0);
+          return;
+        }
+        const end = stream.end.bind(stream);
+        stream.end = (data?: unknown) => { end(data); shell = 'cmd'; stream.emit('close', 1); };
+        stream.stderr.emit('data', Buffer.from("'try' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n"));
+      };
+      const p = exec(client as any, PS_STDIN_COMMAND, { stdin: 'script', timeoutMs: 60000 });
+      await micro();
+      expect(scripts[0].ends).toBe(1); // ended on the error itself, no 3 s wait
+      const r = await p;
+      expect(r).toMatchObject({ stdout: 'ok\n', exitCode: 0 });
+      expect(client.commands).toEqual([SHELL_PROBE, PS_STDIN_INNER, SHELL_PROBE, PS_STDIN_COMMAND]);
+      expect(scripts.length).toBe(2); // the script ran once, on the retry
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('clears the stderr grace timer on the ack, on close, on timeout and on abort', async () => {
+    vi.useFakeTimers();
+    const CLIXML = Buffer.from('#< CLIXML\r\n<Objs>Preparing modules for first use.</Objs>\r\n');
+    try {
+      const acked = scriptHost();
+      const pa = exec(acked as any, PS_STDIN_COMMAND, { stdin: 's', timeoutMs: 60000 });
+      await micro();
+      const sa = scriptStream(acked);
+      expect(vi.getTimerCount()).toBe(1); // the command's own timeout
+      sa.stderr.emit('data', CLIXML);
+      expect(vi.getTimerCount()).toBe(2);
+      sa.emit('data', Buffer.from(ACK_LINE));
+      expect(vi.getTimerCount()).toBe(1);
+      sa.emit('close', 0);
+      await pa;
+      expect(vi.getTimerCount()).toBe(0);
+
+      const closed = scriptHost();
+      const pc = exec(closed as any, PS_STDIN_COMMAND, { stdin: 's', timeoutMs: 60000 });
+      await micro();
+      const sc = scriptStream(closed);
+      sc.stderr.emit('data', CLIXML);
+      expect(vi.getTimerCount()).toBe(2);
+      sc.emit('close', 0);
+      await pc;
+      expect(vi.getTimerCount()).toBe(0);
+
+      const timedOut = scriptHost();
+      const pt = exec(timedOut as any, PS_STDIN_COMMAND, { stdin: 's', timeoutMs: 100, graceMs: 10 });
+      await micro();
+      scriptStream(timedOut).stderr.emit('data', CLIXML);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await pt).toMatchObject({ timedOut: true, exitCode: 124 });
+      expect(vi.getTimerCount()).toBe(0);
+
+      const aborted = scriptHost();
+      const controller = new AbortController();
+      const pab = exec(aborted as any, PS_STDIN_COMMAND, { stdin: 's', timeoutMs: 60000, graceMs: 10, signal: controller.signal });
+      await micro();
+      scriptStream(aborted).stderr.emit('data', CLIXML);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(await pab).toMatchObject({ aborted: true, exitCode: -1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it('passes unexpected stdout through unchanged and ends, without waiting for the timeout', async () => {
@@ -401,6 +525,9 @@ describe('a Windows script sent on stdin', () => {
     expect(execScript('Write-Output 1').stdin.endsWith(`${SCRIPT_END_MARKER}\n`)).toBe(true);
     expect(PS_STDIN_INNER.startsWith('try')).toBe(true);
     expect(PS_STDIN_INNER).toContain(`-ceq '${SCRIPT_END_MARKER}'`);
+    // No New-Object: the launcher must not need a module autoload (and its CLIXML progress) before its ack.
+    expect(PS_STDIN_INNER).toContain('$bosunIn=[Collections.ArrayList]::new()');
+    expect(PS_STDIN_INNER).not.toContain('New-Object');
     expect(PS_STDIN_INNER).toContain(`WriteLine('${SCRIPT_ACK}')`);
     expect(PS_STDIN_INNER).not.toContain('"');
     expect(PS_STDIN_INNER).not.toContain('%');

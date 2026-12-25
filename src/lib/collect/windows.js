@@ -143,11 +143,14 @@ M 'end'
 // `%` characters.
 const SCRIPT_END_MARKER = '#bosun-end-of-script';
 const SCRIPT_ACK = '#bosun-script-received';
+/** What the launcher says when the end marker never arrived: the client sends the end of input at once on it. */
+const SCRIPT_INCOMPLETE_MESSAGE = 'bosun: the script did not arrive completely';
 const PS_STDIN_INNER = 'try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; '
-  + '$bosunIn=New-Object Collections.ArrayList; $bosunEnd=$false; '
+  // `::new()` rather than New-Object: the launcher must not need a module autoload before its ack.
+  + '$bosunIn=[Collections.ArrayList]::new(); $bosunEnd=$false; '
   + `foreach ($bosunLine in $input) { if ($bosunLine -ceq '${SCRIPT_END_MARKER}') { $bosunEnd=$true; break }; `
   + '[void]$bosunIn.Add($bosunLine) }; '
-  + `if (-not $bosunEnd) { [Console]::Error.WriteLine('bosun: the script did not arrive completely'); exit 97 }; `
+  + `if (-not $bosunEnd) { [Console]::Error.WriteLine('${SCRIPT_INCOMPLETE_MESSAGE}'); exit 97 }; `
   + `[Console]::Out.WriteLine('${SCRIPT_ACK}'); `
   + '. ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString('
   + '[Console]::InputEncoding.GetBytes(($bosunIn.ToArray() -join [char]10)))))';
@@ -188,7 +191,17 @@ function parseShellProbe(stdout) {
  */
 function isWrongShellResult(shell, r) {
   if (!r || r.exitCode === 0 || r.timedOut || r.aborted || String(r.stdout || '').trim() !== '') return false;
-  const err = String(r.stderr || '');
+  return isWrongShellStderr(shell, r.stderr);
+}
+
+/**
+ * The stderr of a wrong-shell failure, on its own: the same two patterns as isWrongShellResult, for a caller that has
+ * stderr but no result yet (collect/ssh ends the input at once on one, instead of waiting for the launcher to exit).
+ * @param {'cmd' | 'powershell' | null} shell
+ * @param {unknown} stderr
+ */
+function isWrongShellStderr(shell, stderr) {
+  const err = String(stderr || '');
   return shell === 'powershell'
     ? /\btry\b/.test(err) && !/ParserError/.test(err)
     : err.includes('@powershell.exe') && /ParserError/.test(err);
@@ -489,4 +502,4 @@ function cleanPowerShellOutput(text) {
   return [rest, lines.join('').trim()].filter(Boolean).join('\n');
 }
 
-module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, PS_STDIN_COMMAND, PS_STDIN_INNER, SCRIPT_END_MARKER, SCRIPT_ACK, SHELL_PROBE, parseShellProbe, commandForShell, isWrongShellResult, buildCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };
+module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, PS_STDIN_COMMAND, PS_STDIN_INNER, SCRIPT_END_MARKER, SCRIPT_ACK, SCRIPT_INCOMPLETE_MESSAGE, SHELL_PROBE, parseShellProbe, commandForShell, isWrongShellResult, isWrongShellStderr, buildCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };
