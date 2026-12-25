@@ -2,10 +2,9 @@ import path from 'node:path';
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  experimental: {
-    // Required on Next 14 for src/instrumentation.ts to be invoked.
-    instrumentationHook: true,
-  },
+  // Bosun renders no next/image: the optimizer would only add an attack surface (and sharp) for nothing.
+  // With this set Next answers /_next/image as a 404 and never loads the image optimizer.
+  images: { unoptimized: true },
   webpack: (config, { isServer }) => {
     if (isServer) {
       config.externals = [...(config.externals || []), 'ssh2'];

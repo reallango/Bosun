@@ -1,5 +1,6 @@
 /**
- * Next.js instrumentation hook (enabled via experimental.instrumentationHook).
+ * Next.js instrumentation hook. Stable since Next 15 (no config flag): the file is
+ * invoked once per Node.js server process at startup.
  *
  * Creates/upgrades the database schema once per Node.js server process at
  * startup (retrying while rqlite comes up), so the poller and the UI never see

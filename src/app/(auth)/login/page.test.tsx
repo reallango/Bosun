@@ -62,7 +62,7 @@ const settings = (over: Record<string, unknown> = {}) => ({
 
 async function load(params: Record<string, string | string[]> = {}): Promise<{ redirect?: string; html?: string }> {
   try {
-    const element = await LoginPage({ searchParams: params });
+    const element = await LoginPage({ searchParams: Promise.resolve(params) });
     return { html: renderToStaticMarkup(element) };
   } catch (error) {
     if (error instanceof Error && error.message === 'NEXT_REDIRECT') return { redirect: (error as Error & { path: string }).path };

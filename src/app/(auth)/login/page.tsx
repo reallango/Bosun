@@ -18,12 +18,13 @@ function one(value: string | string[] | undefined): string | null {
   return value ?? null;
 }
 
-export default async function LoginPage({ searchParams }: { searchParams?: SearchParams }) {
+export default async function LoginPage(props: { searchParams?: Promise<SearchParams> }) {
+  const searchParams = await props.searchParams;
   if (await isSetupRequired()) redirect('/setup');
 
   const params = searchParams || {};
-  const requestHeaders = headers();
-  const requestCookies = cookies();
+  const requestHeaders = await headers();
+  const requestCookies = await cookies();
 
   const rawError = one(params.error);
   const errorCode = isOidcErrorCode(rawError) ? rawError : null;

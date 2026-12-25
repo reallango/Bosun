@@ -34,7 +34,7 @@ vi.mock('@/lib/ssh/connection-pool', () => ({ sshPool: { executeCommand: h.execu
 
 import { POST } from './route';
 
-const params = { params: Promise.resolve({ serverId: 's1' }) } as unknown as { params: { serverId: string } };
+const params = { params: Promise.resolve({ serverId: 's1' }) };
 const post = () => POST(new NextRequest('https://bosun.test/api/servers/s1/test', { method: 'POST' }), params);
 
 const sshError = (message: string, extra: Record<string, unknown> = {}) => Object.assign(new Error(message), extra);

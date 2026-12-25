@@ -44,7 +44,7 @@ vi.mock('@/lib/ssh/connection-pool', () => ({ sshPool: { drainServer: vi.fn() } 
 
 import { PATCH } from './route';
 
-const params = { params: { serverId: 's1' } };
+const params = { params: Promise.resolve({ serverId: 's1' }) };
 const patch = (body: Record<string, unknown>) => PATCH(new NextRequest('https://bosun.test/api/servers/s1', {
   method: 'PATCH', body: JSON.stringify(body),
 }), params);

@@ -103,10 +103,11 @@ async function waitForDrain(session: StreamSession): Promise<boolean> {
   return Promise.race([drained, ended]);
 }
 
-export async function GET(request: NextRequest, { params }: { params: Promise<RouteParams> }) {
+export async function GET(request: NextRequest, props: { params: Promise<RouteParams> }) {
+  const params = await props.params;
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
-  const p = await params;
+  const p = params;
   const started = Date.now();
   let prepared: PreparedStream | null = null;
   try {
@@ -238,10 +239,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<Ro
   }
 }
 
-export async function PUT(request: NextRequest, { params }: { params: Promise<RouteParams> }) {
+export async function PUT(request: NextRequest, props: { params: Promise<RouteParams> }) {
+  const params = await props.params;
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
-  const p = await params;
+  const p = params;
   const started = Date.now();
   let prepared: PreparedStream | null = null;
   try {
