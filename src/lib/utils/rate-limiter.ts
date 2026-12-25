@@ -142,11 +142,31 @@ export class RateLimiter {
   }
 }
 
-export const loginRateLimit: RateLimitConfig = { maxAttempts: 5, windowMs: 15 * 60 * 1000, lockoutMs: 30 * 60 * 1000 };
+/**
+ * Test-only switch for a throwaway instance that runs automated suites: only
+ * BOSUN_TEST_LIMITS=1 turns it on (docs/test-limits.md). Environment only, so
+ * no UI, database setting or API can raise the limits.
+ */
+export function testLimitsEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.BOSUN_TEST_LIMITS === '1';
+}
+
+/** `base` normally, `raised` when the test-only switch is on. */
+function limitConfig(base: RateLimitConfig, raised: RateLimitConfig): RateLimitConfig {
+  return testLimitsEnabled() ? raised : base;
+}
+
+export const loginRateLimit: RateLimitConfig = limitConfig(
+  { maxAttempts: 5, windowMs: 15 * 60 * 1000, lockoutMs: 30 * 60 * 1000 },
+  { maxAttempts: 100, windowMs: 15 * 60 * 1000, lockoutMs: 30 * 60 * 1000 },
+);
 const sshRateLimit: RateLimitConfig = { maxAttempts: 60, windowMs: 60 * 1000, lockoutMs: 0 };
 const apiRateLimit: RateLimitConfig = { maxAttempts: 120, windowMs: 60 * 1000, lockoutMs: 0 };
 /** Destructive/admin actions (container control, model pull/delete). */
-const actionRateLimit: RateLimitConfig = { maxAttempts: 20, windowMs: 60 * 1000, lockoutMs: 0 };
+const actionRateLimit: RateLimitConfig = limitConfig(
+  { maxAttempts: 20, windowMs: 60 * 1000, lockoutMs: 0 },
+  { maxAttempts: 1000, windowMs: 60 * 1000, lockoutMs: 0 },
+);
 
 const loginLimiter = new RateLimiter(loginRateLimit);
 const sshLimiter = new RateLimiter(sshRateLimit);
@@ -170,7 +190,10 @@ export function consumeOidcRateLimit(ip: string): RateLimitResult {
  * spread over many addresses (or behind one shared proxy address). No lockout,
  * so nobody can lock a person out of their own account for long.
  */
-export const accountLoginRateLimit: RateLimitConfig = { maxAttempts: 10, windowMs: 15 * 60 * 1000, lockoutMs: 0 };
+export const accountLoginRateLimit: RateLimitConfig = limitConfig(
+  { maxAttempts: 10, windowMs: 15 * 60 * 1000, lockoutMs: 0 },
+  { maxAttempts: 200, windowMs: 15 * 60 * 1000, lockoutMs: 0 },
+);
 const accountLoginLimiter = new RateLimiter(accountLoginRateLimit);
 
 /** The address limit, plus the per-account one when a username is given. */
