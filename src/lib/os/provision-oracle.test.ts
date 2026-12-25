@@ -10,7 +10,7 @@ import { linuxPruneScript, linuxRemoveScript, windowsRemoveScript, keyBody } fro
 import { shellAccountScript, SHELL_VERIFY_COMMAND } from '@/lib/ssh/shell-account';
 import { windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND } from '@/lib/ssh/windows-shell-account';
 import { pruneWindowsKeysScript } from '@/lib/ssh/windows-keys';
-import { execScript, UTF8_OUTPUT } from '@/lib/collect/windows';
+import { execScript, UTF8_OUTPUT, SCRIPT_END_MARKER } from '@/lib/collect/windows';
 import { setupServiceAccount as windowsSetupServiceAccount } from './provision-windows';
 
 const h = vi.hoisted(() => ({ calls: [] as unknown[] }));
@@ -126,9 +126,12 @@ describe('Windows package scripts are byte-identical to the legacy generators', 
       input.publicKey,
     );
     expect(result.error).toBeUndefined();
+    // execScript frames the script: the UTF-8 switch in front, the launcher's end marker behind.
+    const suffix = `\n${SCRIPT_END_MARKER}\n`;
     const scripts = h.calls.map(command => {
       const stdin = typeof command === 'string' ? command : (command as { stdin: string }).stdin;
-      return stdin.startsWith(UTF8_OUTPUT) ? stdin.slice(UTF8_OUTPUT.length) : stdin;
+      const text = stdin.startsWith(UTF8_OUTPUT) ? stdin.slice(UTF8_OUTPUT.length) : stdin;
+      return text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
     });
     expect(scripts).toHaveLength(3);
     return { accountScript: scripts[0], keyScript: scripts[1], passwordAuthScript: scripts[2] };

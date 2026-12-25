@@ -118,6 +118,18 @@ M 'end'
 // script to it. `$input` is that host reader: live on Windows Server 2025 and Windows 11 it returned the whole
 // script whether it arrived at once, 2 s late or in 512-byte pieces.
 //
+// What actually fails is the stdin EOF, not the data. Measured on Windows Server 2025 (Win32-OpenSSH, ssh2, 4
+// commands at once on one connection): a 7 KB script written in one go hung in 9 of 48 runs, 20 KB in 9 of 48,
+// 3 KB in 0 of 48; 7 KB in 1 KB pieces 10 ms apart hung 0 of 48, but live 8 KB scripts still hung 3 of 60 and
+// 1 KB pieces 3 of 192. In 27 of 27 instrumented hangs every line of the script had been read: the data always
+// arrives, and the end of input is what is lost when it is sent before the remote process has read the data with
+// more than about 4 KB pending. `@($input)` then waits for EOF for ever. Pacing the writes only made it rarer.
+//
+// So the client never sends EOF with the data. The launcher reads lines until the `#bosun-end-of-script` marker,
+// prints `#bosun-script-received`, and the client sends EOF only after that line arrived: by then the launcher has
+// read everything. EOF is still sent, because Windows PowerShell waits for its stdin reader when it exits. A script
+// that stops before the marker (the channel dropped) fails with exit 97 instead of running half a script.
+//
 // `$input` has already decoded the bytes with the console input code page (437/850) before the command runs, so
 // setting [Console]::InputEncoding is too late ("café" arrived as "caf├⌐"). The text is turned back into the
 // original bytes with that same code page and decoded as UTF-8: the OEM code pages map every byte, so this is
@@ -127,9 +139,18 @@ M 'end'
 // -EncodedCommand, so `$script:` variables that a package script's functions write (e.g. widgets/vm detect.ps1)
 // are the same ones the script reads. The command contains `$input`; cmd.exe (Windows OpenSSH's default shell)
 // leaves `$` alone. A host whose DefaultShell is PowerShell gets only the inner part (see SHELL_PROBE below).
+// The launcher travels inside a cmd.exe double-quoted `-Command` argument, so it holds no double quotes and no
+// `%` characters.
+const SCRIPT_END_MARKER = '#bosun-end-of-script';
+const SCRIPT_ACK = '#bosun-script-received';
 const PS_STDIN_INNER = 'try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; '
+  + '$bosunIn=New-Object Collections.ArrayList; $bosunEnd=$false; '
+  + `foreach ($bosunLine in $input) { if ($bosunLine -ceq '${SCRIPT_END_MARKER}') { $bosunEnd=$true; break }; `
+  + '[void]$bosunIn.Add($bosunLine) }; '
+  + `if (-not $bosunEnd) { [Console]::Error.WriteLine('bosun: the script did not arrive completely'); exit 97 }; `
+  + `[Console]::Out.WriteLine('${SCRIPT_ACK}'); `
   + '. ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString('
-  + '[Console]::InputEncoding.GetBytes((@($input) -join [char]10)))))';
+  + '[Console]::InputEncoding.GetBytes(($bosunIn.ToArray() -join [char]10)))))';
 const PS_STDIN_COMMAND = `@powershell.exe -NoLogo -NoProfile -NonInteractive -Command "${PS_STDIN_INNER}"`;
 
 /**
@@ -194,12 +215,13 @@ const UTF8_OUTPUT = [
 /**
  * The command and the stdin that run `script` on a Windows host. The script's own `exit N` is the
  * process exit code; stdout and stderr come back as they did before, CLIXML included. Every script starts with
- * UTF8_OUTPUT so non-ASCII text survives the console code page.
+ * UTF8_OUTPUT so non-ASCII text survives the console code page, and ends with the end marker the launcher reads
+ * before it answers with SCRIPT_ACK (see PS_STDIN_INNER: the client sends EOF only after that answer).
  * @param {string} script PowerShell text (UTF-8)
  * @returns {{ command: string, stdin: string }}
  */
 function execScript(script) {
-  return { command: PS_STDIN_COMMAND, stdin: UTF8_OUTPUT + String(script) };
+  return { command: PS_STDIN_COMMAND, stdin: `${UTF8_OUTPUT}${String(script)}\n${SCRIPT_END_MARKER}\n` };
 }
 
 /** The command (and stdin) for the given probes (names are validated). */
@@ -467,4 +489,4 @@ function cleanPowerShellOutput(text) {
   return [rest, lines.join('').trim()].filter(Boolean).join('\n');
 }
 
-module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, PS_STDIN_COMMAND, PS_STDIN_INNER, SHELL_PROBE, parseShellProbe, commandForShell, isWrongShellResult, buildCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };
+module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, PS_STDIN_COMMAND, PS_STDIN_INNER, SCRIPT_END_MARKER, SCRIPT_ACK, SHELL_PROBE, parseShellProbe, commandForShell, isWrongShellResult, buildCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };

@@ -784,7 +784,7 @@ function Invoke-CimMethod {
       const inv = buildScriptInvocation('windows', composed(file), params, { jobId });
       const run = execScript(inv.command);
       expect(run.command.length, `${file}: the cmd.exe command line stays the fixed launcher`).toBeLessThan(1000);
-      expect(run.stdin.endsWith(inv.command), `${file}: the whole script is on stdin`).toBe(true);
+      expect(run.stdin, `${file}: the whole script is on stdin`).toContain(inv.command);
     }
   });
 });
