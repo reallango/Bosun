@@ -81,12 +81,13 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   }
 }
 
-export async function DELETE(request: NextRequest, { params }: { params: Promise<{ dashboardId: string }> }) {
+export async function DELETE(request: NextRequest, props: { params: Promise<{ dashboardId: string }> }) {
+  const params = await props.params;
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
   const roleError = await requirePermission(auth, 'dashboards.edit');
   if (roleError) return roleError;
-  const { dashboardId } = await params;
+  const { dashboardId } = params;
   try {
     const existing = await rqlite.query('SELECT type FROM dashboards WHERE id=?', [dashboardId]);
     if (!existing.values?.length) return NextResponse.json({ error: { message: 'Not found' } }, { status: 404 });

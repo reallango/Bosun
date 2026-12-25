@@ -19,10 +19,14 @@ import { widgetTypeApiProblem } from '@/lib/widgets/package-api-level';
  * action's declaration, and `confirm: true` is required for actions that ask for confirmation.
  * See /api/openapi.json for every action with its parameters.
  */
-export async function POST(request: NextRequest, { params }: { params: Promise<{ serverId: string; widgetType: string; actionId: string }> }) {
+export async function POST(
+  request: NextRequest,
+  props: { params: Promise<{ serverId: string; widgetType: string; actionId: string }> }
+) {
+  const params = await props.params;
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
-  const { serverId, widgetType, actionId } = await params;
+  const { serverId, widgetType, actionId } = params;
 
   try {
     const loaded = await loadWidgetSpec(widgetType);

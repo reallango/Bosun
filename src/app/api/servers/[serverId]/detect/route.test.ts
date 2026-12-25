@@ -32,7 +32,7 @@ vi.mock('@/lib/ssh/detect', () => ({ detectServerOs: h.detect }));
 
 import { POST } from './route';
 
-const params = { params: Promise.resolve({ serverId: 's1' }) } as unknown as { params: { serverId: string } };
+const params = { params: Promise.resolve({ serverId: 's1' }) };
 const post = () => POST(new NextRequest('https://bosun.test/api/servers/s1/detect', { method: 'POST' }), params);
 
 beforeEach(() => {

@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { once } from 'events';
 import { clientIp, requireAuth } from '@/lib/auth/middleware';
 import { hasPermission, requirePermission } from '@/lib/permissions/authorize';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
@@ -96,17 +95,26 @@ function auditDetails(p: RouteParams, prepared: PreparedStream, extra: Record<st
   }).slice(0, 900);
 }
 
-/** Wait for the SSH channel to accept more bytes (or for it to end, which ends the upload). */
-async function waitForDrain(session: StreamSession): Promise<boolean> {
-  const drained = once(session.stream, 'drain').then(() => true);
+/** Wait for the SSH channel to accept more bytes (or for it to end, which ends the upload, or for the client to go). */
+async function waitForDrain(session: StreamSession, abort: Promise<false>): Promise<boolean> {
+  let onDrain: (() => void) | null = null;
+  const drained = new Promise<boolean>(resolve => {
+    onDrain = () => resolve(true);
+    session.stream.once('drain', onDrain);
+  });
   const ended = session.done.then(() => false);
-  return Promise.race([drained, ended]);
+  try {
+    return await Promise.race([drained, ended, abort]);
+  } finally {
+    if (onDrain) session.stream.removeListener('drain', onDrain);
+  }
 }
 
-export async function GET(request: NextRequest, { params }: { params: Promise<RouteParams> }) {
+export async function GET(request: NextRequest, props: { params: Promise<RouteParams> }) {
+  const params = await props.params;
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
-  const p = await params;
+  const p = params;
   const started = Date.now();
   let prepared: PreparedStream | null = null;
   try {
@@ -238,12 +246,15 @@ export async function GET(request: NextRequest, { params }: { params: Promise<Ro
   }
 }
 
-export async function PUT(request: NextRequest, { params }: { params: Promise<RouteParams> }) {
+export async function PUT(request: NextRequest, props: { params: Promise<RouteParams> }) {
+  const params = await props.params;
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
-  const p = await params;
+  const p = params;
   const started = Date.now();
   let prepared: PreparedStream | null = null;
+  let openedSession: StreamSession | null = null;
+  let sizeChecked = false;
   try {
     const found = await loadStreamAction(request, auth, p, 'upload');
     if (found instanceof NextResponse) return found;
@@ -265,10 +276,16 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
       return fail(`The upload is larger than the ${prepared.maxBytes} byte limit of this action`, 413, 'STREAM_TOO_LARGE');
     }
 
+    // A cancelled upload can only be cleaned up by the script when it can tell the body was short: the declared size
+    // must reach upload.sh/upload.ps1 (expected_bytes / BOSUN_STREAM_SIZE). A chunked body has no size, so an early end
+    // would look complete and the partial file would be promoted; that case keeps the kill.
+    sizeChecked = declaredSize !== null && 'expected_bytes' in found.action.params && 'expected_bytes' in prepared.values;
     const session = await openStreamSession(p.serverId, prepared.action.as, prepared.command, {
       platform: prepared.platform, idleTimeoutMs: prepared.idleTimeoutMs, jobId: prepared.jobId, signal: request.signal,
       stdinPrefix: prepared.stdinPrefix,
+      ...(sizeChecked ? { onAbort: 'end-stdin' as const } : {}),
     });
+    openedSession = session;
     let stdout = '';
     session.stream.on('data', (d: Buffer) => {
       session.touch();
@@ -277,22 +294,43 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
 
     let bytes = 0;
     let tooLarge = false;
+    let readerError: unknown = null;
+    let sessionEnded = false;
+    void session.done.then(() => { sessionEnded = true; });
+    const signal = request.signal;
+    let wakeAbort: (() => void) | null = null;
+    const abortWait = new Promise<false>(resolve => {
+      if (signal.aborted) { resolve(false); return; }
+      wakeAbort = () => resolve(false);
+      signal.addEventListener('abort', wakeAbort, { once: true });
+    });
     const reader = request.body?.getReader();
-    if (reader) {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || !value.length) continue;
-        bytes += value.length;
-        if (bytes > prepared.maxBytes) { tooLarge = true; break; }
-        session.touch();
-        const accepted = session.stream.write(Buffer.from(value));
-        if (!accepted) {
-          const more = await waitForDrain(session);
-          if (!more) break;
+    try {
+      if (reader) {
+        for (;;) {
+          if (signal.aborted || sessionEnded) break;
+          let chunk: ReadableStreamReadResult<Uint8Array>;
+          try { chunk = await reader.read(); }
+          catch (err) { readerError = err ?? new Error('The upload body failed'); break; }
+          if (chunk.done) break;
+          const value = chunk.value;
+          if (!value || !value.length) continue;
+          // The client may have gone away, or the script may have exited, while this chunk was in flight: never write
+          // after the channel was ended.
+          if (signal.aborted || sessionEnded) break;
+          bytes += value.length;
+          if (bytes > prepared.maxBytes) { tooLarge = true; break; }
+          session.touch();
+          const accepted = session.stream.write(Buffer.from(value));
+          if (!accepted) {
+            const more = await waitForDrain(session, abortWait);
+            if (!more) break;
+          }
         }
+        try { await reader.cancel(); } catch { /* already closed */ }
       }
-      try { await reader.cancel(); } catch { /* already closed */ }
+    } finally {
+      if (wakeAbort) signal.removeEventListener('abort', wakeAbort);
     }
     if (tooLarge) {
       await session.kill();
@@ -304,7 +342,15 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
       });
       return fail(`The upload is larger than the ${prepared.maxBytes} byte limit of this action`, 413, 'STREAM_TOO_LARGE');
     }
-    session.stream.end();
+    // The client went away, the body failed without the signal, or the script exited early: end the script so it
+    // removes its temporary file. Without a declared size a short body looks complete, so that case keeps the kill.
+    // The session's own abort handling already did this for a signal; repeating it is safe and covers a body error.
+    if (readerError !== null || signal.aborted || sessionEnded) {
+      if (sizeChecked) session.endForAbort();
+      else await session.kill();
+    } else if (!session.stream.writableEnded && !session.stream.destroyed) {
+      try { session.stream.end(); } catch { /* the channel already closed */ }
+    }
     const end = await session.done;
 
     // The script prints one JSON line with what it did (the final path, the size); it never contains the file's bytes.
@@ -338,6 +384,14 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
     }
     return ok({ success: true, bytes, result, message: post?.message ?? null });
   } catch (error) {
+    // Anything that threw after the channel opened must not leave the session to its idle timeout.
+    if (openedSession) {
+      try {
+        if (sizeChecked) openedSession.endForAbort();
+        else await openedSession.kill();
+        await openedSession.done;
+      } catch { /* done never rejects */ }
+    }
     if (prepared) {
       void logAudit({
         userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM, status: 'failure',

@@ -15,7 +15,10 @@ RUN npm ci --no-audit --no-fund
 
 # Copy source, test and build
 COPY . .
-RUN npx vitest run && npm run build && npm prune --omit=dev
+# sharp arrives as an optional dependency of Next 15 (the image optimizer's native code). Bosun renders no
+# next/image and sets images.unoptimized, so the optimizer never loads it; the builder is musl (alpine) while the
+# runtime is glibc (slim), so a native binary from here would be the wrong libc anyway. Drop it from the tree we ship.
+RUN npx vitest run && npm run build && npm prune --omit=dev && rm -rf node_modules/sharp node_modules/@img
 
 
 # ============================================================

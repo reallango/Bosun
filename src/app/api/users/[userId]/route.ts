@@ -32,10 +32,11 @@ async function loadGuardUsers(): Promise<GuardUser[]> {
  * { display_name?, email?, role?, disabled?, password? }.
  * Disabling a user or setting a new password ends all of their sessions.
  */
-export async function PATCH(request: NextRequest, { params }: Params) {
+export async function PATCH(request: NextRequest, props: Params) {
+  const params = await props.params;
   const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
-  const { userId } = await params;
+  const { userId } = params;
 
   let body: Record<string, unknown>;
   try { body = await request.json(); } catch { return fail('Invalid JSON body'); }
@@ -126,10 +127,11 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 }
 
 /** Delete a user (Full access). Not yourself, not the last enabled admin. */
-export async function DELETE(request: NextRequest, { params }: Params) {
+export async function DELETE(request: NextRequest, props: Params) {
+  const params = await props.params;
   const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
-  const { userId } = await params;
+  const { userId } = params;
   try {
     const users = await loadGuardUsers();
     const target = users.find(u => u.id === userId);

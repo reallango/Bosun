@@ -4,7 +4,7 @@ import { requireLevel } from '@/lib/auth/middleware';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 
-export async function GET(request: NextRequest, { params }: { params: { keyId: string } }) {
+export async function GET(request: NextRequest, { params }: { params: Promise<{ keyId: string }> }) {
   try {
     const payload = await requireLevel(request, 'admin');
     if (payload instanceof NextResponse) return payload;
@@ -18,7 +18,7 @@ export async function GET(request: NextRequest, { params }: { params: { keyId: s
   }
 }
 
-export async function DELETE(request: NextRequest, { params }: { params: { keyId: string } }) {
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ keyId: string }> }) {
   try {
     const payload = await requireLevel(request, 'admin');
     if (payload instanceof NextResponse) return payload;

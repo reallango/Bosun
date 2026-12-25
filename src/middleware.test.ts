@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { NextRequest } from 'next/server';
-import { loginUrl, middleware } from './middleware';
+import { config, loginUrl, middleware } from './middleware';
 
 // Behind the container's nginx, Next sees itself as localhost:3000 whatever address the browser used.
 const internal = (path: string, headers: Record<string, string> = {}) => new NextRequest(`http://localhost:3000${path}`, { headers });
@@ -67,6 +67,23 @@ describe('the MCP OAuth discovery probes', () => {
       const res = middleware(internal(path));
       expect(res.status).toBe(307);
       expect(res.headers.get('location')).toBe('http://localhost:3000/login');
+    }
+  });
+});
+
+describe('the middleware matcher', () => {
+  // Next compiles the matcher as a path pattern; for this pattern (no parameters) the source is also a plain regex.
+  const matches = (path: string) => new RegExp(`^${config.matcher[0]}$`).test(path);
+
+  it('skips API and WebSocket paths so their request bodies are never cloned', () => {
+    for (const path of ['/api/health', '/api/servers/s1/widget-streams/files/upload', '/ws/socket', '/ws/']) {
+      expect(matches(path)).toBe(false);
+    }
+  });
+
+  it('still matches pages and look-alike prefixes', () => {
+    for (const path of ['/', '/login', '/setup', '/servers', '/apiary', '/wss', '/apix/y']) {
+      expect(matches(path)).toBe(true);
     }
   });
 });

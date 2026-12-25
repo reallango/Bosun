@@ -42,10 +42,11 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 }
 
 /** Delete a key permanently. */
-export async function DELETE(request: NextRequest, { params }: Params) {
+export async function DELETE(request: NextRequest, props: Params) {
+  const params = await props.params;
   const auth = await requireUserLevel(request, 'admin');
   if (auth instanceof NextResponse) return auth;
-  const { keyId } = await params;
+  const { keyId } = params;
   try {
     const key = await findKey(keyId);
     if (!key) return fail('API key not found', 404, 'NOT_FOUND');
