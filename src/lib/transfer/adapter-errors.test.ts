@@ -88,9 +88,18 @@ describe('a dataset that refuses its work is a failure, never an empty tree', ()
   });
 
   it('stat: a permission failure throws instead of looking absent', async () => {
-    setPayload({ list: payload('error-permission.json') });
+    // The parent cannot be listed and the item itself cannot be opened either, so the item fallback keeps the refusal.
+    setPayload({ list: payload('error-permission.json'), hash: payload('error-permission.json') });
     const destination = await port();
     expect(await failure(destination.stat('/home/bosun-user/xfer/locked/x', '/home/bosun-user/xfer'))).toBe('permission denied');
+  });
+
+  it('stat: a parent the account may not open answers from the item itself', async () => {
+    // An SSH login is a network logon, so a parent such as C:\Users\Public is refused while a child with Modify rights
+    // still opens. The listing of the parent fails, and the item itself answers: a folder is not a file.
+    setPayload({ list: payload('error-permission.json'), hash: { error: 'the path is a folder, not a file' } });
+    const destination = await port();
+    expect(await destination.stat('C:\\Users\\Public\\lw', 'C:\\Users')).toEqual({ kind: 'dir', size: 0, modified: 0 });
   });
 
   it('the engine fails with the message and copies nothing', async () => {
