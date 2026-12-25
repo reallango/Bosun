@@ -1026,14 +1026,38 @@ function Test-BosunCrossDevice($ex) {
 
 # The parent of a path a write may target: it must exist and resolve inside the jail. The final component is kept as
 # written, so a link there is never followed; a name that cannot exist on Windows is refused before anything runs.
+# An SSH login is a network logon, so a parent such as C:\Users\Public (INTERACTIVE, SERVICE and BATCH only) is refused
+# while a child it may reach still opens. For that one access-denied case an existing item that is not a link is proven
+# by its own final path, which resolves every link in it, so the jail check is as strong as the parent's.
 function Get-BosunParentInside([string]$raw, [string]$jail) {
   $normal = ConvertTo-BosunNormalPath $raw
   $parent = Get-BosunParentPath $normal
   $name = Get-BosunLeafName $normal
   if (-not (Test-BosunValidName $name)) { throw 'invalid name' }
-  $realParent = Resolve-BosunFinalPath $parent
+  try {
+    $realParent = Resolve-BosunFinalPath $parent
+  } catch {
+    $denied = Get-BosunInnerError $_
+    if ($denied.Message -ne 'permission denied') { throw }
+    $real = Resolve-BosunItemWithoutParent $normal $name $jail
+    if ($null -eq $real) { throw $denied }
+    return $real
+  }
   if (-not (Test-BosunInJail $realParent $jail)) { throw ($raw + ' is outside the allowed folder') }
   return (Join-BosunPath $realParent $name)
+}
+
+# The final path of an item whose parent cannot be opened, or $null when the item's own path does not prove that it is
+# the name asked for, inside the jail. A link is refused: only the item itself is resolved. An 8.3 short name resolves
+# to a different leaf and cannot be confirmed without opening the parent, so it is refused rather than guessed.
+function Resolve-BosunItemWithoutParent([string]$path, [string]$name, [string]$jail) {
+  if (Test-BosunLink $path) { return $null }
+  if (-not (Test-BosunExists $path)) { return $null }
+  $real = $null
+  try { $real = Resolve-BosunFinalPath $path } catch { return $null }
+  if (-not (Test-BosunInJail $real $jail)) { return $null }
+  if (-not [string]::Equals((Get-BosunLeafName $real), $name, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+  return $real
 }
 
 # The path of a file a write creates or replaces. A link as the final component is refused: writing through it would

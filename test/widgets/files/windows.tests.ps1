@@ -960,6 +960,91 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Write-Host 'skip the end-to-end scripts: this host does not use Windows path rules'
 }
 
+# ---- a parent the account may not open, and an item the account may reach ---------------------------------------
+# An SSH login is a network logon, so C:\Users\Public (INTERACTIVE, SERVICE and BATCH only) cannot be opened even
+# though a child with Modify rights can: Windows lets a caller use a child it may reach. The native path helper and the
+# Windows path rules are faked here, because CreateFileW on a denied folder cannot be produced on a portable test host.
+# The rule: only an existing item that is not a link, whose own final path is inside the jail and whose leaf is the name
+# asked for, is accepted; every other case keeps the refusal it has today.
+& {
+  $deny = '!denied'
+  $paths = @{}
+  $items = @{}
+  $links = @{}
+  $dirs = @{}
+  function ConvertTo-BosunNormalPath([string]$raw) { return $raw.TrimEnd('\') }
+  function Resolve-BosunFinalPath([string]$path) {
+    $key = $path.ToLowerInvariant()
+    if (-not $paths.ContainsKey($key)) { throw ($path + ' does not exist') }
+    $value = $paths[$key]
+    if ($value -eq $deny) { throw 'permission denied' }
+    return $value
+  }
+  function Test-BosunExists([string]$path) { return $items.ContainsKey($path.ToLowerInvariant()) }
+  function Test-BosunLink([string]$path) { return $links.ContainsKey($path.ToLowerInvariant()) }
+  function Test-BosunIsDir([string]$path) { return $dirs.ContainsKey($path.ToLowerInvariant()) }
+  function Refusal([scriptblock]$block) {
+    try { & $block | Out-Null } catch { return (Get-BosunInnerError $_).Message }
+    return 'no refusal'
+  }
+
+  # The allowed folder is C:\Users; C:\Users\Public is the parent the account may not open, and lw is the item it may.
+  $jail = 'C:\Users'
+  $paths['c:\users\public'] = $deny
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\lw'
+  $items['c:\users\public\lw'] = $true
+  Check 'a denied parent with an existing item resolves the item' ((Resolve-BosunItemPath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\lw')
+  Check 'the write path accepts the same item' ((Resolve-BosunWritePath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\lw')
+  Check 'the destination path accepts the same existing item' ((Resolve-BosunDestPath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\lw')
+
+  # The leaf must be the name asked for, without case. An 8.3 short name resolves to a different leaf and cannot be
+  # confirmed without the parent, so it is refused rather than guessed.
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\LW'
+  Check 'the leaf name matches without case' ((Resolve-BosunItemPath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\LW')
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\elsewhere'
+  Check 'a final path with another leaf is refused' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\lw'
+
+  # A name that is not there yet has nothing to resolve, and an item that cannot be opened has no proof either.
+  Check 'a denied parent refuses an absent item' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\gone' $jail }) -eq 'permission denied')
+  Check 'a denied parent refuses a new name under it' ((Refusal { Resolve-BosunDestPath 'C:\Users\Public\new.txt' $jail }) -eq 'permission denied')
+  $paths['c:\users\public\lw'] = $deny
+  Check 'a denied parent refuses an item that cannot be opened' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+
+  # The item itself is never a link on this path.
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\lw'
+  $links['c:\users\public\lw'] = $true
+  Check 'a denied parent refuses an item that is a link' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+  Check 'the write path refuses the link too' ((Refusal { Resolve-BosunWritePath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+  $links.Remove('c:\users\public\lw')
+
+  # The item's own final path is the proof: outside the jail it refuses, including a junction in the middle of the path.
+  $paths['c:\users\public\lw'] = 'C:\Windows\lw'
+  Check 'a final path outside the jail is refused' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\lw'
+  $paths['c:\users\public\jump'] = $deny
+  $paths['c:\users\public\jump\file.txt'] = 'C:\Windows\file.txt'
+  $items['c:\users\public\jump\file.txt'] = $true
+  Check 'a junction in the middle that points outside the jail is refused' ((Refusal { Resolve-BosunDestPath 'C:\Users\Public\jump\file.txt' $jail }) -eq 'permission denied')
+  $paths['c:\users\public\jump\file.txt'] = 'C:\Users\Public\real\file.txt'
+  Check 'a junction in the middle that stays inside the jail resolves to its target' ((Resolve-BosunDestPath 'C:\Users\Public\jump\file.txt' $jail) -eq 'C:\Users\Public\real\file.txt')
+
+  # A folder proved by its own path is still not a file for the write path.
+  $dirs['c:\users\public\lw'] = $true
+  Check 'a folder proved by its own path is resolved as an item' ((Resolve-BosunItemPath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\lw')
+  Check 'a folder proved by its own path is not a file' ((Refusal { Resolve-BosunWritePath 'C:\Users\Public\lw' $jail }) -eq 'not a file')
+  $dirs.Remove('c:\users\public\lw')
+
+  # When the parent can be resolved nothing changes: an absent name is kept as written, a junction parent is the target
+  # folder, and a parent outside the jail is still refused.
+  $paths['c:\users\me\docs'] = 'C:\Users\me\docs'
+  Check 'a resolvable parent still keeps a new name as written' ((Resolve-BosunDestPath 'C:\Users\me\docs\new.txt' $jail) -eq 'C:\Users\me\docs\new.txt')
+  $paths['c:\users\me\jump'] = 'C:\Users\me\real'
+  Check 'a resolvable junction parent still resolves to its target' ((Resolve-BosunDestPath 'C:\Users\me\jump\new.txt' $jail) -eq 'C:\Users\me\real\new.txt')
+  $paths['c:\users\me\jump'] = 'C:\Windows'
+  Check 'a resolvable parent outside the jail is still refused' ((Refusal { Resolve-BosunDestPath 'C:\Users\me\jump\new.txt' $jail }) -eq 'C:\Users\me\jump\new.txt is outside the allowed folder')
+}
+
 if ($script:failures -gt 0) {
   Write-Host "FAILED $($script:failures) PowerShell check(s)"
   exit 1
