@@ -678,6 +678,27 @@ describe('a retry that finishes a partly refused delete', () => {
     expect(afterSecond?.result?.deleted.sort()).toEqual(['', 'a.txt', 'b.txt']);
     expect(afterSecond?.result?.manualDelete?.account).toBe('service');
   });
+
+  it('keeps the source when a file cannot be inspected for want of permission', async () => {
+    // A private folder the service account cannot enter looks "absent" to a plain test; the script now answers
+    // permission denied instead, so the runner must keep the source and record a permission failure.
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' }, deletePartialFail: ['b.txt'] });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest/data/a.txt': 'a', '/dest/data/b.txt': 'b' } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+
+    const out = await deleteTransferSource(record.id, {
+      scope: 'verified', account: 'service', deps: deps(store, source, destination, []),
+    });
+
+    expect(out.failed).toEqual([{ rel: 'b.txt', reason: 'permission denied' }]);
+    expect(out.sourceKept).toBe(true);
+    expect(source.nodes.has('/data/b.txt')).toBe(true);
+    const saved = await store.get(record.id);
+    expect(saved?.result?.sourceKept).toBe(true);
+    expect(saved?.result?.deleteFailed).toEqual([{ rel: 'b.txt', reason: 'permission denied' }]);
+    expect(saved?.result?.failed).toEqual([{ rel: 'b.txt', reason: 'permission denied', stage: 'delete' }]);
+  });
 });
 
 const treeManifest = {
