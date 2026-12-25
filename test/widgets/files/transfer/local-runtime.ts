@@ -189,6 +189,11 @@ export async function openLocalStreamSession(_serverId: string, as: 'shell' | 's
     done,
     touch() { /* no idle timer locally */ },
     kill: async () => { child.kill('SIGKILL'); },
+    // Mirror the real session: end stdin so the script removes its temporary file, then kill it if it hangs.
+    endForAbort() {
+      try { stream.end(); } catch { /* already closed */ }
+      setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, 10_000).unref();
+    },
   };
 }
 

@@ -40,10 +40,17 @@ export interface StreamSession {
   touch(): void;
   /** Stop the remote process group and close the channel. Safe to call twice. */
   kill(): Promise<void>;
+  /**
+   * End the writable side so the remote script sees a short input and can remove its own temporary file, then kill it
+   * if it has not exited after `ABORT_END_GRACE_MS`. Safe to call twice and after the session finished.
+   */
+  endForAbort(): void;
 }
 
 const START_TIMEOUT_MS = 20_000;
 const KILL_GRACE_MS = 5_000;
+/** How long a cancelled upload's script gets to notice the short input, clean up and exit before it is killed. */
+export const ABORT_END_GRACE_MS = 10_000;
 
 /** The writable side of a channel: enough to write the Windows script prefix before the body. */
 export interface PrefixChannel { write(chunk: Buffer): unknown; end(): unknown }
@@ -70,6 +77,12 @@ export interface StreamOpenOptions {
   stdinPrefix?: Buffer;
   /** End the writable side after the prefix: a download sends no body (Windows bootstrap reads only the prefix). */
   endStdinAfterPrefix?: boolean;
+  /**
+   * What an aborted caller signal does. `'kill'` (default) stops the remote process group at once, as a cancelled
+   * download wants. `'end-stdin'` ends the writable side so a receiving upload script sees a short input, removes its
+   * own temporary file and exits; the channel is killed only if it has not exited after `ABORT_END_GRACE_MS`.
+   */
+  onAbort?: 'kill' | 'end-stdin';
 }
 
 /**
@@ -125,6 +138,8 @@ export async function openStreamSession(
   let connectionLost = false;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  let abortEndTimer: ReturnType<typeof setTimeout> | null = null;
+  let endingForAbort = false;
   let resolveDone!: (end: StreamEnd) => void;
   const done = new Promise<StreamEnd>((resolve) => { resolveDone = resolve; });
 
@@ -133,8 +148,10 @@ export async function openStreamSession(
     finished = true;
     if (idleTimer) clearTimeout(idleTimer);
     if (graceTimer) clearTimeout(graceTimer);
+    if (abortEndTimer) clearTimeout(abortEndTimer);
     idleTimer = null;
     graceTimer = null;
+    abortEndTimer = null;
     opts.signal?.removeEventListener('abort', onAbort);
     resolveDone({ exitCode, timedOut, aborted, connectionLost, ...(error ? { error } : {}) });
   };
@@ -142,6 +159,7 @@ export async function openStreamSession(
   const kill = async (): Promise<void> => {
     if (killed) return;
     killed = true;
+    if (abortEndTimer) { clearTimeout(abortEndTimer); abortEndTimer = null; }
     try { stream.signal('KILL'); } catch { /* not every server supports it */ }
     try { stream.close(); } catch { /* ignore */ }
     // The pid file is written by the launcher; killing that process and its children stops tar/cat/cp too.
@@ -154,14 +172,29 @@ export async function openStreamSession(
     }, KILL_GRACE_MS);
   };
 
+  // A cancelled upload must not leave its temporary file behind. Ending stdin lets the script see the short body, so
+  // it deletes the file and exits (3); a script that does not answer within the grace period is killed as before.
+  const endForAbort = (): void => {
+    if (finished || killed) return;
+    if (!endingForAbort) {
+      endingForAbort = true;
+      try { stream.end(); } catch { /* the channel is already gone */ }
+    }
+    if (abortEndTimer) return;
+    abortEndTimer = setTimeout(() => {
+      abortEndTimer = null;
+      void kill();
+    }, ABORT_END_GRACE_MS);
+  };
+
   function onAbort() {
     aborted = true;
-    void kill();
+    if (opts.onAbort === 'end-stdin') endForAbort();
+    else void kill();
   }
-  if (opts.signal) {
-    if (opts.signal.aborted) onAbort();
-    else opts.signal.addEventListener('abort', onAbort, { once: true });
-  }
+  // Register before the prefix write, but do not end stdin before the Windows script prefix reached the channel: an
+  // upload's prefix is the script itself, so it must be written first. There is no await between these lines.
+  if (opts.signal) opts.signal.addEventListener('abort', onAbort, { once: true });
 
   const armIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
@@ -185,6 +218,8 @@ export async function openStreamSession(
     finish(-1, err instanceof Error ? err : new Error(String(err)));
     throw new StreamError('The host did not accept the stream script', 502, 'STREAM_OPEN_FAILED');
   }
+  // An already-aborted signal fired no event, so act on it now that the prefix is in place.
+  if (opts.signal?.aborted) onAbort();
 
-  return { stream, done, touch: armIdle, kill };
+  return { stream, done, touch: armIdle, kill, endForAbort };
 }
