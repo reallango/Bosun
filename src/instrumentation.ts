@@ -11,6 +11,11 @@ export async function register() {
   // NEXT_RUNTIME is replaced at build time, so the edge bundle drops this
   // branch. Skip the production build phase.
   if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.NEXT_PHASE !== 'phase-production-build') {
+    // A throwaway test instance may raise the widget action and login rate limits (lib/utils/rate-limiter.ts).
+    const { testLimitsEnabled } = await import('@/lib/utils/rate-limiter');
+    if (testLimitsEnabled()) {
+      console.warn('[boot] BOSUN_TEST_LIMITS=1 is set: the widget action and login rate limits are raised. This is for throwaway test instances only; unset it on a real install.');
+    }
     // The bug report's "recent server errors" group: capture console.error from the start of the process.
     const { installConsoleErrorBuffer } = await import('@/lib/diagnostics/console-buffer');
     installConsoleErrorBuffer();
