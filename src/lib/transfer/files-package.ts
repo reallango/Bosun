@@ -7,7 +7,7 @@
 export const FILES_WIDGET_TYPE = 'files';
 export const FILES_PACKAGE_ID = 'files';
 /** The File Manager release whose `rename` action can replace an existing file; an overwrite needs it. */
-export const FILES_OVERWRITE_PACKAGE_VERSION = '1.6.5';
+export const FILES_OVERWRITE_PACKAGE_VERSION = '1.6.6';
 export const FILES_PERMISSIONS = {
   read: 'files.read',
   write: 'files.write',

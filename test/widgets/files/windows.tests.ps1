@@ -778,6 +778,26 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Remove-Item Env:BOSUN_STREAM_SIZE
   Remove-Item Env:BOSUN_PARAMS
 
+  # An upload whose declared size is known stops at that size: it never waits for the end of input (a Windows SSH
+  # server can lose it). The stream still holds 15 more bytes after the 5 the script reads, and size 0 reads nothing.
+  $uploadSizeProbe = Join-Path $root 'upload-size.ps1'
+  $uploadSizePrefix = "function Set-BosunBodyStarted { }`n" + '$in = New-Object System.IO.MemoryStream (,[byte[]](1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20))' + "`n" + '$out = New-Object System.IO.MemoryStream' + "`n"
+  Set-Content -Encoding UTF8 -LiteralPath $uploadSizeProbe -Value ($uploadSizePrefix + $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'upload.ps1')))
+  $env:BOSUN_STREAM_SIZE = '5'
+  $env:BOSUN_PARAMS = '{"dir":' + $quoted + ',"name":"sized.bin","jail":' + $quoted + '}'
+  & pwsh -NoProfile -NonInteractive -File $uploadSizeProbe | Out-Null
+  Check 'an upload stops at its declared size' ($LASTEXITCODE -eq 0)
+  Check 'an upload keeps exactly the declared bytes' ((Get-Item -LiteralPath (Join-Path $root 'sized.bin')).Length -eq 5)
+  $env:BOSUN_STREAM_SIZE = '0'
+  $env:BOSUN_PARAMS = '{"dir":' + $quoted + ',"name":"empty.bin","jail":' + $quoted + '}'
+  & pwsh -NoProfile -NonInteractive -File $uploadSizeProbe | Out-Null
+  Check 'an upload of size 0 reads nothing' (($LASTEXITCODE -eq 0) -and ((Get-Item -LiteralPath (Join-Path $root 'empty.bin')).Length -eq 0))
+  Remove-Item Env:BOSUN_STREAM_SIZE
+  $env:BOSUN_PARAMS = '{"dir":' + $quoted + ',"name":"eof.bin","jail":' + $quoted + '}'
+  & pwsh -NoProfile -NonInteractive -File $uploadSizeProbe | Out-Null
+  Check 'an upload without a declared size reads to the end' (($LASTEXITCODE -eq 0) -and ((Get-Item -LiteralPath (Join-Path $root 'eof.bin')).Length -eq 20))
+  Remove-Item Env:BOSUN_PARAMS
+
   # ---- the transfer scripts: tree, hash and delete_verified ---------------------------------------
   # The transfer engine copies through these three scripts, so they run here against a real tree with a junction, a
   # hostile name, a read-only file, a file another process holds and a file whose content changed behind the manifest.

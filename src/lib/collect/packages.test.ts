@@ -63,7 +63,8 @@ describe('runCollector', () => {
     });
     expect(seen.command).toMatch(/^@powershell\.exe /);
     expect(seen.command).not.toContain('-EncodedCommand');
-    expect(seen.stdin).toBe(windows.UTF8_OUTPUT + 'Get-Date');
+    // The launcher's end marker closes the script; the client sends EOF only after the launcher's ack (collect/ssh).
+    expect(seen.stdin).toBe(`${windows.UTF8_OUTPUT}Get-Date\n${windows.SCRIPT_END_MARKER}\n`);
     expect(r).toEqual({ ok: true, data: { text: 'ok' } });
     const failed = await runCollector(w, 'windows', out({ exitCode: 1, stderr: '#< CLIXML\n<Objs><S S="Error">boom_x000D__x000A_</S></Objs>' }));
     expect(failed).toEqual({ ok: false, error: 'boom' });

@@ -1,6 +1,6 @@
 /** `runServerCommand`: the non-admin and service accounts, the same library calls as the REST exec routes, and audit. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -42,7 +42,7 @@ vi.mock('@/lib/utils/rate-limiter', () => ({ consumeActionRateLimit: () => ({ al
 
 import { commandRateLimited, containerExecLine, runContainerCommand, runServerCommand, withRemoteTimeout, REMOTE_TIMEOUT_GRACE_MS } from './run-command';
 import { getAdapter } from '@/lib/os/registry';
-import { execScript, PS_STDIN_INNER } from '@/lib/collect/windows';
+import { execScript, PS_STDIN_INNER, SCRIPT_ACK, SCRIPT_END_MARKER } from '@/lib/collect/windows';
 
 /** The report appended to a Windows command (see PlatformAdapter.reportExitCode). */
 const EXIT_REPORT = '\n\nif (-not $?) { if (Get-Variable LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue) { exit $LASTEXITCODE }; exit 1 }';
@@ -452,6 +452,53 @@ describe('the exit-code report in real PowerShell', () => {
   it.skipIf(!hasPwsh)('reports the last statement\'s exit code through the stdin launcher', () => {
     for (const c of cases) expect({ name: c.name, code: viaStdinLauncher(c.command) }).toEqual({ name: c.name, code: c.exitCode });
   });
+});
+
+/**
+ * The stdin launcher as ssh2 drives it: the script is written and the end of input is held back until the launcher
+ * answered with SCRIPT_ACK (a Windows SSH server can lose an early EOF). A script that never reaches its end marker
+ * must fail with exit 97 instead of running half of itself.
+ */
+describe('the stdin launcher with its stdin held open', () => {
+  const pwsh = process.env.BOSUN_PWSH || 'pwsh';
+  const hasPwsh = (() => {
+    try { return spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { timeout: 60_000 }).status === 0; } catch { return false; }
+  })();
+
+  /** Write `stdin` without ending it, end it when `waitFor` shows up on stdout (or at once when it is null). */
+  function runLauncher(stdin: string, waitFor: string | null): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(pwsh, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', PS_STDIN_INNER]);
+      let stdout = '';
+      let stderr = '';
+      let ended = false;
+      const timer = setTimeout(() => { child.kill(); reject(new Error('the launcher never finished')); }, 60_000);
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (text: string) => {
+        stdout += text;
+        if (!ended && waitFor !== null && stdout.includes(waitFor)) { ended = true; child.stdin.end(); }
+      });
+      child.stderr.on('data', (text: string) => { stderr += text; });
+      child.on('error', reject);
+      child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+      if (waitFor === null) { ended = true; child.stdin.end(stdin); } else child.stdin.write(stdin);
+    });
+  }
+
+  it.skipIf(!hasPwsh)('runs the script only after the ack, with the end of input still open', async () => {
+    const r = await runLauncher(execScript('Write-Output held-open').stdin, `${SCRIPT_ACK}\n`);
+    expect(r.code).toBe(0);
+    expect(r.stdout.startsWith(`${SCRIPT_ACK}\n`)).toBe(true);
+    expect(r.stdout).toContain('held-open');
+  }, 60_000);
+
+  it.skipIf(!hasPwsh)('fails with exit 97 when the end marker never arrived', async () => {
+    const r = await runLauncher(execScript('Write-Output should-not-run').stdin.replace(`${SCRIPT_END_MARKER}\n`, ''), null);
+    expect(r.code).toBe(97);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toContain('the script did not arrive completely');
+  }, 60_000);
 });
 
 describe('runContainerCommand on a Windows host', () => {
