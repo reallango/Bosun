@@ -46,7 +46,7 @@ vi.mock('@/lib/db/rqlite-client', () => ({
 }));
 vi.mock('@/lib/audit/logger', () => ({ logAudit: m.logAudit }));
 vi.mock('@/lib/notifications/store', () => ({ notify: m.notify }));
-vi.mock('@/lib/network/node-host', () => ({ nodeName: () => 'n1', detectNodeHost: async () => null, ownContainerIds: () => [] }));
+vi.mock('@/lib/network/node-host', () => ({ nodeName: () => 'n1', detectNodeHost: async () => null, detectNodeHostWithReason: async () => ({ serverId: null, reason: null }), ownContainerIds: () => [] }));
 vi.mock('./self-container', () => ({
   inspectBosunContainer: m.inspectBosunContainer,
   replaceBosunContainer: m.replaceBosunContainer,

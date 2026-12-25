@@ -75,6 +75,11 @@ const COMMAND_ALLOW: CommandAllowed[] = [
     reason: 'Self-update inside the Bosun container; the sudo -n wrapper talks to the Docker daemon, not to a managed host OS.',
     removal: 'Stays in core: container update plumbing, not host OS knowledge.',
   },
+  {
+    file: 'src/lib/docker/cli.ts',
+    reason: 'The one docker-or-sudo prelude shared by the container replacement, the deployment and host detection; the sudo -n wrapper talks to the Docker daemon, not to a managed host OS.',
+    removal: 'Stays in core: container plumbing, not host OS knowledge.',
+  },
 ];
 
 const COMMAND_ALLOWED_FILES = new Set(COMMAND_ALLOW.map(a => a.file));

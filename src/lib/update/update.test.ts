@@ -3,7 +3,7 @@ import { bosunVersion, commitTag } from './version';
 import { imageRevision, parseImage } from './registry';
 
 vi.mock('@/lib/db/rqlite-client', () => ({ rqlite: {}, rowsToObjects: () => [] }));
-vi.mock('@/lib/network/node-host', () => ({ detectNodeHost: async () => null, nodeName: () => 'n1', ownContainerIds: () => [] }));
+vi.mock('@/lib/network/node-host', () => ({ detectNodeHost: async () => null, detectNodeHostWithReason: async () => ({ serverId: null, reason: null }), nodeName: () => 'n1', ownContainerIds: () => [] }));
 
 afterEach(() => { vi.unstubAllGlobals(); delete process.env.BOSUN_COMMIT; delete process.env.BOSUN_CHANNEL; delete process.env.BOSUN_VERSION; });
 

@@ -46,7 +46,7 @@ vi.mock('@/lib/db/rqlite-client', () => ({
 }));
 vi.mock('@/lib/audit/logger', () => ({ logAudit: m.logAudit }));
 vi.mock('@/lib/notifications/store', () => ({ notify: m.notify }));
-vi.mock('@/lib/network/node-host', () => ({ nodeName: () => 'n1', detectNodeHost: async () => null, ownContainerIds: () => [] }));
+vi.mock('@/lib/network/node-host', () => ({ nodeName: () => 'n1', detectNodeHost: async () => null, detectNodeHostWithReason: async () => ({ serverId: null, reason: null }), ownContainerIds: () => [] }));
 vi.mock('./self-container', () => ({
   inspectBosunContainer: m.inspectBosunContainer,
   replaceBosunContainer: m.replaceBosunContainer,
@@ -174,6 +174,45 @@ describe('starting a rollback', () => {
     const both = await plan([down, other], { updating: new Set(['n1']) });
     expect(both.problems).toHaveLength(1);
     expect(both.problems[0]).toContain('n2');
+  });
+
+  it('says why a node has no server, from the reason that node recorded', async () => {
+    const { problems } = await plan([node({
+      id: 'n2', self: false, record: { server_id: null, container_id: null, commit: NEW, at, reason: { no_access: ['node1'], asked: 1 } },
+    })]);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('n2 has not found which server it runs on');
+    expect(problems[0]).toContain('could not ask node1');
+    expect(problems[0]).toContain('docker group');
+    expect(problems[0]).not.toContain('Wake-on-LAN');
+  });
+
+  it('gives a general answer for a record without a reason, without the Wake-on-LAN advice', async () => {
+    const { problems } = await plan([node({ id: 'n2', self: false, record: { server_id: null, container_id: null, commit: NEW, at } })]);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('n2 has not found which server it runs on');
+    expect(problems[0]).toContain('It did not record why');
+    expect(problems[0]).toContain('Add the server this node runs on');
+    expect(problems[0]).not.toContain('older build');
+    expect(problems[0]).not.toContain('Wake-on-LAN');
+  });
+
+  it('reports a failed lookup as such, and does not send the user to add a server', async () => {
+    const { problems } = await plan([node({
+      id: 'n2', self: false, record: { server_id: null, container_id: null, commit: NEW, at, reason: { lookup_failed: true } },
+    })]);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('The lookup failed');
+    expect(problems[0]).not.toContain('Settings → Servers');
+  });
+
+  it('does not advise adding a server when Bosun is not in a container', async () => {
+    const { problems } = await plan([node({
+      id: 'n2', self: false, record: { server_id: null, container_id: null, commit: NEW, at, reason: { no_container: true } },
+    })]);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('Bosun updates itself only when it runs in Docker');
+    expect(problems[0]).not.toContain('Settings → Servers');
   });
 
   it('records the installed packages and both API levels when a rollback starts', async () => {

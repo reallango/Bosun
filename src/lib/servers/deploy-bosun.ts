@@ -23,6 +23,7 @@ import { getJob } from '@/lib/widgets/jobs/store';
 import { runWidgetAction } from '@/lib/widgets/runtime/run-action';
 import { stackManager } from '@/lib/portainer/import';
 import { STACK_WIDGET, WIDGETS_SETTINGS_PATH } from '@/lib/widgets/core-dependencies';
+import { DOCKER } from '@/lib/docker/cli';
 import { nodeName } from '@/lib/network/node-host';
 import { records, webAddress } from '@/lib/update/nodes';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
@@ -100,8 +101,6 @@ export interface BosunRunningCheck {
 }
 
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
-/** Use docker directly, or passwordless sudo when the SSH account is not in the docker group (as the widget does). */
-const DOCKER = `D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }; `;
 /** The key node records use in app_config. */
 const nodeKey = (node: string) => node.replace(/[^A-Za-z0-9_.-]/g, '_');
 
