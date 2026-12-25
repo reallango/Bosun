@@ -269,7 +269,7 @@ describe('the real transfer adapter and engine over local File Manager scripts',
       const refused = await transfer('overwrite');
       expect(refused.status).toBe('failed');
       expect(refused.code).toBe('PACKAGE_OUTDATED');
-      expect(refused.message).toContain('1.6.3');
+      expect(refused.message).toContain('1.6.4');
       expect(refused.message).toContain('Packages page');
       expect(fs.readFileSync(target, 'utf8')).toBe('original\n');
       expect(fs.readdirSync(dstDir)).toEqual(['a.txt']);
