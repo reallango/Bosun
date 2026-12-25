@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RateLimiter, IN_PROGRESS_RETRY_MS } from './rate-limiter';
 
 const MIN = 60 * 1000;
@@ -125,5 +125,61 @@ describe('RateLimiter.begin/settle', () => {
     expect(exhausted.allowed).toBe(false);
     expect(exhausted.inProgress).toBeUndefined();
     expect(exhausted.retryAfterMs).toBe(15 * MIN);
+  });
+});
+
+/**
+ * The test-only switch is read when the module loads, so each case re-imports it
+ * with the variable set. Only the exact value "1" may change anything.
+ */
+describe('BOSUN_TEST_LIMITS', () => {
+  const load = async (value: string | undefined) => {
+    vi.resetModules();
+    vi.stubEnv('BOSUN_TEST_LIMITS', value as string);
+    return import('./rate-limiter');
+  };
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it.each([undefined, '', '0', 'true', 'yes', '01', ' 1', '1 '])('leaves every limit as today for %o', async value => {
+    const m = await load(value);
+    expect(m.testLimitsEnabled()).toBe(false);
+    expect(m.loginRateLimit).toEqual({ maxAttempts: 5, windowMs: 15 * MIN, lockoutMs: 30 * MIN });
+    expect(m.accountLoginRateLimit).toEqual({ maxAttempts: 10, windowMs: 15 * MIN, lockoutMs: 0 });
+
+    for (let i = 0; i < 20; i++) expect(m.consumeActionRateLimit('u').allowed).toBe(true);
+    expect(m.consumeActionRateLimit('u').allowed).toBe(false);
+
+    for (let i = 0; i < 5; i++) expect(m.beginLoginAttempt('ip', 'alice').allowed).toBe(true);
+    expect(m.beginLoginAttempt('ip', 'alice').allowed).toBe(false);
+  });
+
+  it('raises the widget action and login limits for exactly "1", and keeps them finite', async () => {
+    const m = await load('1');
+    expect(m.testLimitsEnabled({ BOSUN_TEST_LIMITS: '1' })).toBe(true);
+    expect(m.loginRateLimit.maxAttempts).toBeGreaterThan(5);
+    expect(m.loginRateLimit.lockoutMs).toBe(30 * MIN);
+    expect(m.accountLoginRateLimit.maxAttempts).toBeGreaterThan(10);
+
+    // Widget actions: far more than 20 a minute, but the limit is still there.
+    for (let i = 0; i < 1000; i++) expect(m.consumeActionRateLimit('u').allowed).toBe(true);
+    expect(m.consumeActionRateLimit('u').allowed).toBe(false);
+
+    // Logins: 20 attempts that are still being checked no longer exhaust the address bucket.
+    for (let i = 0; i < 20; i++) expect(m.beginLoginAttempt('ip', 'alice').allowed).toBe(true);
+    for (let i = 0; i < 20; i++) m.settleLoginAttempt('ip', 'alice', false);
+
+    // A real burst of failures still ends in a finite lockout.
+    for (let i = 0; i < 100; i++) {
+      expect(m.beginLoginAttempt('ip', 'alice').allowed).toBe(true);
+      m.settleLoginAttempt('ip', 'alice', true);
+    }
+    const locked = m.checkLoginRateLimit('ip', 'alice');
+    expect(locked.allowed).toBe(false);
+    expect(locked.lockedUntil).toBeDefined();
+    expect(Number.isFinite(locked.retryAfterMs)).toBe(true);
   });
 });
