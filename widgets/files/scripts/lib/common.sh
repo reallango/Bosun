@@ -235,6 +235,7 @@ stat_hash() { stat_result "$(hash_file "$1")" text; }
 path_exists() { [ -e "$1" ]; }
 path_is_link() { [ -L "$1" ]; }
 path_is_dir() { [ -d "$1" ]; }
+path_is_file() { [ -f "$1" ]; }
 
 # The mode a newly created file gets: 0666 with the process umask applied (usually 644). An overwritten file keeps
 # its old mode instead; upload.sh chooses between the two.

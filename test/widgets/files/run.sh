@@ -1735,6 +1735,139 @@ grep -q 'symbolic link' "$OUT/delete-base-link.err" || fail_now 'delete-verified
 [ -d "$TR/tree" ] || fail_now 'delete-verified removed a symlinked base target'
 unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
 
+# --- a folder the account cannot enter: a failure, never "already gone" -----------------------------------------
+# A missing item under a folder the account may not enter looks absent to a plain test. The script must prove
+# absence by walking up to a searchable ancestor, and answer "permission denied" otherwise. Root ignores the mode,
+# so these checks need a non-root harness.
+unset BOSUN_AS
+if [ "$(id -u)" != 0 ]; then
+  DPV="$TR/del-private"
+  mkdir -p "$DPV/private"
+  printf 'secret\n' > "$DPV/private/secret.txt"
+  DPV_FILES=$(file_refs "$DPV" "$DPV/private/secret.txt")
+  chmod 000 "$DPV/private"
+  BOSUN_PARAM_base="$DPV"; export BOSUN_PARAM_base
+  BOSUN_PARAM_files="$DPV_FILES"; export BOSUN_PARAM_files
+  BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/delete_verified.sh" > "$OUT/delete-private.json" 2> "$OUT/delete-private.err"; rc=$?
+  chmod 700 "$DPV/private" 2>/dev/null || true
+  check delete-private 0 $rc
+  "$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-private.json" '[]' '[]' \
+    '[["private/secret.txt","permission denied"]]' || fail_now 'delete-verified private folder is not a failure'
+  [ -f "$DPV/private/secret.txt" ] || fail_now 'delete-verified touched a file in a private folder'
+  unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+  # The same private folder as the service account, whose sudo can really enter it: the file is deleted after every
+  # check. The fake sudo restores access around each command, like a root shell would.
+  DPS="$TR/del-private-sudo"
+  mkdir -p "$DPS/private"
+  printf 'secret\n' > "$DPS/private/secret.txt"
+  DPS_FILES=$(file_refs "$DPS" "$DPS/private/secret.txt")
+  chmod 000 "$DPS/private"
+  mkdir -p "$ROOT/sudobin"
+  cat > "$ROOT/sudobin/sudo" <<'EOS'
+#!/bin/sh
+[ "${1:-}" = "-n" ] && shift
+if [ -n "${BOSUN_TEST_PRIVATE:-}" ]; then chmod 700 "$BOSUN_TEST_PRIVATE" 2>/dev/null; fi
+"$@"; rc=$?
+if [ -n "${BOSUN_TEST_PRIVATE:-}" ]; then chmod 000 "$BOSUN_TEST_PRIVATE" 2>/dev/null; fi
+exit $rc
+EOS
+  chmod +x "$ROOT/sudobin/sudo"
+  saved_path=$PATH
+  PATH="$ROOT/sudobin:$PATH"; export PATH
+  BOSUN_TEST_PRIVATE="$DPS/private"; export BOSUN_TEST_PRIVATE
+  BOSUN_AS=service; export BOSUN_AS
+  BOSUN_PARAM_base="$DPS"; export BOSUN_PARAM_base
+  BOSUN_PARAM_files="$DPS_FILES"; export BOSUN_PARAM_files
+  BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/delete_verified.sh" > "$OUT/delete-private-sudo.json" 2> "$OUT/delete-private-sudo.err"; rc=$?
+  PATH=$saved_path; export PATH
+  chmod 700 "$DPS/private" 2>/dev/null || true
+  unset BOSUN_TEST_PRIVATE BOSUN_AS
+  check delete-private-sudo 0 $rc
+  "$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-private-sudo.json" '["private/secret.txt"]' '[]' '[]' \
+    || fail_now 'delete-verified did not delete through sudo'
+  [ ! -e "$DPS/private/secret.txt" ] || fail_now 'delete-verified kept a verified file the service account can reach'
+  unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+  # A changed file in that folder is still kept, with the same reason as an ordinary changed file.
+  DPC="$TR/del-private-changed"
+  mkdir -p "$DPC/private"
+  printf 'aaaa\n' > "$DPC/private/secret.txt"
+  DPC_FILES=$(file_refs "$DPC" "$DPC/private/secret.txt")
+  cp -p "$DPC/private/secret.txt" "$TR/private-ref"
+  printf 'bbbb\n' > "$DPC/private/secret.txt"
+  touch -r "$TR/private-ref" "$DPC/private/secret.txt"
+  chmod 000 "$DPC/private"
+  PATH="$ROOT/sudobin:$PATH"; export PATH
+  BOSUN_TEST_PRIVATE="$DPC/private"; export BOSUN_TEST_PRIVATE
+  BOSUN_AS=service; export BOSUN_AS
+  BOSUN_PARAM_base="$DPC"; export BOSUN_PARAM_base
+  BOSUN_PARAM_files="$DPC_FILES"; export BOSUN_PARAM_files
+  BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/delete_verified.sh" > "$OUT/delete-private-changed.json" 2> "$OUT/delete-private-changed.err"; rc=$?
+  PATH=$saved_path; export PATH
+  chmod 700 "$DPC/private" 2>/dev/null || true
+  unset BOSUN_TEST_PRIVATE BOSUN_AS
+  check delete-private-changed 0 $rc
+  "$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-private-changed.json" '[]' \
+    '[["private/secret.txt","changed since the copy"]]' '[]' || fail_now 'delete-verified changed private file'
+  [ "$(cat "$DPC/private/secret.txt")" = 'bbbb' ] || fail_now 'delete-verified deleted a changed file in a private folder'
+  unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+  # An unprovable transfer root is not "missing": every requested item is a permission failure and the source stays.
+  DPR="$TR/del-private-root"
+  mkdir -p "$DPR/private/src"
+  printf 'root\n' > "$DPR/private/src/a.txt"
+  DPR_FILES=$(file_refs "$DPR/private/src" "$DPR/private/src/a.txt")
+  chmod 000 "$DPR/private"
+  BOSUN_PARAM_base="$DPR/private/src"; export BOSUN_PARAM_base
+  BOSUN_PARAM_files="$DPR_FILES"; export BOSUN_PARAM_files
+  BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/delete_verified.sh" > "$OUT/delete-private-root.json" 2> "$OUT/delete-private-root.err"; rc=$?
+  chmod 700 "$DPR/private" 2>/dev/null || true
+  check delete-private-root 0 $rc
+  "$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-private-root.json" '[]' '[]' \
+    '[["a.txt","permission denied"]]' || fail_now 'delete-verified unprovable root'
+  [ -f "$DPR/private/src/a.txt" ] || fail_now 'delete-verified touched a file under an unprovable root'
+  unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+else
+  printf 'SKIP delete-verified private folder: running as root\n'
+fi
+
+# A truly absent file and a truly absent root are still "already gone", because the parent is readable.
+DA="$TR/del-absent"
+mkdir -p "$DA"
+ZERO=$(printf '%064d' 0)
+ABSENT_REL=$("$NODE" "$HERE/helpers.js" b64 'missing.txt')
+DA_FILES=$(printf '%s\t1\t1\t%s' "$ABSENT_REL" "$ZERO")
+BOSUN_PARAM_base="$DA"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$DA_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-absent-file.json" 2> "$OUT/delete-absent-file.err"; check delete-absent-file 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-absent-file.json" '[]' \
+  '[["missing.txt","already gone"]]' '[]' || fail_now 'delete-verified absent file'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+DAR="$TR/del-absent-root"
+ROOT_REL=$("$NODE" "$HERE/helpers.js" b64 'x.txt')
+DAR_FILES=$(printf '%s\t1\t1\t%s' "$ROOT_REL" "$ZERO")
+BOSUN_PARAM_base="$DAR"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$DAR_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-absent-root.json" 2> "$OUT/delete-absent-root.err"; check delete-absent-root 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-absent-root.json" '[]' \
+  '[["x.txt","already gone"]]' '[]' || fail_now 'delete-verified absent root'
+[ ! -e "$DAR" ] || fail_now 'delete-verified created a missing root'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
 "$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
 
 echo "files shell harness passed with $SH"

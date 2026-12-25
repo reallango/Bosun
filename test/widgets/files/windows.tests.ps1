@@ -429,6 +429,8 @@ function Get-BosunTestFunction([string]$file, [string]$name) {
 . (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Test-BosunDeleteRel')
 . (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Get-BosunDeleteItemPath')
 . (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Test-BosunDeletePathClear')
+. (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Get-BosunDeleteProbe')
+. (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Get-BosunDeleteProbeError')
 
 Check 'a tree row is the compact manifest row' ((New-BosunTreeRow 'docs/note.md' 'file' 2 1797824683) -eq '{"rel_b64":"ZG9jcy9ub3RlLm1k","kind":"file","size":2,"modified":1797824683}')
 Check 'an unreadable folder row says so' ((New-BosunTreeRow 'locked' 'dir' 0 5 -Unreadable) -eq '{"rel_b64":"bG9ja2Vk","kind":"dir","size":0,"modified":5,"unreadable":true}')
@@ -456,10 +458,21 @@ Check 'the base rel is the base' ((Get-BosunDeleteItemPath 'C:\base' '') -eq 'C:
 Check 'a path with no link is clear' (Test-BosunDeletePathClear 'C:\base' 'docs/note.md')
 Check 'the base itself is clear' (Test-BosunDeletePathClear 'C:\base' '')
 
+# "Already gone" needs proof: ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND are absence, ERROR_ACCESS_DENIED is not.
+Check 'a missing file is absent' ((Get-BosunDeleteProbeError (New-Object System.IO.FileNotFoundException 'no')) -eq 'absent')
+Check 'a missing path is absent' ((Get-BosunDeleteProbeError (New-Object System.IO.DirectoryNotFoundException 'no')) -eq 'absent')
+Check 'an access denial is not absence' ((Get-BosunDeleteProbeError (New-Object System.UnauthorizedAccessException 'no')) -eq 'denied')
+Check 'ERROR_FILE_NOT_FOUND is absent' ((Get-BosunDeleteProbeError (New-Object System.IO.IOException -ArgumentList 'no', -2147024894)) -eq 'absent')
+Check 'ERROR_PATH_NOT_FOUND is absent' ((Get-BosunDeleteProbeError (New-Object System.IO.IOException -ArgumentList 'no', -2147024893)) -eq 'absent')
+Check 'ERROR_ACCESS_DENIED is denied' ((Get-BosunDeleteProbeError (New-Object System.IO.IOException -ArgumentList 'no', -2147024891)) -eq 'denied')
+Check 'another error is unknown' ((Get-BosunDeleteProbeError (New-Object System.IO.IOException -ArgumentList 'no', -2147024751)) -eq 'unknown')
+
 $transferProbe = Join-Path ([IO.Path]::GetTempPath()) ('bosun-transfer-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $transferProbe | Out-Null
 $probeFile = Join-Path $transferProbe 'a.txt'
 Set-Content -NoNewline -LiteralPath $probeFile -Value 'abc'
+Check 'an existing file is present' ((Get-BosunDeleteProbe $probeFile) -eq 'present')
+Check 'a missing file is absent' ((Get-BosunDeleteProbe (Join-Path $transferProbe 'missing.txt')) -eq 'absent')
 $fileFacts = Get-BosunTreeFacts (Get-Item -LiteralPath $probeFile -Force)
 Check 'a file is kind file with its size' (($fileFacts[0] -eq 'file') -and ($fileFacts[1] -eq 3) -and ($fileFacts[2] -gt 0))
 $dirFacts = Get-BosunTreeFacts (Get-Item -LiteralPath $transferProbe -Force)
@@ -924,6 +937,16 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Check 'a junction is refused, never deleted' (($failedRels['linkdir'] -eq 'it is now a symbolic link') -and (Test-Path -LiteralPath (Join-Path $delRoot 'linkdir')))
   Check 'the junction target keeps its folder' (Test-Path -LiteralPath (Join-Path $delRoot 'sub'))
 
+  # A root that is really gone, under a folder that is readable, is still "already gone" and is not created.
+  $goneRoot = Join-Path $root 'delete-gone-base'
+  $goneFiles = (Get-BosunNameB64 'x.txt') + "`t1`t1`t" + ('0' * 64)
+  $goneRun = Invoke-BosunTransferScript 'delete_verified' ('{"base":' + (ConvertTo-BosunJsonString $goneRoot) + ',"files":' + (ConvertTo-BosunJsonString $goneFiles) + ',"dirs":"","jail":' + (ConvertTo-BosunJsonString $root) + '}')
+  Check 'delete_verified exits 0 for a missing base' ($goneRun.exit -eq 0)
+  $goneSkipped = @{}
+  foreach ($s in @($goneRun.json.skipped)) { $goneSkipped[(Get-BosunRelText $s.rel_b64)] = $s.reason }
+  Check 'a missing base is already gone' ($goneSkipped['x.txt'] -eq 'already gone')
+  Check 'a missing base is not created' (-not (Test-Path -LiteralPath $goneRoot))
+
   # ---- the engine's staging folder: mkdir, upload into it, then rename it into place --------------
   # The engine copies into a hidden staging folder and renames it onto the final name, both in the same parent.
   $stageParent = Join-Path $root 'staging'
@@ -955,6 +978,91 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Remove-BosunItem $root -Recursive
 } else {
   Write-Host 'skip the end-to-end scripts: this host does not use Windows path rules'
+}
+
+# ---- a parent the account may not open, and an item the account may reach ---------------------------------------
+# An SSH login is a network logon, so C:\Users\Public (INTERACTIVE, SERVICE and BATCH only) cannot be opened even
+# though a child with Modify rights can: Windows lets a caller use a child it may reach. The native path helper and the
+# Windows path rules are faked here, because CreateFileW on a denied folder cannot be produced on a portable test host.
+# The rule: only an existing item that is not a link, whose own final path is inside the jail and whose leaf is the name
+# asked for, is accepted; every other case keeps the refusal it has today.
+& {
+  $deny = '!denied'
+  $paths = @{}
+  $items = @{}
+  $links = @{}
+  $dirs = @{}
+  function ConvertTo-BosunNormalPath([string]$raw) { return $raw.TrimEnd('\') }
+  function Resolve-BosunFinalPath([string]$path) {
+    $key = $path.ToLowerInvariant()
+    if (-not $paths.ContainsKey($key)) { throw ($path + ' does not exist') }
+    $value = $paths[$key]
+    if ($value -eq $deny) { throw 'permission denied' }
+    return $value
+  }
+  function Test-BosunExists([string]$path) { return $items.ContainsKey($path.ToLowerInvariant()) }
+  function Test-BosunLink([string]$path) { return $links.ContainsKey($path.ToLowerInvariant()) }
+  function Test-BosunIsDir([string]$path) { return $dirs.ContainsKey($path.ToLowerInvariant()) }
+  function Refusal([scriptblock]$block) {
+    try { & $block | Out-Null } catch { return (Get-BosunInnerError $_).Message }
+    return 'no refusal'
+  }
+
+  # The allowed folder is C:\Users; C:\Users\Public is the parent the account may not open, and lw is the item it may.
+  $jail = 'C:\Users'
+  $paths['c:\users\public'] = $deny
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\lw'
+  $items['c:\users\public\lw'] = $true
+  Check 'a denied parent with an existing item resolves the item' ((Resolve-BosunItemPath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\lw')
+  Check 'the write path accepts the same item' ((Resolve-BosunWritePath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\lw')
+  Check 'the destination path accepts the same existing item' ((Resolve-BosunDestPath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\lw')
+
+  # The leaf must be the name asked for, without case. An 8.3 short name resolves to a different leaf and cannot be
+  # confirmed without the parent, so it is refused rather than guessed.
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\LW'
+  Check 'the leaf name matches without case' ((Resolve-BosunItemPath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\LW')
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\elsewhere'
+  Check 'a final path with another leaf is refused' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\lw'
+
+  # A name that is not there yet has nothing to resolve, and an item that cannot be opened has no proof either.
+  Check 'a denied parent refuses an absent item' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\gone' $jail }) -eq 'permission denied')
+  Check 'a denied parent refuses a new name under it' ((Refusal { Resolve-BosunDestPath 'C:\Users\Public\new.txt' $jail }) -eq 'permission denied')
+  $paths['c:\users\public\lw'] = $deny
+  Check 'a denied parent refuses an item that cannot be opened' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+
+  # The item itself is never a link on this path.
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\lw'
+  $links['c:\users\public\lw'] = $true
+  Check 'a denied parent refuses an item that is a link' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+  Check 'the write path refuses the link too' ((Refusal { Resolve-BosunWritePath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+  $links.Remove('c:\users\public\lw')
+
+  # The item's own final path is the proof: outside the jail it refuses, including a junction in the middle of the path.
+  $paths['c:\users\public\lw'] = 'C:\Windows\lw'
+  Check 'a final path outside the jail is refused' ((Refusal { Resolve-BosunItemPath 'C:\Users\Public\lw' $jail }) -eq 'permission denied')
+  $paths['c:\users\public\lw'] = 'C:\Users\Public\lw'
+  $paths['c:\users\public\jump'] = $deny
+  $paths['c:\users\public\jump\file.txt'] = 'C:\Windows\file.txt'
+  $items['c:\users\public\jump\file.txt'] = $true
+  Check 'a junction in the middle that points outside the jail is refused' ((Refusal { Resolve-BosunDestPath 'C:\Users\Public\jump\file.txt' $jail }) -eq 'permission denied')
+  $paths['c:\users\public\jump\file.txt'] = 'C:\Users\Public\real\file.txt'
+  Check 'a junction in the middle that stays inside the jail resolves to its target' ((Resolve-BosunDestPath 'C:\Users\Public\jump\file.txt' $jail) -eq 'C:\Users\Public\real\file.txt')
+
+  # A folder proved by its own path is still not a file for the write path.
+  $dirs['c:\users\public\lw'] = $true
+  Check 'a folder proved by its own path is resolved as an item' ((Resolve-BosunItemPath 'C:\Users\Public\lw' $jail) -eq 'C:\Users\Public\lw')
+  Check 'a folder proved by its own path is not a file' ((Refusal { Resolve-BosunWritePath 'C:\Users\Public\lw' $jail }) -eq 'not a file')
+  $dirs.Remove('c:\users\public\lw')
+
+  # When the parent can be resolved nothing changes: an absent name is kept as written, a junction parent is the target
+  # folder, and a parent outside the jail is still refused.
+  $paths['c:\users\me\docs'] = 'C:\Users\me\docs'
+  Check 'a resolvable parent still keeps a new name as written' ((Resolve-BosunDestPath 'C:\Users\me\docs\new.txt' $jail) -eq 'C:\Users\me\docs\new.txt')
+  $paths['c:\users\me\jump'] = 'C:\Users\me\real'
+  Check 'a resolvable junction parent still resolves to its target' ((Resolve-BosunDestPath 'C:\Users\me\jump\new.txt' $jail) -eq 'C:\Users\me\real\new.txt')
+  $paths['c:\users\me\jump'] = 'C:\Windows'
+  Check 'a resolvable parent outside the jail is still refused' ((Refusal { Resolve-BosunDestPath 'C:\Users\me\jump\new.txt' $jail }) -eq 'C:\Users\me\jump\new.txt is outside the allowed folder')
 }
 
 if ($script:failures -gt 0) {

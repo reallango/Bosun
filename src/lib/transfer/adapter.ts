@@ -15,6 +15,7 @@ import { prepareStreamAction, parseStreamError, parseStreamHeader, MAX_HEADER_BY
 import { openStreamSession } from '@/lib/ssh/stream';
 import { findAdapter } from '@/lib/os/registry';
 import { absentMessage } from './absent';
+import { isPermissionDeniedReason } from './delete-reasons';
 import { loadTransferLimits } from './limits';
 import { FILES_OVERWRITE_PACKAGE_VERSION, FILES_PACKAGE_ID } from './files-package';
 import { TransferPreflightError } from './types';
@@ -229,7 +230,7 @@ class FilesTransferPort implements TransferPort {
   readonly caseInsensitive: boolean;
   readonly separator: '/' | '\\';
   readonly maxPathLength: number;
-  /** Whether the installed package's `rename` action can replace an existing file (1.6.3 and later). */
+  /** Whether the installed package's `rename` action can replace an existing file (1.6.4 and later). */
   readonly renameReplaces: boolean;
   setMtime?: (path: string, modified: number, jail?: string) => Promise<void>;
   private loaded: LoadedSpec;
@@ -315,6 +316,9 @@ class FilesTransferPort implements TransferPort {
       // missing or is not a folder means the item is absent; a path outside the jail or a permission failure must not
       // look absent, or the engine would treat a refused folder as an empty one.
       if (err instanceof TransferPortError && absentMessage(err.message)) return null;
+      // A network logon may be refused the parent while the item itself is reachable (C:\Users\Public is such a
+      // parent). The scripts then answer from the item's own resolved path; every refusal they keep stays a refusal.
+      if (err instanceof TransferPortError && isPermissionDeniedReason(err.message)) return this.statDirect(path, jail);
       throw err;
     }
     const data = (raw ?? {}) as Record<string, unknown>;
@@ -336,8 +340,9 @@ class FilesTransferPort implements TransferPort {
     return null;
   }
 
-  /** One direct lookup, for a name a truncated listing did not cover. Success is a regular file; a folder, a link and a
-   * definite absence are distinct answers, and anything else stays an error. */
+  /** One direct lookup, for a name a truncated listing did not cover or one whose parent the account may not open.
+   * Success is a regular file; a folder, a link and a definite absence are distinct answers, and anything else stays
+   * an error. */
   private async statDirect(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
     try {
       const hash = await this.hash(path, jail);
