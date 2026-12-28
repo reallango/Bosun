@@ -86,7 +86,7 @@ join an existing cluster with a join code (see *Clustering*).
 
 | Variable | Purpose |
 | --- | --- |
-| `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). A value set here is also saved to that file, so recreating the container without it keeps the same key. Bosun never generates new secrets for a node that already has a database: if the file is lost, copy it back from another cluster node. |
+| `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). A value set here is also saved to that file, so recreating the container without it keeps the same key. Bosun never generates new secrets for a node that already has a database: if the file is lost, copy it back from another cluster node. A backup restored on another host also needs the same `MASTER_KEY` to read the encrypted values it contains. |
 | `AUTH_SECRET` | Signs login and terminal tokens. Generated like `MASTER_KEY` if unset. |
 | `COOKIE_SECURE` | `true` when served over HTTPS (e.g. behind Cloudflare). |
 | `OIDC_DISABLE` | `1` forces single sign-on off at startup, even if it is configured. The OIDC routes answer 404 and the normal login page appears. Use it to recover from a bad provider or settings. |
@@ -566,12 +566,16 @@ A denied request returns `403` with `{"error": {"code": "FORBIDDEN", "permission
 so a client (or an AI agent) can see exactly which permission is missing. `GET /api/auth/me`
 lists, for the signed-in user, each permission they hold and the server ids it covers
 (`"*"` = every server). Full access holds every permission, including ones added later.
-Permission groups are included in backups.
+Permission groups are included in backups, as are users, secrets, and widget and OS packages with their configuration (encrypted values need the same `MASTER_KEY` on the host that restores them). Short-lived state — one-time password-reset and MFA codes, live remote-display sessions and job records — is not backed up.
 
 **Users** (Settings → Users, admins): create accounts, change their level, disable
 them (signed-in sessions stop within 30 s), or reset their password. The last active
-admin cannot be demoted or disabled. Everyone manages their own profile, password and
-two-step verification under **My Account**.
+admin cannot be demoted or disabled. Deleting a user revokes the API keys that user
+created. Only creating a key records its creator, so a key with no creator is one whose
+creator was deleted before keys were revoked. Such keys are refused at sign-in and
+revoked automatically at startup and after a restore; they are marked **Creator deleted**
+under Settings → API Access. Everyone manages their own profile, password and two-step verification
+under **My Account**.
 
 **API keys** (Settings → API Access, admins) let scripts and AI agents use the API
 without a browser session, for example to give an assistant read-only or
@@ -582,7 +586,10 @@ curl -H "Authorization: Bearer bosun_..." http://<host>:3042/api/servers
 ```
 
 The key is shown once; only its hash is stored. Keys can expire and be revoked, and
-are limited to 300 requests per minute. Keys never reach the web UI, terminals,
+are limited to 300 requests per minute. A key never holds more than the person who
+created it holds now: demoting them lowers the key, and deleting them revokes the keys
+they created. A key marked **Creator deleted** lost its creator before keys were revoked;
+it no longer works and is revoked automatically. Keys never reach the web UI, terminals,
 user and key management, or cluster management (join codes contain the cluster
 secrets), whatever their level. The API Access page lists the endpoints per level.
 
@@ -620,10 +627,14 @@ if it is ever found to have admin rights, API access is refused.
   Values are clamped to sane ranges, so a bad value cannot switch a limit off.
 
 **Widget packages with a declarative `spec`** (Settings → Widgets) render in Bosun without any code in the package.
-Packages can come from the built-in `reallango/Bosun` repository or from other public GitHub repositories you add
+Packages can come from the built-in `reallango/Bosun` repository or from other GitHub repositories you add
 (owner/name, a folder, and Stable/Dev branches); the list of repositories and the selected channel are under
-Settings → Widgets. Installing a package whose id is already installed from another repository asks for explicit
-confirmation, because the replacement runs different code. The spec format is documented in `widgets/README.md`:
+Settings → Widgets. A private repository takes an optional access token: a fine-grained token with read-only
+Contents access to just that repository is enough. It is stored encrypted with the master key, sent only to GitHub
+and only for that repository's requests, never returned by an API or shown again, and removed with the repository.
+A signed-in user with Full access sets, replaces or removes it; an API key cannot, and the MCP tools never carry it.
+Installing a package whose id is already installed from another repository asks for explicit confirmation, because
+the replacement runs different code. The spec format is documented in `widgets/README.md`:
 a list, table or text view over data from a poller section or a command, plus actions with strictly validated
 parameters. Each action names a permission the package declares and is also an API endpoint
 (`POST /api/servers/:id/widget-actions/:widgetType/:actionId`); `GET /api/openapi.json` describes every installed

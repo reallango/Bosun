@@ -1,7 +1,7 @@
 /** Describes the available export formats, tables and version metadata for the UI. */
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireRole } from '@/lib/auth/middleware';
-import { BACKUP_TABLES, LARGE_TABLES, BACKUP_FORMAT_VERSION } from '@/lib/db/backup';
+import { BACKUP_TABLES, EXCLUDED_TABLES, LARGE_TABLES, BACKUP_FORMAT_VERSION } from '@/lib/db/backup';
 import { SCHEMA_VERSION } from '@/lib/db/migrations';
 import { ok, fail, internalError } from '@/lib/api/response';
 
@@ -19,6 +19,7 @@ export async function GET(request: NextRequest) {
         { id: 'sql', label: 'SQL dump', description: 'Text dump of schema and data. Secrets cannot be redacted' },
       ],
       tables: BACKUP_TABLES,
+      excludedTables: EXCLUDED_TABLES,
       largeTables: LARGE_TABLES,
       formatVersion: BACKUP_FORMAT_VERSION,
       schemaVersion: SCHEMA_VERSION,

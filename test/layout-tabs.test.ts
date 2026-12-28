@@ -43,7 +43,10 @@ const ui = {
 } as unknown as LayoutUi;
 
 function render() {
-  return create(createElement(LayoutBlocks, { blocks: [outer], ctx: { data: {} }, ui }));
+  // React 19 defers the first render of a test renderer until act(), so `.root` is only available after it.
+  let root!: ReactTestRenderer;
+  act(() => { root = create(createElement(LayoutBlocks, { blocks: [outer], ctx: { data: {} }, ui })); });
+  return root;
 }
 
 function button(root: ReactTestRenderer, label: string) {

@@ -99,11 +99,12 @@ async function isLeader(): Promise<boolean> {
 export async function checkWidgetUpdates(): Promise<number> {
   try {
     if (!(await isLeader())) return 0;
-    const [{ configuredSource }, { listRemotePackagesCached }, { listInstalledPackages }] = await Promise.all([
+    const [{ configuredSource }, { listRemotePackagesCached }, { listInstalledPackages }, { repositorySource }] = await Promise.all([
       import('@/lib/widgets/package-routes'), import('@/lib/widgets/package-source'), import('@/lib/widgets/package-store'),
+      import('@/lib/widgets/repositories'),
     ]);
     const { repository, ref } = await configuredSource();
-    const listing = await listRemotePackagesCached(ref, true, repository);
+    const listing = await listRemotePackagesCached(ref, true, await repositorySource(repository));
     const installed = installedFromRepository(await listInstalledPackages(), repository.repo)
       .map(p => ({ id: p.id, name: p.name, version: p.version }));
     // Do not offer an upgrade that a node still on an older Bosun cannot run: it is deferred until the cluster catches up.

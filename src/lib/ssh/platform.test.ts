@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { runOnServer, isWindows, type PlatformServer } from './platform';
 import type { SSHConnectionPool, SSHConnectionConfig, CommandResult } from './connection-pool';
-import { UTF8_OUTPUT } from '@/lib/collect/windows';
+import { SCRIPT_END_MARKER, UTF8_OUTPUT } from '@/lib/collect/windows';
 
 const config: SSHConnectionConfig = { host: 'h', port: 22, username: 'u', privateKey: 'k' };
 const result: CommandResult = { stdout: '', stderr: '', exitCode: 0, durationMs: 1 };
@@ -30,8 +30,8 @@ describe('runOnServer', () => {
     await runOnServer(p, { id: 's1', platform: 'windows' }, config, script);
     expect(calls).toHaveLength(1);
     expect(calls[0].command).toMatch(/^@powershell\.exe -NoLogo -NoProfile -NonInteractive -Command "/);
-    expect(calls[0].command.length).toBeLessThan(300);
-    expect(calls[0].stdin).toBe(UTF8_OUTPUT + script);
+    expect(calls[0].command.length).toBeLessThan(1024);
+    expect(calls[0].stdin).toBe(`${UTF8_OUTPUT}${script}\n${SCRIPT_END_MARKER}\n`);
   });
 
   it('knows which servers are Windows', () => {

@@ -11,7 +11,7 @@ import { parsePrincipal, principalInfo, samePrincipal } from '@/lib/auth/princip
 
 const DELETE_ONLY_OWN_MESSAGE = 'A server can only be deleted by Full access or by whoever added it with the "Provision and add servers" permission';
 
-export async function GET(request: NextRequest, { params }: { params: { serverId: string } }) {
+export async function GET(request: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
   try {
     const payload = await requireLevel(request, 'viewer');
     if (payload instanceof NextResponse) return payload;
@@ -26,7 +26,7 @@ export async function GET(request: NextRequest, { params }: { params: { serverId
   }
 }
 
-export async function PATCH(request: NextRequest, { params }: { params: { serverId: string } }) {
+export async function PATCH(request: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
   try {
     const payload = await requireLevel(request, 'admin');
     if (payload instanceof NextResponse) return payload;
@@ -86,11 +86,12 @@ export async function PATCH(request: NextRequest, { params }: { params: { server
   }
 }
 
-export async function DELETE(request: NextRequest, { params }: { params: { serverId: string } }) {
+export async function DELETE(request: NextRequest, props: { params: Promise<{ serverId: string }> }) {
+  const params = await props.params;
   try {
     const payload = await requireAuth(request);
     if (payload instanceof NextResponse) return payload;
-    const { serverId } = await params;
+    const { serverId } = params;
     const isAdmin = payload.role === 'admin';
     // Full access may delete any server. Everyone else needs servers.provision to delete a server they added.
     if (!isAdmin) {

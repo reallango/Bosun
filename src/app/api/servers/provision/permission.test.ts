@@ -224,9 +224,9 @@ describe('POST /api/servers (add a server) needs servers.provision', () => {
     viewer(true);
     const patch = await serversPATCH(new NextRequest('https://bosun.test/api/servers/srv1', {
       method: 'PATCH', body: JSON.stringify({ name: 'renamed' }),
-    }), { params: { serverId: 'srv1' } });
+    }), { params: Promise.resolve({ serverId: 'srv1' }) });
     // srv1 has no created_by in this fixture, so the narrow path refuses it.
-    const del = await serversDELETE(new NextRequest('https://bosun.test/api/servers/srv1', { method: 'DELETE' }), { params: { serverId: 'srv1' } });
+    const del = await serversDELETE(new NextRequest('https://bosun.test/api/servers/srv1', { method: 'DELETE' }), { params: Promise.resolve({ serverId: 'srv1' }) });
 
     expect(patch.status).toBe(403);
     expect(del.status).toBe(403);

@@ -67,6 +67,12 @@ try {
   $count = 0
   $failed = 0
   foreach ($line in $sources) {
+    $aside = $null
+    $placed = $false
+    $dest = $null
+    $attempted = $false
+    $touchedBefore = $touched.Count
+    $skippedBefore = $skipped.Count
     try {
       $src = Resolve-BosunItemPath $line $jail
       Refuse-BosunDestructive $src $jail
@@ -82,8 +88,12 @@ try {
         } else {
           if (-not $overwrite) { throw 'exists' }
         }
-        if (Test-BosunExists $dest) { Remove-BosunItem $dest -Recursive -ForceReadOnly:$force }
+        if (Test-BosunExists $dest) {
+          Refuse-BosunSelfReplace $src $dest 'moved'
+          $aside = Move-BosunDestAside $dest
+        }
       }
+      $attempted = $true
       try {
         Move-BosunPath $src $dest
       } catch {
@@ -91,11 +101,20 @@ try {
         if (Test-BosunCrossDevice $ex) { Move-BosunAcrossVolumes -Source $src -Destination $dest -Skipped $skipped -Touched $touched -Results $results -ForceReadOnly:$force }
         else { throw ('cannot move ' + $src + ': ' + (Get-BosunWriteError $ex)) }
       }
+      $placed = $true
       [void]$touched.Add($dest)
       $count++
     } catch {
       $failed++
-      [void]$results.Add([ordered]@{ path = $line; ok = $false; error = (Get-BosunWriteError (Get-BosunInnerError $_)) })
+      $note = ''
+      if ($attempted) { $note = Undo-BosunFailedMove $dest $aside -ForceReadOnly:$force }
+      if ($touched.Count -gt $touchedBefore) { $touched.RemoveRange($touchedBefore, $touched.Count - $touchedBefore) }
+      if ($skipped.Count -gt $skippedBefore) { $skipped.RemoveRange($skippedBefore, $skipped.Count - $skippedBefore) }
+      $errorText = Get-BosunWriteError (Get-BosunInnerError $_)
+      if (-not [string]::IsNullOrEmpty($note)) { $errorText = $errorText + '; ' + $note }
+      [void]$results.Add([ordered]@{ path = $line; ok = $false; error = $errorText })
+    } finally {
+      if ($placed -and $null -ne $aside) { Remove-BosunDestAside $aside -ForceReadOnly:$force }
     }
   }
 

@@ -121,6 +121,10 @@ export function DatabaseImportDialog({ open, onOpenChange, onImported }: Databas
               <p className="mt-1 text-xs text-muted-foreground">
                 Format is detected automatically (JSON, SQLite snapshot, or SQL dump).
               </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Encrypted values in a backup (SSH private keys, secret handles, password hashes, TOTP
+                seeds) can only be used on a host with the same MASTER_KEY (encryption key) that made it.
+              </p>
             </div>
 
             <label className="flex items-start gap-2 text-sm">

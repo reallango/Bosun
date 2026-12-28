@@ -12,6 +12,13 @@ const h = vi.hoisted(() => ({
   lastOpts: {} as { declaredSize?: number | null },
   openOpts: {} as Record<string, unknown>,
   stdinPrefix: undefined as Buffer | undefined,
+  writeCalls: [] as Buffer[],
+  writeResult: true,
+  writeThrows: false,
+  onWrite: null as (() => void) | null,
+  killCalls: 0,
+  endForAbortCalls: 0,
+  abortStdout: '{"error":"the upload was incomplete"}\n',
 }));
 
 vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'operator' }), clientIp: () => '127.0.0.1' }));
@@ -63,7 +70,7 @@ vi.mock('@/lib/widgets/runtime/stream', async importOriginal => {
       }
       return {
         action: { id: 'upload', kind: 'upload', permission: 'files.write', as: 'shell', command: '', params: {}, stream: { script: 'upload', maxBytes: 1024, timeoutSec: 60, conflictExitCode: 17 } },
-        scriptId: 'upload', values: {}, command: 'sh upload.sh', platform: h.platform, maxBytes: 1024, idleTimeoutMs: 60000, jobId: 'j1', name: 'upload',
+        scriptId: 'upload', values: { expected_bytes: opts.declaredSize !== undefined && opts.declaredSize !== null ? String(opts.declaredSize) : '' }, command: 'sh upload.sh', platform: h.platform, maxBytes: 1024, idleTimeoutMs: 60000, jobId: 'j1', name: 'upload',
         ...(h.stdinPrefix ? { stdinPrefix: h.stdinPrefix } : {}),
       };
     },
@@ -81,18 +88,62 @@ const downloadParams = { params: Promise.resolve({ serverId: 's1', widgetType: '
 function session() {
   const stream = new EventEmitter() as EventEmitter & {
     write: (b: Buffer) => boolean; end: () => void; pause: () => void; resume: () => void;
+    writableEnded: boolean; destroyed: boolean;
   };
   let finish!: (end: { exitCode: number; timedOut: boolean; aborted: boolean }) => void;
   const done = new Promise<{ exitCode: number; timedOut: boolean; aborted: boolean }>(resolve => { finish = resolve; });
-  stream.write = () => true;
+  stream.writableEnded = false;
+  stream.destroyed = false;
+  stream.write = (b: Buffer) => {
+    if (h.writeThrows) throw new Error('write after end');
+    h.writeCalls.push(Buffer.from(b)); h.onWrite?.(); return h.writeResult;
+  };
   stream.pause = () => undefined;
   stream.resume = () => undefined;
   stream.end = () => {
+    stream.writableEnded = true;
     if (h.stdout) stream.emit('data', Buffer.from(h.stdout));
     finish({ exitCode: h.exitCode, timedOut: false, aborted: false });
   };
   if (h.auto) setTimeout(() => { if (h.stdout) stream.emit('data', Buffer.from(h.stdout)); }, 0);
-  return { stream, done, touch: () => undefined, kill: async () => undefined };
+  const signal = () => (h.openOpts as { signal?: AbortSignal }).signal;
+  return {
+    stream,
+    done,
+    touch: () => undefined,
+    kill: async () => {
+      h.killCalls += 1;
+      stream.destroyed = true;
+      finish({ exitCode: -1, timedOut: false, aborted: signal()?.aborted ?? true });
+    },
+    endForAbort: () => {
+      h.endForAbortCalls += 1;
+      stream.writableEnded = true;
+      if (h.abortStdout) stream.emit('data', Buffer.from(h.abortStdout));
+      finish({ exitCode: 3, timedOut: false, aborted: signal()?.aborted ?? false });
+    },
+  };
+}
+
+/** A PUT body that yields the chunks on demand; the stream is never fully buffered. */
+function chunksBody(chunks: string[]): ReadableStream<Uint8Array> {
+  let i = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (i >= chunks.length) { controller.close(); return; }
+      controller.enqueue(new TextEncoder().encode(chunks[i]));
+      i += 1;
+    },
+  });
+}
+
+function uploadRequest(body: BodyInit, opts: { signal?: AbortSignal; contentLength?: string } = {}): NextRequest {
+  const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
+  if (opts.contentLength !== undefined) headers['Content-Length'] = opts.contentLength;
+  const init = {
+    method: 'PUT', headers, body, signal: opts.signal, duplex: 'half',
+  } as unknown as ConstructorParameters<typeof NextRequest>[1];
+  return new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Ftmp&name=a', init);
 }
 
 beforeEach(() => {
@@ -105,6 +156,12 @@ beforeEach(() => {
   h.lastOpts = {};
   h.openOpts = {};
   h.stdinPrefix = undefined;
+  h.writeCalls = [];
+  h.writeResult = true;
+  h.writeThrows = false;
+  h.onWrite = null;
+  h.killCalls = 0;
+  h.endForAbortCalls = 0;
 });
 
 describe('widget stream upload result', () => {
@@ -222,5 +279,77 @@ describe('widget stream download errors', () => {
     expect(res.status).toBe(403);
     expect(res.headers.get('content-disposition')).toBeNull();
     expect(await res.json()).toEqual({ error: { message: '/tmp/outside/secret.txt is outside the allowed folder', code: 'FORBIDDEN' } });
+  });
+
+  it('does not opt into the graceful end: a cancelled download still kills at once', async () => {
+    h.auto = true;
+    h.exitCode = 0;
+    h.stdout = '\n';
+    h.session = session();
+    const res = await GET(new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/download?path=%2Ftmp%2Fa'), downloadParams);
+    expect(res.status).toBe(200);
+    expect(h.openOpts.onAbort).toBeUndefined();
+  });
+});
+
+describe('a cancelled upload', () => {
+  it('ends the script instead of killing it, and never writes after the end', async () => {
+    const controller = new AbortController();
+    h.onWrite = () => controller.abort();
+    const res = await PUT(uploadRequest(chunksBody(['a', 'b', 'c']), { signal: controller.signal, contentLength: '3' }), params);
+    expect(res.status).toBe(408);
+    // Only the chunk in flight reached the channel; the two after the abort did not.
+    expect(h.writeCalls.map(b => b.toString())).toEqual(['a']);
+    expect(h.endForAbortCalls).toBe(1);
+    expect(h.killCalls).toBe(0);
+    expect(h.openOpts.onAbort).toBe('end-stdin');
+  });
+
+  it('stops when the client goes while the channel is not draining', async () => {
+    const controller = new AbortController();
+    h.writeResult = false;
+    h.onWrite = () => { setTimeout(() => controller.abort(), 0); };
+    const res = await PUT(uploadRequest(chunksBody(['a', 'b', 'c']), { signal: controller.signal, contentLength: '3' }), params);
+    expect(res.status).toBe(408);
+    expect(h.writeCalls.map(b => b.toString())).toEqual(['a']);
+    expect(h.endForAbortCalls).toBe(1);
+    expect(h.killCalls).toBe(0);
+  });
+
+  it('writes nothing when the client was already gone before the first chunk', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const res = await PUT(uploadRequest(chunksBody(['a', 'b', 'c']), { signal: controller.signal, contentLength: '3' }), params);
+    expect(res.status).toBe(408);
+    expect(h.writeCalls).toEqual([]);
+    expect(h.endForAbortCalls).toBe(1);
+    expect(h.killCalls).toBe(0);
+  });
+
+  it('ends the script when the body fails without an abort signal', async () => {
+    const body = new ReadableStream<Uint8Array>({ pull(controller) { controller.error(new Error('boom')); } });
+    const res = await PUT(uploadRequest(body, { contentLength: '3' }), params);
+    expect(h.endForAbortCalls).toBe(1);
+    expect(h.killCalls).toBe(0);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: { message: 'the upload was incomplete', code: 'STREAM_FAILED' } });
+  });
+
+  it('kills a chunked upload with no declared size instead of ending it', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const res = await PUT(uploadRequest(chunksBody(['a']), { signal: controller.signal }), params);
+    expect(res.status).toBe(408);
+    expect(h.openOpts.onAbort).toBeUndefined();
+    expect(h.killCalls).toBe(1);
+    expect(h.endForAbortCalls).toBe(0);
+  });
+
+  it('ends the session when something else throws after the channel opened', async () => {
+    h.writeThrows = true;
+    const res = await PUT(uploadRequest(chunksBody(['a']), { contentLength: '1' }), params);
+    expect(res.status).toBe(500);
+    expect(h.endForAbortCalls).toBe(1);
+    expect(h.killCalls).toBe(0);
   });
 });

@@ -22,6 +22,22 @@ const common = fs.readFileSync(path.join(pkgDir, 'scripts/lib/common.sh'), 'utf8
 
 export const loadedLocalSpec: LoadedSpec = { type: 'files', packageId: 'files', spec, network: [], credentials: [] };
 
+/**
+ * Pretend the installed File Manager package is 1.6.2: the scripts are the same, but its `rename` action declares no
+ * `overwrite` parameter, so a transfer must refuse an overwrite before it copies anything.
+ */
+export function useLegacyFilesSpec(): void {
+  const rename = spec.scripts?.rename;
+  if (!rename) throw new Error('the File Manager package has no rename script');
+  const params = { ...rename.params };
+  delete params.overwrite;
+  loadedLocalSpec.spec = { ...spec, scripts: { ...spec.scripts, rename: { ...rename, params } } };
+}
+
+export function restoreFilesSpec(): void {
+  loadedLocalSpec.spec = spec;
+}
+
 const corrupt = globalThis as unknown as {
   __bosunCorruptNextUpload?: boolean;
   __bosunSourceMutation?: { path: string; data: Buffer };
@@ -173,6 +189,11 @@ export async function openLocalStreamSession(_serverId: string, as: 'shell' | 's
     done,
     touch() { /* no idle timer locally */ },
     kill: async () => { child.kill('SIGKILL'); },
+    // Mirror the real session: end stdin so the script removes its temporary file, then kill it if it hangs.
+    endForAbort() {
+      try { stream.end(); } catch { /* already closed */ }
+      setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, 10_000).unref();
+    },
   };
 }
 

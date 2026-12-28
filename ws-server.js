@@ -1,7 +1,6 @@
 'use strict';
 
 const http = require('http');
-const url = require('url');
 const WebSocket = require('ws');
 const crypto = require('crypto');
 const sshHelpers = require('./src/lib/collect/ssh');
@@ -203,10 +202,51 @@ async function rqliteExecute(sql, params = []) {
   }
 }
 
+// A request target is attacker-controlled and not always parsable (`//[/../ws/x` throws ERR_INVALID_URL). It is parsed
+// once here, guarded, so that neither handler can throw out of a socket listener: an exception there ends the process
+// and every terminal and display session with it. Returns null for a target that cannot be parsed.
+function parseTarget(rawUrl) {
+  let target;
+  try {
+    target = new URL(String(rawUrl), 'http://localhost');
+  } catch {
+    return null;
+  }
+  const query = Object.create(null);
+  for (const [key, value] of target.searchParams) query[key] = value;
+  return { pathname: target.pathname, query };
+}
+
+/** Answer 400 for a plain HTTP request whose target cannot be parsed. */
+function refuseRequest(res) {
+  try {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
+    res.end('Invalid request target\n');
+  } catch {
+    try { res.destroy(); } catch {}
+  }
+}
+
+/** Answer 400 on a raw upgrade socket and hang up. */
+function refuseUpgrade(socket, message) {
+  // A peer that resets while we answer emits 'error' on this socket; with no listener that throw would end the process.
+  socket.on('error', () => {});
+  const body = message + '\n';
+  try {
+    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n'
+      + 'Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+  } catch {}
+  try { socket.destroy(); } catch {}
+}
+
 // Health check
 const server = http.createServer((req, res) => {
-  const parsedUrl = url.parse(req.url, true);
-  if (parsedUrl.pathname === '/health') {
+  const target = parseTarget(req.url);
+  if (!target) {
+    console.log('[WS] Unparsable request target on an HTTP request');
+    return refuseRequest(res);
+  }
+  if (target.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ status: 'ok', service: 'ws-server' }));
     return;
@@ -240,20 +280,29 @@ wss.on('close', () => {
 
 // Handle WebSocket upgrade with path validation
 server.on('upgrade', (req, socket, head) => {
-  const parsedUrl = new URL(req.url, 'http://localhost');
-  const pathname = parsedUrl.pathname;
-
-  // Validate path
-  if (pathname !== WS_PATH && pathname !== API_WS_PATH && pathname !== DISPLAY_WS_PATH) {
-    console.log('[WS] Invalid path:', pathname);
-    socket.write('HTTP/1.1 400 Bad Request\r\n\r\nInvalid WS path');
-    socket.destroy();
-    return;
+  const target = parseTarget(req.url);
+  if (!target) {
+    console.log('[WS] Unparsable request target on a WebSocket upgrade');
+    return refuseUpgrade(socket, 'Invalid request target');
   }
 
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, req);
-  });
+  // Validate path
+  if (target.pathname !== WS_PATH && target.pathname !== API_WS_PATH && target.pathname !== DISPLAY_WS_PATH) {
+    console.log('[WS] Invalid path:', target.pathname);
+    return refuseUpgrade(socket, 'Invalid WS path');
+  }
+
+  // The connection handler reads the same parse: it must not re-parse attacker input on its own.
+  req.bosunTarget = target;
+  try {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  } catch (err) {
+    // ws refuses some handshakes by throwing (e.g. a bad frame already in `head`); answer instead of crashing.
+    console.error('[WS] Upgrade failed:', err && err.message);
+    refuseUpgrade(socket, 'Invalid WebSocket upgrade');
+  }
 });
 
 // JWT verification: HS256 signature, expiry and token type. Only the
@@ -290,8 +339,42 @@ function checkRateLimit(sessionId) {
   return true;
 }
 
-wss.on('connection', async (ws, req) => {
-  const parsedUrl = url.parse(req.url, true);
+/** Apply a client resize; a malformed size must not throw out of a socket listener. */
+function resizeStream(stream, parsed) {
+  if (!stream) return;
+  try { stream.setWindow(parsed.rows, parsed.cols); } catch (err) { console.error('[WS] resize ignored:', err && err.message); }
+}
+
+/** Write client bytes to the SSH stream; a stream that closed underneath us is not worth ending the process over. */
+function writeToStream(stream, data) {
+  if (!stream) return;
+  try { stream.write(data); } catch (err) { console.error('[WS] write failed:', err && err.message); }
+}
+
+/** Send to a browser socket that may have closed since it was checked; a throw here must not escape a handler. */
+function sendToSocket(ws, data) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try { ws.send(data); } catch {}
+}
+
+wss.on('connection', (ws, req) => {
+  // A socket error or a rejected handler here is one connection's problem. Left unhandled, ws's 'error' emit and the
+  // promise rejection would both end the process and drop every session, so both are handled (and logged) here.
+  ws.on('error', (err) => console.error('[WS] Socket error:', err && err.message));
+  handleConnection(ws, req).catch((err) => {
+    console.error('[WS] Connection handler failed:', err && err.message);
+    try { ws.close(1011, 'Internal error'); } catch {}
+  });
+});
+
+async function handleConnection(ws, req) {
+  // Parsed once on the upgrade; re-parsing is only a fallback for callers that did not go through it.
+  const parsedUrl = req.bosunTarget || parseTarget(req.url);
+  if (!parsedUrl) {
+    console.log('[WS] Unparsable request target on a connection');
+    try { ws.close(4000, 'Invalid request target'); } catch {}
+    return;
+  }
   const sessionId = parsedUrl.query.sessionId;
   const serverId = parsedUrl.query.serverId;
   const token = parsedUrl.query.token;
@@ -395,25 +478,24 @@ wss.on('connection', async (ws, req) => {
     console.log('[WS] Reattaching to existing session: ' + sessionId);
     attachSocket(sessionKey, existingSession, ws);
 
-    ws.send('\r\n\x1b[33m[Session restored]\x1b[0m\r\n');
+    sendToSocket(ws, '\r\n\x1b[33m[Session restored]\x1b[0m\r\n');
     // Replay buffer so user sees previous output
-    for (const chunk of existingSession.buffer) ws.send(chunk);
+    for (const chunk of existingSession.buffer) sendToSocket(ws, chunk);
 
     ws.on('message', (msg) => {
       if (existingSession.ws !== ws) return;
-      try {
-        const parsed = JSON.parse(msg.toString());
-        // A reconnect may still send the auth frame; the session is already
-        // authenticated, so drop it rather than typing it into the shell.
-        if (parsed.type === 'auth') return;
-        // The person pressed Close in the shell view: end the SSH session now instead of keeping it detached.
-        if (parsed.type === 'close') { destroySession(sessionKey); return; }
-        if (parsed.type === 'resize') {
-          existingSession.stream.setWindow(parsed.rows, parsed.cols);
-          return;
-        }
-      } catch {}
-      existingSession.stream.write(msg.toString());
+      let parsed = null;
+      try { parsed = JSON.parse(msg.toString()); } catch {}
+      // A reconnect may still send the auth frame; the session is already
+      // authenticated, so drop it rather than typing it into the shell.
+      if (parsed && parsed.type === 'auth') return;
+      // The person pressed Close in the shell view: end the SSH session now instead of keeping it detached.
+      if (parsed && parsed.type === 'close') { destroySession(sessionKey); return; }
+      if (parsed && parsed.type === 'resize') {
+        resizeStream(existingSession.stream, parsed);
+        return;
+      }
+      writeToStream(existingSession.stream, msg.toString());
       existingSession.lastActivity = Date.now();
     });
     return; // SKIP creating new SSH connection
@@ -479,9 +561,9 @@ wss.on('connection', async (ws, req) => {
 
     if (ptyReady && session.stream) {
       if (parsed && parsed.type === 'resize') {
-        session.stream.setWindow(parsed.rows, parsed.cols);
+        resizeStream(session.stream, parsed);
       } else {
-        session.stream.write(msg);
+        writeToStream(session.stream, msg);
         session.lastActivity = Date.now();
       }
       return;
@@ -505,7 +587,7 @@ wss.on('connection', async (ws, req) => {
     ]);
     if (abandoned()) { destroySession(sessionKey); return; }
     if (!sshPassword) {
-      ws.send('\r\n*** SSH connection failed: credentials not provided ***\r\n');
+      sendToSocket(ws, '\r\n*** SSH connection failed: credentials not provided ***\r\n');
       ws.close(4002, 'credentials not provided');
       destroySession(sessionKey);
       return;
@@ -547,14 +629,13 @@ wss.on('connection', async (ws, req) => {
       // further input straight to the stream.
       ptyReady = true;
       for (const msg of earlyMessages.splice(0)) {
-        try {
-          const json = JSON.parse(msg);
-          if (json.type === 'resize') {
-            stream.setWindow(json.rows, json.cols);
-            continue;
-          }
-        } catch {}
-        stream.write(msg);
+        let json = null;
+        try { json = JSON.parse(msg); } catch {}
+        if (json && json.type === 'resize') {
+          resizeStream(stream, json);
+          continue;
+        }
+        writeToStream(stream, msg);
       }
 
       // SSH output -> whichever browser is attached now (after a reattach, the new one) + buffer
@@ -583,6 +664,11 @@ wss.on('connection', async (ws, req) => {
         console.log('[WS] SSH stream closed for session: ' + sessionId);
         if (sshSessions.get(sessionKey) === session) destroySession(sessionKey);
       });
+      // An SSH channel error is reported once; without a listener the event would be rethrown as an uncaught exception.
+      stream.on('error', (err) => {
+        console.error('[WS] SSH stream error for session ' + sessionId + ':', err && err.message);
+        if (sshSessions.get(sessionKey) === session) destroySession(sessionKey);
+      });
     };
 
     if (command) {
@@ -597,14 +683,14 @@ wss.on('connection', async (ws, req) => {
       connected.client.shell({ term: 'xterm-256color', cols: 80, rows: 24 }, openPty);
     }
   } catch (err) {
-    console.error('[WS] SSH connection error:', err.message);
+    console.error('[WS] SSH connection error:', err && err.message);
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send('\r\n*** SSH connection failed: ' + err.message + ' ***\r\n');
+      sendToSocket(ws, '\r\n*** SSH connection failed: ' + err.message + ' ***\r\n');
       ws.close(4002, String(err.message).slice(0, 120));
     }
     if (sshSessions.get(sessionKey) === session) destroySession(sessionKey);
   }
-});
+}
 
 // The installed OS packages, so the terminal and API terminal use the effective adapter.
 startInstalledRefresh(queryOsPackages);

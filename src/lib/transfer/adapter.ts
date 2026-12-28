@@ -14,8 +14,11 @@ import { loadDataset, loadServer, loadWidgetSpec, prepareScriptAction, runScript
 import { prepareStreamAction, parseStreamError, parseStreamHeader, MAX_HEADER_BYTES, streamErrorStatus } from '@/lib/widgets/runtime/stream';
 import { openStreamSession } from '@/lib/ssh/stream';
 import { findAdapter } from '@/lib/os/registry';
+import { absentMessage } from './absent';
+import { isPermissionDeniedReason } from './delete-reasons';
 import { loadTransferLimits } from './limits';
-import { FILES_PACKAGE_ID } from './files-package';
+import { FILES_OVERWRITE_PACKAGE_VERSION, FILES_PACKAGE_ID } from './files-package';
+import { TransferPreflightError } from './types';
 import type {
   TransferConflict, TransferDeleteOptions, TransferDeleteResult, TransferDownloadSession, TransferEntryKind, TransferFileRef, TransferManifest,
   TransferManifestEntry, TransferPort, TransferUploadSession,
@@ -95,13 +98,6 @@ export function datasetError(data: unknown): string | null {
   if (typeof error !== 'string') return null;
   const message = error.trim();
   return message ? message.slice(0, 500) : null;
-}
-
-/** A message that says the item (or its parent) is not there, as opposed to a refusal to look at it. */
-function absentMessage(message: string): boolean {
-  // A broken jail is a misconfiguration, not a missing item, even though the wording contains "does not exist".
-  if (/allowed folder/i.test(message)) return false;
-  return /does not exist|not a folder|no such file|cannot find|not found|ENOENT/i.test(message);
 }
 
 /** The tree script names each item with rel_b64, so a newline or a non-UTF-8 byte cannot break the JSON. */
@@ -234,6 +230,8 @@ class FilesTransferPort implements TransferPort {
   readonly caseInsensitive: boolean;
   readonly separator: '/' | '\\';
   readonly maxPathLength: number;
+  /** Whether the installed package's `rename` action can replace an existing file (1.6.4 and later). */
+  readonly renameReplaces: boolean;
   setMtime?: (path: string, modified: number, jail?: string) => Promise<void>;
   private loaded: LoadedSpec;
 
@@ -246,6 +244,7 @@ class FilesTransferPort implements TransferPort {
     this.caseInsensitive = this.family === 'powershell';
     this.separator = this.family === 'powershell' ? '\\' : '/';
     this.maxPathLength = this.family === 'powershell' ? limits.windowsMaxPath : limits.posixMaxPath;
+    this.renameReplaces = !!loaded.spec.scripts?.rename?.params?.overwrite;
     if (actionOf(loaded, 'set_mtime')) {
       this.setMtime = async (path, modified, jail) => {
         await this.runActionJson('set_mtime', { path, modified: String(modified), jail: jail ?? '' });
@@ -301,6 +300,10 @@ class FilesTransferPort implements TransferPort {
     return parseHashResult(raw);
   }
 
+  async list(path: string, jail?: string): Promise<void> {
+    await this.readJson('list', { path, ...jailArg(jail) });
+  }
+
   async stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
     const parent = this.dirName(path);
     const name = this.baseName(path);
@@ -313,6 +316,9 @@ class FilesTransferPort implements TransferPort {
       // missing or is not a folder means the item is absent; a path outside the jail or a permission failure must not
       // look absent, or the engine would treat a refused folder as an empty one.
       if (err instanceof TransferPortError && absentMessage(err.message)) return null;
+      // A network logon may be refused the parent while the item itself is reachable (C:\Users\Public is such a
+      // parent). The scripts then answer from the item's own resolved path; every refusal they keep stays a refusal.
+      if (err instanceof TransferPortError && isPermissionDeniedReason(err.message)) return this.statDirect(path, jail);
       throw err;
     }
     const data = (raw ?? {}) as Record<string, unknown>;
@@ -327,7 +333,28 @@ class FilesTransferPort implements TransferPort {
         return { kind: asKind(row.kind), size: Math.max(0, asNumber(row.size)), modified: asNumber(row.modified) };
       }
     }
+    // The listing is capped (6000 entries or the output budget). A missing name in a truncated listing may simply be
+    // past the cap, so never answer "absent" from it: ask about the exact path instead. The hash dataset already exists
+    // in File Manager 1.6.2 and reads one path, so no new script is needed.
+    if (data.truncated === true) return this.statDirect(path, jail);
     return null;
+  }
+
+  /** One direct lookup, for a name a truncated listing did not cover or one whose parent the account may not open.
+   * Success is a regular file; a folder, a link and a definite absence are distinct answers, and anything else stays
+   * an error. */
+  private async statDirect(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
+    try {
+      const hash = await this.hash(path, jail);
+      return { kind: 'file', size: hash.size, modified: hash.modified };
+    } catch (err) {
+      if (err instanceof TransferPortError) {
+        if (/symbolic link|is a link|junction/i.test(err.message)) return { kind: 'link', size: 0, modified: 0 };
+        if (/is a folder|is a directory/i.test(err.message)) return { kind: 'dir', size: 0, modified: 0 };
+        if (absentMessage(err.message)) return null;
+      }
+      throw err;
+    }
   }
 
   async freeSpace(dir: string, jail?: string): Promise<number> {
@@ -347,7 +374,14 @@ class FilesTransferPort implements TransferPort {
     await this.actionJson('mkdir', { dir: parent, name, ...jailArg(jail) });
   }
 
-  async rename(from: string, to: string, jail?: string): Promise<void> {
+  assertCanReplace(): void {
+    if (this.renameReplaces) return;
+    throw new TransferPreflightError([
+      `The File Manager package on the destination server is older than ${FILES_OVERWRITE_PACKAGE_VERSION} and cannot replace an existing file. Update the File Manager package to ${FILES_OVERWRITE_PACKAGE_VERSION} on the Packages page, then start the transfer again`,
+    ], 'PACKAGE_OUTDATED');
+  }
+
+  async rename(from: string, to: string, jail?: string, opts?: { replace?: boolean }): Promise<void> {
     // A rename stays inside one folder. On a case-insensitive host the two parents may differ only by case.
     const fromDir = this.dirName(from);
     const toDir = this.dirName(to);
@@ -357,7 +391,12 @@ class FilesTransferPort implements TransferPort {
     }
     const name = this.baseName(to);
     if (!name) throw new TransferPortError(`"${to}" has no name`);
-    await this.actionJson('rename', { path: from, to: name, ...jailArg(jail) });
+    if (opts?.replace && !this.renameReplaces) {
+      throw new TransferPortError(`The File Manager package is older than ${FILES_OVERWRITE_PACKAGE_VERSION} and cannot replace a file; update it on the Packages page`, 409, 'PACKAGE_OUTDATED');
+    }
+    const args: Record<string, unknown> = { path: from, to: name, ...jailArg(jail) };
+    if (opts?.replace) args.overwrite = 'true';
+    await this.actionJson('rename', args);
   }
 
   async deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string, opts?: TransferDeleteOptions): Promise<TransferDeleteResult> {

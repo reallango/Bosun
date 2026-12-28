@@ -2,9 +2,14 @@ import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'child_process';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
-import { buildCommand, execScript, UTF8_OUTPUT, SCRIPT as COLLECTOR_SCRIPT } from './windows';
+import { buildCommand, execScript, UTF8_OUTPUT, SCRIPT_ACK, SCRIPT_END_MARKER, SCRIPT as COLLECTOR_SCRIPT } from './windows';
 
 const CMD_EXE_LIMIT = 8191;
+/** What `execScript` adds around the script text: the UTF-8 switch in front, the launcher's end marker behind. */
+const framed = (script: string) => `${UTF8_OUTPUT}${script}\n${SCRIPT_END_MARKER}\n`;
+
+/** The launcher answers with SCRIPT_ACK before it runs anything; the transport strips that line (collect/ssh). */
+const withoutAck = (text: string) => text.replace(new RegExp(`^${SCRIPT_ACK}\r?\n`), '');
 
 /** The pwsh arguments of a transport command line: the same text, run by pwsh instead of powershell.exe. */
 function pwshArgs(command: string): string[] {
@@ -31,13 +36,14 @@ describe('Windows script transport', () => {
 
     for (const inv of [small, large]) {
       expect(inv.command).toMatch(/^@powershell\.exe -NoLogo -NoProfile -NonInteractive -Command "/);
-      expect(inv.command.length).toBeLessThan(300);
+      // Short and constant: the same line for any script, well under cmd.exe's limit.
+      expect(inv.command.length).toBeLessThan(1024);
       expect(inv.command.length).toBeLessThan(CMD_EXE_LIMIT);
       // nothing that looks like an encoded payload
       expect(inv.command).not.toMatch(/[A-Za-z0-9+/]{100,}/);
     }
-    expect(small.stdin).toBe(UTF8_OUTPUT + 'Write-Output connected');
-    expect(large.stdin).toBe(UTF8_OUTPUT + big);
+    expect(small.stdin).toBe(framed('Write-Output connected'));
+    expect(large.stdin).toBe(framed(big));
     expect(large.stdin).not.toContain('\u0000');
   });
 
@@ -52,19 +58,23 @@ describe('Windows script transport', () => {
     expect(command).not.toContain('& ([ScriptBlock]');
     // The child's output is decoded with Console.OutputEncoding, so it is switched to UTF-8 first (guarded).
     expect(command).toContain('try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}');
-    // The only `$` is PowerShell's own pipeline reader: cmd.exe (Windows OpenSSH's exec shell) leaves it alone.
-    expect(command.match(/\$\w+/g)).toEqual(['$input']);
+    // The only reader is PowerShell's own `$input` (cmd.exe, Windows OpenSSH's exec shell, leaves `$` alone); the rest
+    // is the launcher's own line buffer, up to the end marker.
+    expect(command.match(/\$input\b/g)).toEqual(['$input']);
+    expect(command).toContain(`foreach ($bosunLine in $input)`);
+    expect(command).toContain(`-ceq '${SCRIPT_END_MARKER}'`);
+    expect(command).toContain('exit 97');
   });
 
   it('reads the script only through $input (5.1 hangs in a direct stdin read when the data arrives late)', () => {
     const { command } = execScript('Write-Output x');
     // `$input` is the host's own reader; a direct read hangs, and a second reader (findstr) loses data to the host.
-    expect(command).toContain('(@($input) -join [char]10)');
+    expect(command).toContain('($bosunIn.ToArray() -join [char]10)');
     expect(command).not.toContain('OpenStandardInput');
     expect(command).not.toContain('[Console]::In.');
     expect(command).not.toContain('findstr');
     // `$input` has decoded the bytes with the console code page: they are turned back into bytes and read as UTF-8.
-    expect(command).toContain('[Text.Encoding]::UTF8.GetString([Console]::InputEncoding.GetBytes((@($input) -join [char]10)))');
+    expect(command).toContain('[Text.Encoding]::UTF8.GetString([Console]::InputEncoding.GetBytes(($bosunIn.ToArray() -join [char]10)))');
   });
 
   it('never builds a compressed or encoded bootstrap', () => {
@@ -123,9 +133,9 @@ describe('Windows script transport', () => {
       encoding: 'utf8',
       env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' },
     });
-    expect(r.stdout).toContain('line one\nline two');
-    expect(r.stdout).toContain('hello windows');
-    expect(r.stdout).toContain('caught: not reached');
+    expect(withoutAck(r.stdout)).toContain('line one\nline two');
+    expect(withoutAck(r.stdout)).toContain('hello windows');
+    expect(withoutAck(r.stdout)).toContain('caught: not reached');
     expect(r.status).toBe(3);
   });
 
@@ -137,7 +147,8 @@ describe('Windows script transport', () => {
       encoding: 'utf8',
       env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' },
     });
-    expect(r.stdout.trim()).toBe('caf\u00e9 \u2713 done');
+    expect(r.stdout.startsWith(SCRIPT_ACK)).toBe(true);
+    expect(withoutAck(r.stdout).trim()).toBe('caf\u00e9 \u2713 done');
     expect(r.status).toBe(0);
   });
 });

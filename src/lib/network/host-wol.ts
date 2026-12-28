@@ -39,9 +39,18 @@ export interface HostWakeOutcome {
   error?: string;
 }
 
-function wakeArgs(mac: string, broadcast: string, port: number): string {
+function wakeArgs(mac: string, broadcast: string, port: number, hostFlag = '-i'): string {
   // wakeonlan sends to the default port 9 unless -p overrides it.
-  return port === 9 ? `-i ${broadcast} ${mac}` : `-i ${broadcast} -p ${port} ${mac}`;
+  return port === 9 ? `${hostFlag} ${broadcast} ${mac}` : `${hostFlag} ${broadcast} -p ${port} ${mac}`;
+}
+
+/**
+ * True when the tool rejected the send flag itself. wakeonlan 4.0.0 renamed `-i` to `-o`/`--host` and argparse
+ * refuses the old flag with "unrecognized arguments: -i" before it sends anything, so only that failure earns a retry.
+ */
+function rejectedSendFlag(result: CommandResult): boolean {
+  const text = `${result.stderr}\n${result.stdout}`;
+  return text.split(/\r?\n/).some(line => line.includes('unrecognized arguments:') && /(?:^|\s)-i(?=\s|$)/.test(line));
 }
 
 function failureDetail(result: CommandResult): string {
@@ -75,6 +84,9 @@ export function selectWolInstallPlan(wol: OsWol, osType: string | null): WolInst
 /**
  * Run the wake command on a host. On failure, probe for the utility so the
  * caller can distinguish "not installed" from "installed but the send failed".
+ * `wakeRun` sends only the wake command, for a platform that needs its exit code
+ * reported; the check command always runs through `run`, since it is judged by
+ * its output.
  */
 export async function wakeViaHost(
   run: WolRun,
@@ -82,8 +94,13 @@ export async function wakeViaHost(
   broadcast: string,
   port: number,
   checkCommand: string,
+  wakeRun: WolRun = run,
 ): Promise<HostWakeOutcome> {
-  const result = await run(`${WOL_BIN} ${wakeArgs(mac, broadcast, port)}`);
+  const first = await wakeRun(`${WOL_BIN} ${wakeArgs(mac, broadcast, port)}`);
+  // Version 4 of the tool takes -o; nothing was sent when it refused -i, so one retry cannot send twice.
+  const result = first.exitCode !== 0 && rejectedSendFlag(first)
+    ? await wakeRun(`${WOL_BIN} ${wakeArgs(mac, broadcast, port, '-o')}`)
+    : first;
   if (result.exitCode === 0) {
     return { ok: true, needsInstall: false, broadcast, port, stdout: result.stdout, stderr: result.stderr };
   }

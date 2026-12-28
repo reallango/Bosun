@@ -7,6 +7,7 @@
  * container is kept (stopped, renamed) until the new one is healthy, so a failed update is put back without rebuilding
  * anything. Nothing here names a widget package.
  */
+import { DOCKER } from '@/lib/docker/cli';
 import { redactCommandText } from '@/lib/security/redact-command';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
 
@@ -64,8 +65,6 @@ export const HEALTH_JS = "const want=String(process.env.BOSUN_EXPECT_COMMIT||'')
   + "fetch('http://127.0.0.1:3042/api/health').then(r=>r.json()).then(j=>process.exit((want&&j&&(j.status==='ok'||j.status==='degraded')"
   + "&&String(j.version&&j.version.commit||'').startsWith(want))?0:1)).catch(()=>process.exit(1))";
 const NON_SELF_WAIT_SEC = 5;
-/** Use docker directly, or passwordless sudo when the SSH account is not in the docker group (as the widget does). */
-const DOCKER = `D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }; `;
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);

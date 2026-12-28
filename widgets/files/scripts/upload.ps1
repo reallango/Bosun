@@ -2,9 +2,12 @@
 # force_readonly. This runs through the level-33 Windows stream bootstrap: the body is read from $in (a FileStream over
 # the Win32 stdin handle, never [Console]::OpenStandardInput), so Set-BosunBodyStarted is called before the first byte is
 # consumed. The bytes go to a temporary file in the destination folder with an incremental SHA-256 and are promoted only
-# after the whole body arrived, so a broken upload never replaces the file it was uploading. An aborted client looks like
-# a normal end of input, so the byte count is held to $env:BOSUN_STREAM_SIZE (the declared Content-Length) and a short
-# body deletes the temporary file and exits 3. A name conflict exits 17, which core maps to HTTP 409.
+# after the whole body arrived, so a broken upload never replaces the file it was uploading. The body is read only up to
+# the declared size ($env:BOSUN_STREAM_SIZE, else expected_bytes) and never to the end of input when that size is known:
+# a Windows SSH server can lose the end of input, and a body that arrived whole must not wait for it (live, parallel
+# 6 KB uploads stalled with all 6000 bytes already on the host). An aborted client looks like a normal end of input, so
+# the byte count is still held to the declared size: a short body deletes the temporary file and exits 3. A name
+# conflict exits 17, which core maps to HTTP 409.
 $ErrorActionPreference = 'Stop'
 $bodyStarted = $false
 try {
@@ -46,13 +49,23 @@ try {
   $bodyStarted = $true
   $total = [int64]0
   $digest = $null
+  $declared = $env:BOSUN_STREAM_SIZE
+  if ([string]::IsNullOrEmpty($declared)) { $declared = Get-BosunParam 'expected_bytes' '' }
+  $limit = [int64]-1
+  if (-not [string]::IsNullOrEmpty($declared) -and $declared -match '^[0-9]+$') { $limit = [int64]$declared }
   $hasher = [Security.Cryptography.SHA256]::Create()
   try {
     $stream = [IO.File]::Open((Get-BosunLongPath $tmp), [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
       $buffer = New-Object byte[] 1048576
       while ($true) {
-        $n = $in.Read($buffer, 0, $buffer.Length)
+        $want = $buffer.Length
+        if ($limit -ge 0) {
+          $left = $limit - $total
+          if ($left -le 0) { break }
+          if ($left -lt $want) { $want = [int]$left }
+        }
+        $n = $in.Read($buffer, 0, $want)
         if ($n -le 0) { break }
         $stream.Write($buffer, 0, $n)
         [void]$hasher.TransformBlock($buffer, 0, $n, $null, 0)
@@ -69,14 +82,10 @@ try {
   }
   $sha = [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
 
-  $declared = $env:BOSUN_STREAM_SIZE
-  if ([string]::IsNullOrEmpty($declared)) { $declared = Get-BosunParam 'expected_bytes' '' }
-  if (-not [string]::IsNullOrEmpty($declared) -and $declared -match '^[0-9]+$') {
-    if ($total -ne [int64]$declared) {
-      try { [IO.File]::Delete((Get-BosunLongPath $tmp)) } catch { }
-      Write-BosunStreamLine $out ('{"error":"short upload: got ' + [string]$total + ' of ' + [string]$declared + ' bytes"}')
-      exit 3
-    }
+  if ($limit -ge 0 -and $total -ne $limit) {
+    try { [IO.File]::Delete((Get-BosunLongPath $tmp)) } catch { }
+    Write-BosunStreamLine $out ('{"error":"short upload: got ' + [string]$total + ' of ' + [string]$declared + ' bytes"}')
+    exit 3
   }
 
   try {

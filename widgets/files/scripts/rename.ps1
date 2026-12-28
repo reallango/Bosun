@@ -1,10 +1,13 @@
-# File Manager (Windows): rename one item in place. Parameters: path, to (the new name), jail. The source is kept as
-# selected, so a link is renamed as a link; the destination is checked through its real parent and may not exist. A
-# case-only rename is allowed and goes through a temporary name, because Windows treats the two names as the same file.
+# File Manager (Windows): rename one item in place. Parameters: path, to (the new name), jail, overwrite. The source is
+# kept as selected, so a link is renamed as a link; the destination is checked through its real parent and may not
+# exist, unless overwrite is true, which atomically replaces one regular file (the destination's attributes and ACL are
+# kept). A case-only rename is allowed and goes through a temporary name, because Windows treats the two names as the
+# same file.
 $ErrorActionPreference = 'Stop'
 try {
   $jail = Get-BosunJailPath
   $to = Get-BosunParam 'to' ''
+  $overwrite = (Get-BosunParam 'overwrite' 'false') -eq 'true'
   if (-not (Test-BosunValidName $to)) { throw 'invalid new name' }
   $src = Resolve-BosunItemPath (Get-BosunParam 'path' '') $jail
   Refuse-BosunDestructive $src $jail
@@ -28,9 +31,16 @@ try {
       throw ('cannot rename the item: ' + $reason)
     }
   } else {
-    if (Test-BosunExists $dest) { throw 'a file or folder with that name exists' }
-    try { Move-BosunPath $src $dest }
-    catch { throw ('cannot rename the item: ' + (Get-BosunWriteError (Get-BosunInnerError $_))) }
+    if (Test-BosunExists $dest) {
+      if (-not $overwrite) { throw 'a file or folder with that name exists' }
+      if (Test-BosunIsDir $dest) { throw 'only a regular file can be replaced' }
+      if (Test-BosunLink $dest) { throw 'the destination is a symbolic link' }
+      try { Move-BosunTempIntoPlace $src $dest }
+      catch { throw ('cannot replace the item: ' + (Get-BosunWriteError (Get-BosunInnerError $_))) }
+    } else {
+      try { Move-BosunPath $src $dest }
+      catch { throw ('cannot rename the item: ' + (Get-BosunWriteError (Get-BosunInnerError $_))) }
+    }
   }
   $body = [ordered]@{
     ok = $true

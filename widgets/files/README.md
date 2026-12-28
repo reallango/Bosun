@@ -161,6 +161,14 @@ never followed, and a request for it fails with `link target is outside the allo
 widget never creates a link, and a write may not go *through* a link as its final component (`refusing to write
 through a link`); a junction in a parent component is fine when the resolved path stays inside the jail.
 
+A parent the account may not open is not fatal for an item it may reach. An SSH login is a network logon, so
+`C:\Users\Public` (INTERACTIVE, SERVICE and BATCH only) can be refused while a folder below it with Modify rights still
+opens. When resolving the parent fails with exactly `permission denied`, the script resolves the item itself and accepts
+it only when the item exists, is not a link, its own resolved path is inside the jail and its leaf is the name asked
+for; the item's own path resolves every link in it, so the jail check is as strong as the parent's. Every other case
+keeps the refusal it has today, so a new name under such a parent is still refused, and an 8.3 short name, which
+cannot be confirmed without the parent, is refused on this path.
+
 The write scripts mirror the POSIX ones. `write` (the editor's Save) requires `expected_sha256` when the file exists
 and refuses a file that changed since it was opened, writes the text to a temporary `.bosun-write.<6 random>` file in
 the same folder and promotes it with `File.Replace` (a new file uses `File.Move`), so a failure never leaves a

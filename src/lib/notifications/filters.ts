@@ -2,7 +2,7 @@
 export const NOTIFICATION_KIND_GROUPS: Record<string, readonly string[]> = {
   alerts: ['alert', 'server_offline', 'server_online'],
   update: ['widget_update', 'widget_upgraded', 'bosun_update'],
-  access: ['access_request', 'access_decision'],
+  access: ['access_request', 'access_decision', 'api_key_orphan'],
   tasks: ['task_failed'],
 };
 

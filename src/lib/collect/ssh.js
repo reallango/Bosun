@@ -115,6 +115,15 @@ const EXEC_START_TIMEOUT_MS = 15000;
 const NO_REPLY = 'SSH_EXEC_NO_REPLY';
 
 /**
+ * How long a Windows launcher may stay silent on stdout after it wrote to stderr before its end of input is sent
+ * anyway. A launcher can write harmless stderr first (CLIXML progress such as "Preparing modules for first use"
+ * from a module autoload), and the ack is still coming; a wrong shell writes its parse error and then waits for the
+ * end of input it will never get, which would hold the command until its timeout. The ack is still stripped when it
+ * arrives late.
+ */
+const ACK_STDERR_GRACE_MS = 3000;
+
+/**
  * Run one command on an open client.
  * Resolves { stdout, stderr, exitCode, durationMs, timedOut, truncated, aborted, connectionLost }.
  * Rejects only if the command provably never started: the channel could not be opened
@@ -131,11 +140,17 @@ const NO_REPLY = 'SSH_EXEC_NO_REPLY';
 /**
  * @param {any} client
  * @param {string} command
- * @param {{ stdin?: string, timeoutMs?: number, startTimeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal, graceMs?: number }} [opts]
+ * @param {{ stdin?: string, windowsStdin?: boolean, windowsShell?: 'cmd' | 'powershell' | null, timeoutMs?: number, startTimeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal, graceMs?: number }} [opts]
+ *   `windowsStdin` is set by the Windows launcher path only: the whole script is written in one `write`, and the
+ *   channel is ended only after the launcher answers with windows.SCRIPT_ACK (see windows.PS_STDIN_INNER), because
+ *   a Windows SSH server can lose an end of input sent before the remote side read the data. `windowsShell` is the
+ *   DefaultShell that command was written for, so stderr that names a wrong shell can end the input at once instead
+ *   of waiting out the stderr grace. A pty must never be used with the launcher: the terminal echoes the script
+ *   back, so the ack would not be the first line and the script would be refused with exit 97.
  */
 function execRaw(client, command, opts = {}) {
   const {
-    stdin, timeoutMs = 30000, startTimeoutMs = EXEC_START_TIMEOUT_MS, maxBytes = 4 * 1024 * 1024,
+    stdin, windowsStdin = false, windowsShell: launcherShell = null, timeoutMs = 30000, startTimeoutMs = EXEC_START_TIMEOUT_MS, maxBytes = 4 * 1024 * 1024,
     pty, onData, signal, graceMs = CLOSE_GRACE_MS,
   } = opts;
   const start = Date.now();
@@ -151,6 +166,13 @@ function execRaw(client, command, opts = {}) {
     let stdinSent = false;
     /** @type {any} */
     let stream = null;
+    let stdinEnded = false;
+    /** A Windows script's stdout is held until its first line says whether it is the launcher's ack. */
+    let ackWait = false;
+    /** @type {Buffer[]} */
+    let held = [];
+    /** @type {any} */
+    let ackTimer = null;
     /** @type {any} */
     let timer = null;
     /** @type {any} */
@@ -159,12 +181,51 @@ function execRaw(client, command, opts = {}) {
     let startTimer = null;
     let settled = false;
 
+    /** End the channel once, and never after it was closed or the command settled (no write after end). */
+    function endStdin() {
+      clearAckTimer();
+      if (stdinEnded) return;
+      stdinEnded = true;
+      if (settled || timedOut || aborted || !stream) return;
+      if (stream.writableEnded === true || stream.destroyed === true) return;
+      try { stream.end(); } catch { /* the channel is already gone */ }
+    }
+    /** Send the end of input if the launcher wrote to stderr and then stayed silent on stdout (see ACK_STDERR_GRACE_MS). */
+    function armAckTimer() {
+      if (ackTimer) return;
+      ackTimer = setTimeout(() => { ackTimer = null; endStdin(); }, ACK_STDERR_GRACE_MS);
+    }
+    function clearAckTimer() {
+      if (!ackTimer) return;
+      clearTimeout(ackTimer);
+      ackTimer = null;
+    }
+    /**
+     * Does the stderr seen so far say the launcher itself failed? Only its own "did not arrive completely" line, or
+     * the wrong-shell patterns a retry uses with nothing at all on stdout (isWrongShellResult). Progress a module
+     * autoload writes as CLIXML matches neither, so it never ends the input early.
+     */
+    function stderrNamesLauncherFailure() {
+      if (stderr.includes(windows.SCRIPT_INCOMPLETE_MESSAGE)) return true;
+      return held.length === 0 && windows.isWrongShellStderr(launcherShell, stderr);
+    }
+    /** Hand a held first line to the caller unchanged (it turned out not to be the ack). */
+    function releaseHeld() {
+      clearAckTimer();
+      if (!ackWait) return;
+      ackWait = false;
+      const all = Buffer.concat(held);
+      held = [];
+      if (all.length) deliver(all, false);
+    }
     function settle(error, value) {
       if (settled) return;
+      releaseHeld();
       settled = true;
       clearTimeout(timer);
       clearTimeout(grace);
       clearTimeout(startTimer);
+      clearAckTimer();
       timer = null;
       grace = null;
       startTimer = null;
@@ -174,6 +235,7 @@ function execRaw(client, command, opts = {}) {
       else resolve(value);
     }
     function result() {
+      releaseHeld();
       return {
         stdout, stderr, exitCode: timedOut ? 124 : -1, durationMs: Date.now() - start,
         timedOut, truncated, aborted, connectionLost,
@@ -185,6 +247,8 @@ function execRaw(client, command, opts = {}) {
      */
     function closeChannel() {
       if (settled) return;
+      releaseHeld();
+      clearAckTimer();
       try { if (stream && stream.signal) stream.signal('KILL'); } catch { /* not supported everywhere */ }
       try { if (stream) stream.close(); } catch { /* ignore */ }
       // No channel to close (the server never answered): nothing to wait for.
@@ -229,11 +293,67 @@ function execRaw(client, command, opts = {}) {
       });
       if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
       if (timedOut || aborted) closeChannel();
-      stdinSent = stdin !== undefined;
-      if (stdin !== undefined) stream.end(stdin); else stream.end();
+      if (stdin !== undefined) {
+        stdinSent = true;
+        if (windowsStdin) {
+          // One write and no end yet: the launcher reads the whole script up to its end marker, answers with
+          // SCRIPT_ACK, and only then is the end of input sent (a Windows SSH server can lose an early EOF).
+          ackWait = true;
+          try { stream.write(stdin); } catch { /* the channel is already gone */ }
+        } else {
+          stream.end(stdin);
+        }
+      } else {
+        stream.end();
+      }
     };
     function take(chunk, toErr) {
       if (settled) return;
+      if (toErr) {
+        deliver(chunk, true);
+        // stderr does not end the ack wait: a launcher can write CLIXML progress before its ack, and the ack still
+        // arrives afterwards. Only a failure the launcher itself cannot recover from ends the input now; any other
+        // stderr arms one short timer, so a wrong shell does not hold the command to its timeout.
+        if (ackWait) {
+          if (stderrNamesLauncherFailure()) { clearAckTimer(); endStdin(); } else armAckTimer();
+        }
+        return;
+      }
+      if (ackWait) return holdFirstLine(chunk);
+      deliver(chunk, false);
+    }
+    /**
+     * Hold the stdout of a Windows script until its first line is complete. An ack line is the launcher saying it has
+     * read the whole script: strip it, send the end of input and pass on whatever follows. Anything else is not our
+     * launcher (a wrong shell, an early failure): pass it through unchanged and end, so the caller sees it at once.
+     */
+    function holdFirstLine(chunk) {
+      held.push(chunk);
+      const all = Buffer.concat(held);
+      const nl = all.indexOf(0x0a);
+      if (nl < 0) {
+        // The ack may arrive in several chunks, and its CR before the LF may already be here.
+        if (windows.SCRIPT_ACK.startsWith(all.toString('utf8').replace(/\r$/, ''))) return;
+        held = [];
+        ackWait = false;
+        deliver(all, false);
+        return endStdin();
+      }
+      const line = all.subarray(0, nl).toString('utf8').replace(/\r$/, '');
+      const rest = all.subarray(nl + 1);
+      held = [];
+      ackWait = false;
+      clearAckTimer();
+      if (line === windows.SCRIPT_ACK) {
+        endStdin();
+        if (rest.length) deliver(rest, false);
+      } else {
+        // Not our launcher (a wrong shell, an early failure): pass it all through unchanged, then end.
+        deliver(all, false);
+        endStdin();
+      }
+    }
+    function deliver(chunk, toErr) {
       // onData always sees the chunk: long jobs (upgrades, pulls) stream through it and may print more
       // than maxBytes. Only the buffered stdout/stderr is capped, and the command keeps running.
       if (onData) { try { onData(chunk.toString('utf8'), toErr); } catch { /* a faulty listener must not break the command */ } }
@@ -290,14 +410,16 @@ function windowsShell(client) {
  */
 async function execWindowsLauncher(client, opts) {
   const shell = await windowsShell(client);
-  const first = await execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, shell), opts);
+  // A Windows script needs its end of input held back until the launcher has read it (windows.PS_STDIN_INNER).
+  const script = { ...opts, windowsStdin: true, windowsShell: shell };
+  const first = await execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, shell), script);
   if (!windows.isWrongShellResult(shell, first)) return first;
   windowsShellOf.delete(client);
   // The failure itself says which shell it was not; a probe that cannot answer falls back to that.
   const next = (await windowsShell(client)) || (shell === 'powershell' ? 'cmd' : 'powershell');
   if (next === (shell || 'cmd')) return first;
   windowsShellOf.set(client, Promise.resolve(next));
-  return execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, next), opts);
+  return execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, next), script);
 }
 
 /**

@@ -136,6 +136,16 @@ export interface PlatformAdapter {
   execInvocation(command: string, opts?: { stdin?: string }): ExecInvocation;
   cleanOutput(text: string): string;
   quote(value: string): string;
+  /**
+   * The command with a report of the last statement's exit code appended.
+   *
+   * PowerShell exits 1 whenever the last statement failed, no matter what the program returned, and 0 when the last
+   * statement succeeded even after a program failed: without the report a caller cannot tell `cmd /c exit 7` from 1 or
+   * a failing program from success. The PowerShell family appends `if (-not $?) { ... exit $LASTEXITCODE ... exit 1 }`;
+   * the POSIX family returns the command unchanged. Known and accepted: when a program failed earlier and a cmdlet
+   * fails last, the program's code is reported (still a failure).
+   */
+  reportExitCode(command: string): string;
   collector: Collector;
   shellVerify: ShellVerify;
   powerCommand(action: 'shutdown' | 'restart'): string;

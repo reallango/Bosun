@@ -217,12 +217,12 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.13.7 for widget API level 29, and declares its permissions', () => {
+  it('validates, is version 0.13.8 for widget API level 29, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.13.7');
+    expect(m.version).toBe('0.13.8');
     expect(m.requires?.api).toBe(29);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
@@ -784,7 +784,7 @@ function Invoke-CimMethod {
       const inv = buildScriptInvocation('windows', composed(file), params, { jobId });
       const run = execScript(inv.command);
       expect(run.command.length, `${file}: the cmd.exe command line stays the fixed launcher`).toBeLessThan(1000);
-      expect(run.stdin.endsWith(inv.command), `${file}: the whole script is on stdin`).toBe(true);
+      expect(run.stdin, `${file}: the whole script is on stdin`).toContain(inv.command);
     }
   });
 });

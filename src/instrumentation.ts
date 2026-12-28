@@ -1,5 +1,6 @@
 /**
- * Next.js instrumentation hook (enabled via experimental.instrumentationHook).
+ * Next.js instrumentation hook. Stable since Next 15 (no config flag): the file is
+ * invoked once per Node.js server process at startup.
  *
  * Creates/upgrades the database schema once per Node.js server process at
  * startup (retrying while rqlite comes up), so the poller and the UI never see
@@ -10,6 +11,11 @@ export async function register() {
   // NEXT_RUNTIME is replaced at build time, so the edge bundle drops this
   // branch. Skip the production build phase.
   if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.NEXT_PHASE !== 'phase-production-build') {
+    // A throwaway test instance may raise the widget action and login rate limits (lib/utils/rate-limiter.ts).
+    const { testLimitsEnabled } = await import('@/lib/utils/rate-limiter');
+    if (testLimitsEnabled()) {
+      console.warn('[boot] BOSUN_TEST_LIMITS=1 is set: the widget action and login rate limits are raised. This is for throwaway test instances only; unset it on a real install.');
+    }
     // The bug report's "recent server errors" group: capture console.error from the start of the process.
     const { installConsoleErrorBuffer } = await import('@/lib/diagnostics/console-buffer');
     installConsoleErrorBuffer();
@@ -17,6 +23,9 @@ export async function register() {
     const { startWhenDatabaseReady } = await import('@/lib/db/start-when-ready');
     // Retries the initialisation until it works, then starts the engines once (a failed first attempt used to leave them off).
     void startWhenDatabaseReady(ensureDatabase, async () => {
+        // API keys whose creator was deleted before user deletion revoked keys (lib/auth/api-key-orphans.ts).
+        const { revokeApiKeysWithoutCreator } = await import('@/lib/auth/api-key-orphans');
+        await revokeApiKeysWithoutCreator().catch(err => console.warn('[boot] revoking API keys without a creator failed:', err));
         // Every node keeps the packages' files on its own disk, written from the database (see lib/widgets/materialize.ts).
         const { startPackageFileSync } = await import('@/lib/widgets/materialize-db');
         startPackageFileSync();

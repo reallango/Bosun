@@ -420,12 +420,11 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'transfer_delete_source', title: 'Delete the source of a finished transfer', method: 'POST', route: 'transfers/[id]/delete-source',
       path: { id: 'transfer_id' }, destructive: true, keepConfirm: true,
-      confirmText: 'This permanently deletes source files. The "verified" scope removes only files whose three hashes agreed; "all" is only for a failed verification and needs acknowledge: "unverified".',
-      description: 'Explicitly delete the source of a finished copy or an un-deleted move. The verified scope removes only verified files; the all scope is allowed only when the copy failed verification, needs acknowledge: "unverified", and still deletes only manifest items one by one, never recursively. Needs delete access on the source and is audited on both servers with a warning for the all scope.',
+      confirmText: 'This permanently deletes source files whose copy was verified by content and is still at the destination, and only after checking that the destination is not the source itself.',
+      description: 'Explicitly delete the source of a finished copy or an un-deleted move. Only files whose three hashes agreed are named. The destination is read once as a tree: a file is deleted only when its kind, size and modified time (or content hash) still match the verified copy; a missing, changed, truncated, unreadable or linked destination item is skipped, never deleted. Live probes prove the source and destination are not the same file or folder (two server entries can reach one storage); a same-file item is skipped, and a failed probe refuses the delete. The service-account retry also requires the widget account to list the source folder before a marker-absent answer is trusted. Unverified source items are never deleted. Needs delete access on the source and is audited on both servers.',
       properties: {
         transfer_id: ID('Transfer'),
-        scope: str('verified or all.', { enum: ['verified', 'all'] }),
-        acknowledge: str('Required for scope all: unverified.', { enum: ['unverified'] }),
+        scope: str('verified: only files whose copy was verified by content.', { enum: ['verified'] }),
       },
       required: ['transfer_id', 'scope'],
     }),
@@ -801,8 +800,9 @@ export function restTools(): CatalogTool[] {
     }),
     def({
       name: 'user_delete', title: 'Delete a user', method: 'DELETE', route: 'users/[userId]',
-      path: { userId: 'user_id' }, destructive: true, confirmText: 'The account and its sessions are removed.',
-      description: 'Delete a user. Full access only (a Full access API key or a signed-in user). Requires confirm: true.',
+      path: { userId: 'user_id' }, destructive: true,
+      confirmText: 'The account and its sessions are removed, and the API keys it created are revoked.',
+      description: 'Delete a user and revoke the API keys they created. Full access only (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { user_id: ID('User') }, required: ['user_id'],
     }),
     def({
@@ -1170,7 +1170,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'widget_repository_create', title: 'Add a widget repository', method: 'POST', route: 'widget-repositories',
       openWorld: true,
-      description: 'Add a public GitHub repository to the widget package sources. Full access (a Full access API key or a signed-in user).',
+      description: 'Add a GitHub repository to the widget package sources. Public repositories work as they are; a private repository needs an access token set from Settings, Widgets (a signed-in user writes the token, never an API key). Full access (a Full access API key or a signed-in user).',
       properties: {
         name: str('Display name (defaults to owner/name).'), repo: str('GitHub repository as owner/name or a github.com URL.'),
         path: str('Folder holding the packages (default widgets).'),

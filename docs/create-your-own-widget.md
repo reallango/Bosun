@@ -263,6 +263,12 @@ changes what runs on a host.
 > an unreadable value then arrives as `$null`/`0` rather than as an error. Read what a standard user can (`$env:NUMBER_OF_PROCESSORS`, files, `Get-Process` for its own
 > processes), or use `as: service` for anything that needs admin rights, and exit non-zero with a message on stderr when a value cannot be read.
 
+> **A Windows script sets its own result.** PowerShell does not pass on the exit code of a failing program, so a
+> `.ps1` that ends on a failed cmdlet or program can still look like success to Bosun. End the script with `exit 0` or
+> `exit 1` (`exit N` for another code), or set `$ErrorActionPreference = 'Stop'` and catch the error, print it and
+> `exit 1`. Bosun does not append an exit-code check to a script: that would turn a harmless ending (a cleanup
+> `Remove-Item ... -ErrorAction SilentlyContinue`, a `finally` block) into a failure.
+
 | `timeoutSec` | 1 to 3600, default 60. |
 | `files` | Level 26: `{ "<platformId>": "scripts/x.sh" }`, one package file per platform id. A platform with no entry is not available there; the widget is refused with "This widget is not available on <name> hosts". A platform whose OS package extends another also tries the parent's entry (`unraid` then `linux`), so a widget does not need to duplicate Linux files for Unraid. A file must end `.sh` for a posix-family OS package and `.ps1` for a powershell-family one. |
 | `linux` / `windows` | The old aliases of `files.linux` / `files.windows`; either form may be used, but not both for the same platform. A widget with only a Linux file is not offered on Windows hosts. |
@@ -393,6 +399,10 @@ Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its o
 `commands: { "<platformId>": "..." }`; the two old fields are aliases of `commands.linux` / `commands.windows` and may
 not be combined with the same platform in the map. Bosun picks the command for the host's platform id.
 
+On a Windows host an inline command reports the exit code of its last statement, so a failing program or cmdlet is a
+failed action. A command whose last program uses non-zero codes for success (`robocopy`, which returns 1-7 for a
+successful copy) must therefore end in its own `exit 0` (or `exit N` for the code it means).
+
 Placeholders: inline `command` actions may use `{{param}}` only for declared parameters (Bosun quotes the value; do not
 add quotes). The quoting dialect follows the platform's family (posix or powershell). Templates in views use `{field}`
 over the row or the layout context. Conditions (`when`) support `field` with `equals`, `notEquals`, `in`, `exists`,
@@ -500,10 +510,17 @@ silently misrender it.
 - Import is Full access only. API keys must be Full access keys, and the MCP tool asks for `confirm: true`.
 - A re-import from a different author or source clears the package's stored secrets (they were set for other code).
 
-**Repository** (built-in `reallango/Bosun`, or any public GitHub repository you add under Settings → Widgets):
+**Repository** (built-in `reallango/Bosun`, or a GitHub repository you add under Settings → Widgets):
 
 - Each repository has a folder (default `widgets`), a Stable branch (default `main`) and a Dev branch (default `dev`).
   Every sub-folder named like a package id is offered. The folder name must equal `id` in its manifest.
+- A public repository needs nothing else. For a private repository, set an optional **Access token** in the add
+  dialog, or later with the key button on that repository. A fine-grained GitHub token with read-only **Contents**
+  access to just that repository is enough. The token is sent to GitHub only, and only for that repository's
+  requests; it is stored encrypted with Bosun's master key, is write-only (the UI and every API response say only
+  "token set"), and is removed with the repository. Setting, replacing or removing it needs a signed-in user with
+  Full access; an API key cannot do it, and the MCP tools never carry a token. A repository's `repo` cannot change
+  while it has a token: remove the token first (or add the new repository separately).
 - Admins pick the repository and channel; install and upgrade go through a review of the exact manifest hash.
 - A package installed from one repository is not silently replaced by one with the same id from another. Replacing
   needs an explicit confirmation because it runs different code.

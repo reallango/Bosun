@@ -161,8 +161,8 @@ describe('the transfer panel', () => {
     expect(host.textContent).toContain('b.txt: changed since the copy');
   });
 
-  it('shows a failed verification with the reason and only the acknowledged all-scope delete', async () => {
-    const onDeleteSource = vi.fn(async () => ({ deleted: ['a.txt'], skipped: [], failed: [], sourceKept: false }));
+  it('offers no source delete for a failed verification, whatever its verifiedRels claim', async () => {
+    const onDeleteSource = vi.fn();
     await render(createElement(FilesTransferPanel, {
       jobs: [job({
         mode: 'move', status: 'failed', phase: 'failed', deleteSourceAvailable: true,
@@ -173,18 +173,8 @@ describe('the transfer panel', () => {
     expect(host.textContent).toContain('Transfer failed');
     expect(host.textContent).toContain('hash mismatch');
     expect(host.textContent).toContain('The original was kept.');
-    await click(button('Delete the source myself…', host));
-    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
-    expect(dialog.textContent).toContain('never verified');
-    expect(dialog.textContent).toContain('b.txt');
-    const confirm = button('Delete unverified source items', dialog) as HTMLButtonElement;
-    expect(confirm.disabled).toBe(true);
-    const checkbox = dialog.querySelector('input[type="checkbox"]') as HTMLInputElement;
-    await click(checkbox);
-    expect((button('Delete unverified source items', dialog) as HTMLButtonElement).disabled).toBe(false);
-    await click(button('Delete unverified source items', dialog));
-    expect(onDeleteSource).toHaveBeenCalledWith('job-1', expect.objectContaining({ scope: 'all', acknowledge: 'unverified' }));
-    expect(dialog.textContent).toContain('The original was removed.');
+    expect(host.textContent).not.toContain('Delete the source myself…');
+    expect(onDeleteSource).not.toHaveBeenCalled();
   });
 
   it('names the exact verified files in the delete-source dialog and posts the verified scope', async () => {
@@ -200,7 +190,7 @@ describe('the transfer panel', () => {
     expect(dialog.textContent).toContain('b.txt');
     expect(dialog.textContent).not.toContain('I understand that files which were not verified');
     await click(button('Delete 2 verified files', dialog));
-    expect(onDeleteSource).toHaveBeenCalledWith('job-1', expect.objectContaining({ scope: 'verified', acknowledge: null }));
+    expect(onDeleteSource).toHaveBeenCalledWith('job-1', expect.objectContaining({ scope: 'verified' }));
   });
 
   it('never offers the source delete while the job runs', async () => {

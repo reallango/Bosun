@@ -13,7 +13,7 @@ const h = vi.hoisted(() => {
     servers: [{ id: 'srv-1', name: 'Alpha' }],
     runCalls: [] as Array<Record<string, unknown>>,
     openCalls: [] as Array<Record<string, unknown>>,
-    requester: { userId: 'u-requester', username: 'requester', role: 'operator', authType: 'user' } as Record<string, unknown>,
+    requester: { userId: 'u-requester', username: 'requester', role: 'operator', authType: 'user' } as Record<string, unknown> | null,
     runResult: { stdout: 'ok\n', stderr: '', exitCode: 0, timedOut: false, account: 'deploy', as: 'user' } as Record<string, unknown>,
   };
 
@@ -241,6 +241,15 @@ describe('one-time command access requests', () => {
     const approved = await decideRequest(secondApprover(), created.id, 'approve', 'ok');
     expect(approved.status).toBe('approved');
     expect(h.state.runCalls).toHaveLength(1);
+  });
+
+  it('fails an API key\'s request when the key can no longer act (its creator was deleted)', async () => {
+    h.state.requester = null;
+    const created = await createRequest(apiKey(), { kind: 'command', serverId: 'srv-1', command: 'id', as: 'service', reason: 'look' });
+    const decided = await decideRequest(approver(), created.id, 'approve', null);
+    expect(decided.status).toBe('failed');
+    expect((decided.result as { error?: string } | null)?.error).toContain('can no longer act');
+    expect(h.state.runCalls).toHaveLength(0);
   });
 
   it('does not let a person decide their own request', async () => {

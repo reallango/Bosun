@@ -53,12 +53,21 @@ export interface InstalledPackage {
   manifest: PackageManifest;
 }
 
+/** Manifests stored by earlier versions carry both `min_size` and `min_sizes`, which validation refuses; `min_size` was derived. */
+function dropDerivedMinSize(raw: unknown): unknown {
+  const widgets = (raw as { widgets?: unknown } | null)?.widgets;
+  if (Array.isArray(widgets)) {
+    for (const w of widgets) if (w && typeof w === 'object' && 'min_sizes' in w) delete (w as Record<string, unknown>).min_size;
+  }
+  return raw;
+}
+
 function toInstalled(row: Record<string, unknown>): InstalledPackage | null {
   let raw: unknown;
   try { raw = JSON.parse(String(row.manifest)); } catch { return null; }
   const { types, ids } = reservedPackageNames();
   // Stored manifests were validated on the way in; re-parsing keeps the shape typed.
-  const v = validateManifest(raw, { reservedTypes: types, reservedIds: ids });
+  const v = validateManifest(dropDerivedMinSize(raw), { reservedTypes: types, reservedIds: ids });
   if (!v.ok) return null;
   return {
     id: String(row.id), name: String(row.name), version: String(row.version), description: String(row.description ?? ''),

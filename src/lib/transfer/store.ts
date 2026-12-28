@@ -320,7 +320,7 @@ export function transferView(record: TransferJobRecord): TransferView {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     finishedAt: record.finishedAt,
-    deleteSourceAvailable: !!result && !!record.manifest && (record.status === 'done' || record.status === 'failed' || record.status === 'cancelled') && (result.verified || result.copied > 0 || result.failed.length > 0),
+    deleteSourceAvailable: !!result && !!record.manifest && (record.status === 'done' || record.status === 'failed' || record.status === 'cancelled') && result.verified,
   };
 }
 

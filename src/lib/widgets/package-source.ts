@@ -1,14 +1,19 @@
 /**
- * Where widget packages are listed from: one folder of one public GitHub repository, on the branch chosen in the
- * settings. The repository, folder and branch are validated by the caller (see repository-input.ts), only github.com
- * is contacted, and every package is validated exactly like an uploaded one before it is offered or installed.
+ * Where widget packages are listed from: one folder of one GitHub repository, on the branch chosen in the settings.
+ * The repository, folder and branch are validated by the caller (see repository-input.ts), only github.com is
+ * contacted, and every package is validated exactly like an uploaded one before it is offered or installed.
+ *
+ * A repository may carry an access token (stored encrypted, see repositories.ts) for a private repository. The token
+ * is sent only as an Authorization header, only to api.github.com, and only for that repository's requests; with a
+ * token file contents come from the contents API instead of raw.githubusercontent.com, and redirects are refused so
+ * the header can never reach another host.
  */
 import crypto from 'crypto';
 import { validateManifest, validateFiles, manifestToJson, previewManifest, previewPackageManifest, MAX_FILES, type PackageManifest, type PackageFiles } from '@/lib/widgets/package-manifest';
 import { apiLevelProblem, requiredApiLevel } from '@/lib/widgets/api-level';
 import { reservedPackageNames } from '@/lib/widgets/system-packages';
 import { validateRef } from '@/lib/widgets/repository-input';
-import { DEFAULT_SOURCE_REPOSITORY, type SourceRepository } from '@/lib/widgets/repositories';
+import { DEFAULT_SOURCE_REPOSITORY, type SourceRepository } from '@/lib/widgets/package-repository';
 
 export const ALLOWED_REFS = ['main', 'dev'] as const;
 export type SourceRef = string;
@@ -17,8 +22,10 @@ export const DEFAULT_REF: SourceRef = 'main';
 const MAX_PACKAGES = 100;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 10_000;
+const GITHUB_API_HOST = 'api.github.com';
 
-type FetchLike = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{
+interface FetchInit { headers?: Record<string, string>; signal?: AbortSignal; redirect?: 'error' | 'follow' }
+type FetchLike = (url: string, init?: FetchInit) => Promise<{
   ok: boolean; status: number; headers: { get(name: string): string | null }; text(): Promise<string>;
 }>;
 
@@ -57,34 +64,71 @@ export function isSafeRef(v: unknown): v is string {
   return typeof v === 'string' && validateRef(v) === null;
 }
 
-async function getText(f: FetchLike, url: string): Promise<string> {
+/** Only GitHub's own API host may ever receive the header. */
+function isGithubApi(url: string): boolean {
+  try { return new URL(url).hostname === GITHUB_API_HOST; } catch { return false; }
+}
+
+/** Remove the token from any text that may be shown or logged. Fetch errors do not carry headers, but never rely on that. */
+function withoutToken(text: string, token?: string | null): string {
+  return token ? text.split(token).join('[redacted]') : text;
+}
+
+const TOKEN_REFUSED = 'GitHub refused the access token for this repository: it may be invalid or expired, or it may not have read access to the repository\'s Contents';
+const NOT_FOUND_WITH_TOKEN = 'Not found on GitHub. The repository, branch or folder does not exist, or the access token cannot see it.';
+
+function failure(status: number, token: string | null): SourceError {
+  if (token && (status === 401 || status === 403)) return new SourceError(TOKEN_REFUSED, 502);
+  if (status === 404) return new SourceError(token ? NOT_FOUND_WITH_TOKEN : 'Not found on GitHub (is the folder on this branch?)', 404);
+  return new SourceError(`GitHub answered ${status}`);
+}
+
+async function getText(
+  f: FetchLike, url: string, opts: { token?: string | null; raw?: boolean } = {},
+): Promise<string> {
+  const token = opts.token ?? null;
+  const headers: Record<string, string> = {
+    'User-Agent': 'bosun-widget-packages',
+    Accept: opts.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
+  };
+  if (token && isGithubApi(url)) headers.Authorization = `Bearer ${token}`;
+  const sendsToken = 'Authorization' in headers;
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
-    const res = await f(url, { headers: { 'User-Agent': 'bosun-widget-packages', Accept: 'application/vnd.github+json' }, signal: ctl.signal });
+    const init: FetchInit = { headers, signal: ctl.signal };
+    // A redirect would carry the header to another host; refuse it rather than follow.
+    if (sendsToken) init.redirect = 'error';
+    const res = await f(url, init);
     if (!res.ok) {
       if (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0') throw new SourceError('GitHub rate limit reached; try again later', 429);
-      throw new SourceError(res.status === 404 ? 'Not found on GitHub (is the folder on this branch?)' : `GitHub answered ${res.status}`, res.status === 404 ? 404 : 502);
+      throw failure(res.status, token);
     }
     const text = await res.text();
     if (text.length > MAX_RESPONSE_BYTES) throw new SourceError('GitHub response is too large');
     return text;
   } catch (err) {
     if (err instanceof SourceError) throw err;
-    throw new SourceError(`Could not reach GitHub: ${err instanceof Error ? err.message : String(err)}`);
+    throw new SourceError(withoutToken(`Could not reach GitHub: ${err instanceof Error ? err.message : String(err)}`, token));
   } finally {
     clearTimeout(t);
   }
 }
 
-const apiUrl = (source: SourceRepository, ref: string, path: string) => `https://api.github.com/repos/${source.repo}/contents/${path}?ref=${encodeURIComponent(ref)}`;
+const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+const apiUrl = (source: SourceRepository, ref: string, path: string) =>
+  `https://api.github.com/repos/${source.repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(ref)}`;
 const rawUrl = (source: SourceRepository, ref: string, path: string) => `https://raw.githubusercontent.com/${source.repo}/${encodeURIComponent(ref)}/${path}`;
+
+/** Where one file's text comes from: the contents API when a token is set (so no request goes to another host). */
+const fileUrl = (source: SourceRepository, ref: string, path: string) =>
+  source.token ? apiUrl(source, ref, path) : rawUrl(source, ref, path);
 
 interface DirEntry { name: string; type: string; path: string }
 
 async function listDir(f: FetchLike, source: SourceRepository, ref: string, path: string): Promise<DirEntry[]> {
   let json: unknown;
-  try { json = JSON.parse(await getText(f, apiUrl(source, ref, path))); } catch (err) {
+  try { json = JSON.parse(await getText(f, apiUrl(source, ref, path), { token: source.token })); } catch (err) {
     if (err instanceof SourceError) throw err;
     throw new SourceError('GitHub returned something unexpected');
   }
@@ -114,8 +158,9 @@ export async function listRemotePackages(
   try {
     entries = await listDir(f, source, ref, source.path);
   } catch (err) {
-    // No package folder on this branch yet is an empty list, not an error.
-    if (err instanceof SourceError && err.status === 404) return { ref, packages: [], skipped: [] };
+    // An empty package folder is an empty list, not an error. A token that cannot see the folder is an error: a token
+    // GitHub will not honour answers 404 too, and that must not look like an empty repository.
+    if (err instanceof SourceError && err.status === 404 && !source.token) return { ref, packages: [], skipped: [] };
     throw err;
   }
   const dirs = entries.filter(e => e.type === 'dir' && /^[a-z][a-z0-9_]{1,39}$/.test(e.name)).slice(0, MAX_PACKAGES);
@@ -123,7 +168,7 @@ export async function listRemotePackages(
   const skipped: { dir: string; error: string }[] = [];
   await Promise.all(dirs.map(async d => {
     try {
-      const json = parseJson(await getText(f, rawUrl(source, ref, `${source.path}/${d.name}/manifest.json`)));
+      const json = parseJson(await getText(f, fileUrl(source, ref, `${source.path}/${d.name}/manifest.json`), { token: source.token, raw: !!source.token }));
       if (!json.ok) { skipped.push({ dir: d.name, error: json.error }); return; }
       // Check the API level before validation: a package for a newer Bosun may use keys this one does not know.
       const preview = previewManifest(json.raw);
@@ -156,7 +201,7 @@ export async function fetchRemotePackage(
 ): Promise<{ manifest: PackageManifest; files: PackageFiles }> {
   if (!/^[a-z][a-z0-9_]{1,39}$/.test(id)) throw new SourceError('Invalid package id', 400);
   const base = `${source.path}/${id}`;
-  const json = parseJson(await getText(f, rawUrl(source, ref, `${base}/manifest.json`)));
+  const json = parseJson(await getText(f, fileUrl(source, ref, `${base}/manifest.json`), { token: source.token, raw: !!source.token }));
   if (!json.ok) throw new SourceError(`Package "${id}" is not valid: ${json.error}`, 422);
   const preview = previewManifest(json.raw);
   const previewProblem = apiLevelProblem({ api: preview.requiresApi });
@@ -176,7 +221,7 @@ export async function fetchRemotePackage(
   await walk(base, 0);
   const files: Record<string, string> = {};
   for (const rel of found.filter(p => p !== 'manifest.json')) {
-    files[rel] = await getText(f, rawUrl(source, ref, `${base}/${rel}`));
+    files[rel] = await getText(f, fileUrl(source, ref, `${base}/${rel}`), { token: source.token, raw: !!source.token });
   }
   const checked = validateFiles(files);
   if (!checked.ok) throw new SourceError(`Package "${id}" is not valid: ${checked.error}`, 422);
@@ -188,13 +233,22 @@ const LISTING_TTL_MS = 5 * 60 * 1000;
 const g = globalThis as unknown as { __bosunPkgListing?: Map<string, { at: number; listing: RemoteListing }> };
 const listingCache = g.__bosunPkgListing ?? (g.__bosunPkgListing = new Map());
 
+const listingKey = (repo: string, path: string, ref: string) => `${repo}:${path}:${ref}`;
+
+/** Drop the cached listing of one repository (its token or its row changed), or of every repository. */
+export function clearRepositoryListingCache(repo?: string): void {
+  if (!repo) { listingCache.clear(); return; }
+  const prefix = `${repo}:`;
+  for (const key of Array.from(listingCache.keys())) if (key.startsWith(prefix)) listingCache.delete(key);
+}
+
 export async function listRemotePackagesCached(
-  ref: SourceRef, force = false, source: SourceRepository = DEFAULT_SOURCE_REPOSITORY,
+  ref: SourceRef, force = false, source: SourceRepository = DEFAULT_SOURCE_REPOSITORY, f?: FetchLike,
 ): Promise<RemoteListing> {
-  const key = `${source.repo}:${source.path}:${ref}`;
+  const key = listingKey(source.repo, source.path, ref);
   const hit = listingCache.get(key);
   if (!force && hit && Date.now() - hit.at < LISTING_TTL_MS) return hit.listing;
-  const listing = await listRemotePackages(ref, undefined, source);
+  const listing = await listRemotePackages(ref, f, source);
   listingCache.set(key, { at: Date.now(), listing });
   return listing;
 }

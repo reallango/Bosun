@@ -63,11 +63,12 @@ function baseDef(w: Omit<World, 'bin' | 'statePath' | 'log'>, cdrom = true) {
   return { nvram: w.nvram, loader: w.loader, disks };
 }
 
-function makeWorld(opts: { running?: boolean; cdrom?: boolean; second?: boolean } = {}): World {
+function makeWorld(opts: { running?: boolean; cdrom?: boolean; second?: boolean; name?: string } = {}): World {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-flow-'));
   worlds.push(root);
   const bin = path.join(root, 'bin');
-  const folder = path.join(root, 'var/lib/libvirt/images/vfix');
+  const name = opts.name ?? 'vfix';
+  const folder = path.join(root, 'var/lib/libvirt/images', name);
   const isos = path.join(root, 'isos');
   const nvramDir = path.join(root, 'etc/libvirt/qemu/nvram');
   const loaderDir = path.join(root, 'usr/share/qemu/ovmf-x64');
@@ -92,10 +93,10 @@ function makeWorld(opts: { running?: boolean; cdrom?: boolean; second?: boolean 
   let second: World['second'];
   const state: Record<string, unknown> = {
     uuid: UUID,
-    name: 'vfix',
+    name,
     state: opts.running ? 'running' : 'shut off',
     clock: 0,
-    domains: { vfix: { live: def, inactive: JSON.parse(JSON.stringify(def)), snapshots: {}, current: null as string | null } },
+    domains: { [name]: { live: def, inactive: JSON.parse(JSON.stringify(def)), snapshots: {}, current: null as string | null } },
     files: { [disk]: { format: 'qcow2', backing: null }, [iso]: { format: 'raw', backing: null } },
   };
   if (opts.second) {
@@ -382,6 +383,9 @@ describe('the experimental media trial', () => {
     expect(r.stdout).toContain('the media was updated');
     expect(r.stdout).toContain('the insert failed');
     expect(r.stdout).toContain('the tray is not empty');
+    // The eject trap replaces the revert trap; the temporary pre-live folders must still be gone.
+    expect(fs.readdirSync(w.folder).filter(n => n.startsWith('.bosun-prelive-'))).toEqual([]);
+    expect(fs.readdirSync(w.isos).filter(n => n.startsWith('.bosun-prelive-'))).toEqual([]);
     expect(log(w)).toMatch(/change-media .*--eject/);
     expect(log(w)).toMatch(/change-media .*--insert/);
     expect(log(w)).toMatch(/change-media .*--update --force --live --config/);
@@ -595,6 +599,60 @@ describe('the experimental media trial', () => {
     expect(r.stdout).toContain('that a snapshot still names');
     expect(r.stdout).not.toContain('is missing');
     expect(stateOf(w).domains.vfix.snapshots.s2.xml).toContain(namedDisk);
+  });
+});
+
+describe('the temporary pre-live folders', () => {
+  const create = (w: World, name: string) =>
+    runVm(w, 'snapshot-create.sh', {
+      backend: 'libvirt', id: UUID, name, description: '', memory: 'true', keep_last: '', media: 'keep', confirm_eject: 'no', access: '',
+    });
+  // The pre-live folders are named .bosun-prelive-<pid>. A leftover one is a leak; one elsewhere is a wrong removal.
+  const preliveDirs = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const child = path.join(dir, entry.name);
+      if (entry.name.startsWith('.bosun-prelive-')) out.push(child);
+      else out.push(...preliveDirs(child));
+    }
+    return out;
+  };
+  const imagesOf = (w: World) => path.dirname(w.folder);
+
+  it('removes only its own folders when the VM folder has a space', () => {
+    const w = makeWorld({ running: true, name: 'Windows 11' });
+    const sibling = path.join(imagesOf(w), 'Windows');
+    fs.mkdirSync(sibling, { recursive: true });
+    fs.writeFileSync(path.join(sibling, 'keep.txt'), 'keep me');
+    let r = create(w, 's1');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    r = runVm(w, 'snapshot-revert.sh', { backend: 'libvirt', id: UUID, snapshot: 's1', start_after: 'as-taken', media: 'keep', access: '' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(path.join(sibling, 'keep.txt')), 'the sibling folder was removed').toBe(true);
+    expect(preliveDirs(imagesOf(w)), 'a pre-live folder was left behind').toEqual([]);
+    expect(preliveDirs(w.isos), 'a pre-live folder was left behind').toEqual([]);
+    expect(fs.readdirSync(w.folder).filter(n => n.startsWith('.bosun-prelive-'))).toEqual([]);
+  });
+
+  it('removes only its own folders when the VM folder name has glob characters', () => {
+    const w = makeWorld({ running: true, name: 'disks[12] 2024' });
+    const images = imagesOf(w);
+    // The fake's domblklist column stops at a space; this literal folder keeps the path it reports resolvable so the
+    // run reaches the cleanup (the reported column is a separate display quirk, not the removal tested here).
+    fs.mkdirSync(path.join(images, 'disks[12]'), { recursive: true });
+    const siblings = ['disks1', 'disks2'].map(n => path.join(images, n));
+    for (const dir of siblings) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'keep.txt'), 'keep me');
+    }
+    let r = create(w, 's1');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    r = runVm(w, 'snapshot-revert.sh', { backend: 'libvirt', id: UUID, snapshot: 's1', start_after: 'as-taken', media: 'keep', access: '' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    for (const dir of siblings) expect(fs.existsSync(path.join(dir, 'keep.txt')), `${dir} was removed`).toBe(true);
+    expect(preliveDirs(images), 'a pre-live folder was left behind').toEqual([]);
+    expect(preliveDirs(w.isos), 'a pre-live folder was left behind').toEqual([]);
   });
 });
 

@@ -10,7 +10,7 @@ import { isNoQuorumError } from '@/lib/db/rqlite-client';
 import crypto from 'crypto';
 import { hashPassword, verifyPassword } from '@/lib/auth/password';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
-import { checkLoginRateLimit, recordLoginAttempt, unrecordLoginAttempt } from '@/lib/utils/rate-limiter';
+import { beginLoginAttempt, settleLoginAttempt, IN_PROGRESS_RETRY_MS } from '@/lib/utils/rate-limiter';
 import { clientIp, findUserByUsername, startSession } from '@/lib/auth/session';
 import { createChallenge, startEmailChallenge } from '@/lib/auth/mfa';
 
@@ -19,41 +19,62 @@ let dummyHash: Promise<string> | undefined;
 const INVALID ={ error: { message: 'Invalid username or password', code: 'INVALID_CREDENTIALS' } };
 
 export async function POST(request: NextRequest) {
+  let ip = '';
+  let username: string | undefined;
+  let started = false;
+  let settled = false;
+  // Settle the reserved slot exactly once; a path that reaches no verdict releases it.
+  const settle = (failed: boolean) => {
+    if (!started || settled) return;
+    settled = true;
+    settleLoginAttempt(ip, username, failed);
+  };
+
   try {
     const body = await request.json().catch(() => ({}));
-    const username = typeof body?.username === 'string' ? body.username : '';
+    const rawUsername = typeof body?.username === 'string' ? body.username : '';
     const password = typeof body?.password === 'string' ? body.password : '';
-    const ip = clientIp(request);
+    username = rawUsername || undefined;
+    ip = clientIp(request);
 
-    const rateLimit = checkLoginRateLimit(ip, username || undefined);
+    const rateLimit = beginLoginAttempt(ip, username);
     if (!rateLimit.allowed) {
+      if (rateLimit.inProgress) {
+        const retryAfterSec = Math.ceil((rateLimit.retryAfterMs ?? IN_PROGRESS_RETRY_MS) / 1000);
+        return NextResponse.json(
+          { error: { message: 'Too many sign-ins at the same moment, try again in a few seconds', code: 'RATE_LIMITED' } },
+          { status: 429, headers: { 'Retry-After': String(retryAfterSec) } }
+        );
+      }
       const retryAfterSec = Math.ceil((rateLimit.retryAfterMs ?? 60_000) / 1000);
       return NextResponse.json(
         { error: { message: `Too many attempts, try again in ${Math.ceil(retryAfterSec / 60)} min`, code: 'RATE_LIMITED' } },
         { status: 429, headers: { 'Retry-After': String(retryAfterSec) } }
       );
     }
+    started = true;
 
-    // Counted before the slow password check, so a parallel burst cannot get past the limit; taken back on success.
-    recordLoginAttempt(ip, username || undefined);
     const user = username ? await findUserByUsername(username) : null;
     if (!user) {
       // Spend the same scrypt time as for a real account (no user enumeration by timing).
       dummyHash ??= hashPassword(crypto.randomUUID());
       await verifyPassword(password || 'x', await dummyHash).catch(() => false);
-      await logAudit({ action: AuditActions.LOGIN_FAILED, details: `Unknown user: ${username.slice(0, 100)}`, status: 'failure', ipAddress: ip });
+      settle(true);
+      await logAudit({ action: AuditActions.LOGIN_FAILED, details: `Unknown user: ${(username || '').slice(0, 100)}`, status: 'failure', ipAddress: ip });
       return NextResponse.json(INVALID, { status: 401 });
     }
     const valid = password ? await verifyPassword(password, user.password_hash) : false;
     if (!valid) {
+      settle(true);
       await logAudit({ userId: user.id, action: AuditActions.LOGIN_FAILED, status: 'failure', ipAddress: ip });
       return NextResponse.json(INVALID, { status: 401 });
     }
     if (user.disabled) {
+      settle(true);
       await logAudit({ userId: user.id, action: AuditActions.LOGIN_FAILED, details: 'Account disabled', status: 'failure', ipAddress: ip });
       return NextResponse.json({ error: { message: 'This account cannot sign in. Contact an administrator.', code: 'ACCOUNT_DISABLED' } }, { status: 403 });
     }
-    unrecordLoginAttempt(ip, username || undefined);
+    settle(false);
 
     if (user.mfa_method === 'totp' || user.mfa_method === 'email') {
       if (user.mfa_method === 'totp') {
@@ -73,5 +94,7 @@ export async function POST(request: NextRequest) {
     }
     console.error('Login error:', error);
     return NextResponse.json({ error: { message: 'Internal server error', code: 'INTERNAL_ERROR' } }, { status: 500 });
+  } finally {
+    settle(false);
   }
 }

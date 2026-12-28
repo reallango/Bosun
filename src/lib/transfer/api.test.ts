@@ -23,11 +23,11 @@ describe('parseDeleteSourceRequest', () => {
       .toEqual({ confirm: true, scope: 'verified', account: 'service' });
   });
 
-  it('refuses the all scope with the admin account', () => {
+  it('refuses the removed all scope for every account', () => {
     const message = failure({ confirm: true, scope: 'all', acknowledge: 'unverified', account: 'service' }, 'SCOPE_ALL_REFUSED');
-    expect(message).toContain('only verified items');
-    // The same body is fine for the widget account.
-    expect(parseDeleteSourceRequest({ confirm: true, scope: 'all', acknowledge: 'unverified' }).account).toBe('widget');
+    expect(message).toContain('never deleted');
+    // The widget account is refused too: unverified source items are never deleted.
+    expect(failure({ confirm: true, scope: 'all', acknowledge: 'unverified' }, 'SCOPE_ALL_REFUSED')).toContain('never deleted');
   });
 
   it('validates the account enum and still needs confirm', () => {

@@ -210,7 +210,10 @@ export default function DatabaseSettingsPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-sm text-muted-foreground">
-              Export the database to a portable backup, or restore from a previous backup file.
+              Export the database to a portable backup, or restore from a previous backup file. A backup
+              includes users, permission groups, secrets, and widget and OS packages with their
+              configuration. Encrypted values (SSH keys, secret handles, password hashes, TOTP seeds) can
+              only be used on a host with the same MASTER_KEY (encryption key).
             </p>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" onClick={() => setShowExport(true)}>Export</Button>

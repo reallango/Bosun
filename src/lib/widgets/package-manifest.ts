@@ -353,7 +353,8 @@ export function manifestToJson(m: PackageManifest): Record<string, unknown> {
       const extraPlatforms = w.supports.some(platform => !LEGACY_PLATFORM_IDS.includes(platform));
       return {
         type: w.type, display_name: c.display_name, description: c.description, icon: c.icon, category: c.category,
-        default_size: j(c.default_size), min_size: j(c.min_size), min_sizes: j(c.min_sizes), max_size: j(c.max_size), phone_height: c.phone_height, refresh_interval: c.refresh_interval,
+        default_size: j(c.default_size), // The parsed columns hold a min_size derived from min_sizes; the manifest form allows only one of them.
+        min_size: c.min_sizes ? undefined : j(c.min_size), min_sizes: j(c.min_sizes), max_size: j(c.max_size), phone_height: c.phone_height, refresh_interval: c.refresh_interval,
         ...supportFields,
         ...(extraPlatforms ? { supports: w.supports } : {}),
         config_schema: j(c.config_schema), ...(w.spec ? { spec: specForExport(w.spec) } : {}),

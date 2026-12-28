@@ -98,7 +98,9 @@ if [ -n "$_pre_snap_cur" ] && [ -n "$_pre_live" ]; then
   rm -f "$_pre_snap_xml"
 fi
 _pre_stash=$(mktemp 2>/dev/null) || _pre_stash=''
-if [ -n "$_pre_stash" ] && [ -s "$_pre_live" ] && [ -s "$_pre_snap" ]; then
+# The folders made below, one path per line: a path may hold spaces or glob characters, so it is never re-split.
+_pre_dirs=$(mktemp 2>/dev/null) || _pre_dirs=''
+if [ -n "$_pre_dirs" ] && [ -n "$_pre_stash" ] && [ -s "$_pre_live" ] && [ -s "$_pre_snap" ]; then
   cut -d'|' -f1 "$_pre_snap" | sed '/^$/d' | sort -u > "$_pre_stash.snap"
   cut -d'|' -f1 "$_pre_live" | sed '/^$/d' | sort -u > "$_pre_stash.paths"
   while IFS= read -r _pl; do
@@ -112,19 +114,29 @@ if [ -n "$_pre_stash" ] && [ -s "$_pre_live" ] && [ -s "$_pre_snap" ]; then
     _ps="$_pd/$(basename "$_pl")"
     if $S ln -- "$_pl" "$_ps" 2>/dev/null; then
       printf '%s|%s\n' "$_pl" "$_ps" >> "$_pre_stash"
-      _pre_dirs="$_pre_dirs $_pd"
+      printf '%s\n' "$_pd" >> "$_pre_dirs"
     fi
   done < "$_pre_stash.paths"
   rm -f "$_pre_stash.snap" "$_pre_stash.paths"
 fi
-_pre_cleanup() { _pd=''; for _pd in $_pre_dirs; do $S rm -rf "$_pd" 2>/dev/null; done; }
+# Only a folder named .bosun-prelive-<pid> is this run's own; anything else in the list is left alone.
+_pre_cleanup() {
+  if [ -n "$_pre_dirs" ]; then
+    while IFS= read -r _pd; do
+      [ -n "$_pd" ] || continue
+      case "${_pd##*/}" in .bosun-prelive-*) ;; *) continue ;; esac
+      $S rm -rf "$_pd" 2>/dev/null
+    done < "$_pre_dirs"
+    rm -f "$_pre_dirs" 2>/dev/null
+  fi
+}
 _revert_cleanup() { _pre_cleanup; if [ "$media" = eject ]; then vmf_media_insert "$id" "$folder" >/dev/null 2>&1; fi; }
 trap '_revert_cleanup' EXIT INT TERM
 
 # The trial eject must never run unless it was asked for; on any exit the recorded media is put back.
 _media_note=$_eject_note
 if [ "$media" = eject ] && [ -z "$_eject_note" ]; then
-  trap 'vmf_media_insert "$id" "$folder" >/dev/null 2>&1' EXIT INT TERM
+  trap '_pre_cleanup; vmf_media_insert "$id" "$folder" >/dev/null 2>&1' EXIT INT TERM
   VMF_MEDIA_NOTE=''
   vmf_media_eject "$id" "$folder" >/dev/null
   _media_note=$VMF_MEDIA_NOTE

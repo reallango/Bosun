@@ -86,12 +86,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   }
 }
 
-export async function PUT(request: NextRequest, { params }: { params: Promise<{ widgetId: string }> }) {
+export async function PUT(request: NextRequest, props: { params: Promise<{ widgetId: string }> }) {
+  const params = await props.params;
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
   const roleError = await requirePermission(auth, 'dashboards.edit');
   if (roleError) return roleError;
-  const { widgetId } = await params;
+  const { widgetId } = params;
   // A widget of a server this caller may not see does not exist for them.
   if (!(await widgetVisible(auth, widgetId))) return NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 });
 

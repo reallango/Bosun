@@ -161,13 +161,14 @@ export function DatabaseExportDialog({ open, onOpenChange }: DatabaseExportDialo
                   checked={includeSecrets}
                   onChange={e => setIncludeSecrets(e.target.checked)}
                 />
-                Include encrypted secrets (SSH keys, password hashes)
+                Include encrypted secrets (SSH keys, secrets, password hashes, TOTP seeds)
               </label>
 
               {includeSecrets && (
                 <p className="text-xs text-warning">
-                  Secrets are exported encrypted with this host&apos;s MASTER_KEY. They can only
-                  be restored on a host using the same MASTER_KEY. Plaintext is never exported.
+                  Secrets are exported encrypted with this host&apos;s MASTER_KEY (the encryption key).
+                  They can only be restored on a host using the same MASTER_KEY. Plaintext is never
+                  exported.
                 </p>
               )}
             </>

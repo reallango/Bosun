@@ -207,8 +207,8 @@ describe('the result card', () => {
     expect(card.tone).toBe('error');
     expect(card.summary.join('\n')).toContain('The copy did not pass verification, so the original stays.');
     expect(card.keptStatement).toBe('The original was kept.');
-    expect(card.deleteSource?.scope).toBe('all');
-    expect(card.deleteSource?.acknowledge).toBe('unverified');
+    // An unverified job may have had its staged copies discarded, so it never offers a source delete.
+    expect(card.deleteSource).toBeNull();
   });
 
   it('lists skipped items, partial delete failures and warnings', () => {
@@ -252,7 +252,8 @@ describe('the result card', () => {
     expect(card.title).toBe('Transfer cancelled');
     expect(card.tone).toBe('warning');
     expect(card.summary.join('\n')).toContain('The transfer was cancelled');
-    expect(card.deleteSource?.scope).toBe('verified');
+    // The cancellation discarded the staged copies, so there is nothing verified to delete.
+    expect(card.deleteSource).toBeNull();
   });
 
   it('says where a partial copy was left, with the server name and no automatic deletion', () => {
@@ -295,22 +296,17 @@ describe('the explicit delete-source plan', () => {
   it('names exactly the verified files that are still there', () => {
     const plan = deleteSourcePlan(job({ status: 'done', result: result({ deleted: ['a.txt'] }), deleteSourceAvailable: true }))!;
     expect(plan.scope).toBe('verified');
-    expect(plan.acknowledge).toBeNull();
     expect(plan.items).toEqual(['b.txt', 'c.txt', 'd.txt']);
     expect(plan.title).toBe('Delete 3 verified source files?');
+    expect(plan.intro).toContain('still at the destination');
     expect(deleteSourceBody(plan)).toEqual({ confirm: true, scope: 'verified' });
   });
 
-  it('offers the all scope only for a failed verification, with the acknowledgement and a strong warning', () => {
-    const plan = deleteSourcePlan(job({
+  it('offers no delete for a copy that failed verification, whatever its verifiedRels claim', () => {
+    expect(deleteSourcePlan(job({
       mode: 'move', status: 'failed', deleteSourceAvailable: true,
       result: result({ verified: false, copied: 1, filesTotal: 3, verifiedRels: ['a.txt'], skipped: [{ rel: 'link', reason: 'a link is not copied' }], failed: [{ rel: 'b.txt', reason: 'hash mismatch', stage: 'verify' }] }),
-    }))!;
-    expect(plan.scope).toBe('all');
-    expect(plan.acknowledge).toBe('unverified');
-    expect(plan.warning).toContain('never verified');
-    expect(plan.items).toEqual(['a.txt', 'link', 'b.txt']);
-    expect(deleteSourceBody(plan)).toEqual({ confirm: true, scope: 'all', acknowledge: 'unverified' });
+    }))).toBeNull();
   });
 
   it('is never offered while the job runs, without a result, or when nothing verified is left', () => {

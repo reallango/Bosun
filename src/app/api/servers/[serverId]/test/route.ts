@@ -17,7 +17,7 @@ async function markOffline(serverId: string, reason: string) {
   }
 }
 
-export async function POST(request: NextRequest, { params }: { params: { serverId: string } }) {
+export async function POST(request: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
   try {
     const payload = await requireLevel(request, 'admin');
     if (payload instanceof NextResponse) return payload;

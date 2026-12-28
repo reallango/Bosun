@@ -196,6 +196,19 @@ describe('MCP parity with the REST API', () => {
     expect(provision.inputSchema.oneOf).toEqual([{ required: ['admin_password'] }, { required: ['admin_password_secret'] }]);
   });
 
+  it('never offers an access token to an MCP tool', () => {
+    // A repository token is write-only and only a signed-in user may set it (a PATCH route allow-listed as
+    // "never for API keys"). No tool schema may accept a token under any spelling.
+    for (const name of ['widget_repositories_list', 'widget_repository_create', 'widget_repositories_import', 'widget_repository_delete']) {
+      const tool = allDeclaredTools().find(t => t.name === name)!;
+      expect(tool, name).toBeTruthy();
+      expect(JSON.stringify(tool.inputSchema).toLowerCase(), name).not.toContain('token');
+    }
+    const create = allDeclaredTools().find(t => t.name === 'widget_repository_create')!;
+    expect(create.description).toContain('private repository');
+    expect(create.description).not.toMatch(/public GitHub repository/);
+  });
+
   it('declares the package-secret tool without ever returning a value', () => {
     const secret = allDeclaredTools().find(t => t.name === 'widget_package_secret_set');
     expect(secret).toBeTruthy();

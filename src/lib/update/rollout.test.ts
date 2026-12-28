@@ -23,7 +23,7 @@ vi.mock('@/lib/audit/logger', () => ({
   AuditActions: new Proxy({}, { get: (_t, prop) => String(prop) }),
 }));
 vi.mock('@/lib/network/node-host', () => ({
-  nodeName: () => 'node-a', detectNodeHost: async () => null, ownContainerIds: () => [],
+  nodeName: () => 'node-a', detectNodeHost: async () => null, detectNodeHostWithReason: async () => ({ serverId: null, reason: null }), ownContainerIds: () => [],
 }));
 vi.mock('./self-container', () => ({
   inspectBosunContainer: async () => { throw new Error('not used'); },

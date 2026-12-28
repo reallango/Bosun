@@ -24,6 +24,7 @@ export type NotificationKind =
   | 'bosun_update'
   | 'server_offline'
   | 'server_online'
+  | 'api_key_orphan'
   | 'task_failed';
 export type NotificationSeverity = 'info' | 'success' | 'warning' | 'critical';
 

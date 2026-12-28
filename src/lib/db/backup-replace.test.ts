@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const executeBatch = vi.fn().mockResolvedValue(undefined);
 vi.mock('./rqlite-client', () => ({
-  rqlite: { executeBatch: (...a: unknown[]) => executeBatch(...a), query: vi.fn().mockResolvedValue({ results: [{ columns: [], values: [] }] }) },
+  rqlite: {
+    executeBatch: (...a: unknown[]) => executeBatch(...a),
+    query: vi.fn().mockResolvedValue({ results: [{ columns: [], values: [] }] }),
+    // The restore path backs the database up before it writes, so a failure can be undone.
+    backup: vi.fn().mockResolvedValue(new Uint8Array([1])),
+    load: vi.fn(),
+  },
   rowsToObjects: () => [],
 }));
 vi.mock('./migrations', async () => {

@@ -3,6 +3,7 @@
  * destination rejects two manifest entries whose names differ only by case. Nothing is silently renamed here: a bad
  * name refuses the whole transfer, and only an existing-name conflict may use the `rename` policy.
  */
+import { randomBytes } from 'crypto';
 import type { TransferManifest, TransferPort } from './types';
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
@@ -118,6 +119,14 @@ export async function uniqueName(
 /** The staging folder a folder transfer builds in before its final rename. */
 export function stagingNameFor(jobId: string): string {
   return `.bosun-transfer-${jobId}`;
+}
+
+/**
+ * The temporary file a single-file overwrite uploads to before its verified rename onto the target. The job id names it
+ * so an abandoned upload can be traced, and the random tail keeps a retry from meeting its own leftover.
+ */
+export function uploadTempNameFor(jobId: string, random: () => string = () => randomBytes(3).toString('hex')): string {
+  return `.bosun-transfer-${jobId}.${random()}`;
 }
 
 /** Should a path component comparison ignore case? */

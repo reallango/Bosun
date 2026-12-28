@@ -643,6 +643,15 @@ describe('the Windows transfer scripts keep the POSIX contract and the safety ru
     expect(remove).toContain('not empty');
     expect(remove).toContain('Refuse-BosunDestructive');
     expect(remove).toContain('Test-BosunDeleteRel');
+    // A path under a folder the account may not enter answers access denied, not "not found": absence must be proven
+    // by the nearest existing ancestor before "already gone" is reported, for the root, files and folders.
+    expect(remove).toContain('Get-BosunDeleteProbe');
+    expect(remove).toContain('Test-BosunDeleteAbsent');
+    expect(remove).toContain('Get-BosunDeleteAbsentAncestor');
+    expect(remove).toContain('ERROR_FILE_NOT_FOUND');
+    expect(remove).toContain('ERROR_PATH_NOT_FOUND');
+    expect(remove).toContain('ERROR_ACCESS_DENIED');
+    expect(remove).not.toContain('if (-not (Test-BosunExists $itemPath))');
     // Files go one at a time and folders only through Directory.Delete(path,false): nothing is recursive.
     expect(remove).toContain('[IO.Directory]::Delete((Get-BosunLongPath $item), $false)');
     expect(remove).not.toContain('-Recurse');

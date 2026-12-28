@@ -26,7 +26,7 @@ const post = (body: Record<string, unknown>) => POST(new NextRequest('https://bo
 
 const patch = (body: Record<string, unknown>) => PATCH(new NextRequest('https://bosun.test/api/servers/s1', {
   method: 'PATCH', body: JSON.stringify(body),
-}), { params: { serverId: 's1' } });
+}), { params: Promise.resolve({ serverId: 's1' }) });
 
 const serverBody = (extra: Record<string, unknown> = {}) => ({
   name: 'one', hostname: 'one.test', ssh_user: 'root', ...extra,

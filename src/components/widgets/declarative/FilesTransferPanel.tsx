@@ -163,15 +163,13 @@ function DeleteSourceDialog({ job, plan, onClose, onConfirm }: {
   onConfirm: (plan: DeleteSourcePlan) => Promise<DeleteSourceResult>;
 }) {
   const titleId = useId();
-  const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
-  const needsAcknowledge = plan.acknowledge === 'unverified';
   const shown = plan.items.slice(0, 10);
 
   const confirm = async () => {
-    if (busy || (needsAcknowledge && !acknowledged)) return;
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -199,22 +197,16 @@ function DeleteSourceDialog({ job, plan, onClose, onConfirm }: {
               {plan.more === 0 && plan.items.length > shown.length && <li>and {plan.items.length - shown.length} more</li>}
             </ul>
           )}
-          <p className={`mt-2 rounded border px-2 py-1 ${needsAcknowledge ? 'border-destructive/40 bg-destructive/10 text-destructive' : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'}`}>
+          <p className="mt-2 rounded border px-2 py-1 border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
             <AlertTriangle className="mr-1 inline size-3" aria-hidden />{plan.warning}
           </p>
-          {needsAcknowledge && (
-            <label className="mt-2 flex items-start gap-2">
-              <input type="checkbox" className="mt-0.5" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
-              <span>I understand that files which were not verified will be deleted and cannot be recovered.</span>
-            </label>
-          )}
           {error && <p role="alert" className="mt-2 break-words rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-destructive">{error}</p>}
           {outcome && <p role="status" className="mt-2 break-words rounded border border-success/30 bg-success/10 px-2 py-1 text-success">{outcome}</p>}
           <p className="mt-2 text-[11px] text-muted-foreground">Transfer {job.id.slice(0, 8)}. Every file is read once more before it is deleted.</p>
           <div className="mt-3 flex justify-end gap-2">
             <button type="button" className={buttonClass} onClick={onClose} disabled={busy}>{outcome ? 'Close' : 'Cancel'}</button>
             {!outcome && (
-              <button type="button" className={buttonClass} onClick={() => void confirm()} disabled={busy || (needsAcknowledge && !acknowledged)}>
+              <button type="button" className={buttonClass} onClick={() => void confirm()} disabled={busy}>
                 {busy ? 'Deleting…' : plan.confirmLabel}
               </button>
             )}

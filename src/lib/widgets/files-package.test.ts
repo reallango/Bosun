@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'fs';
 import path from 'path';
+import { FILES_OVERWRITE_PACKAGE_VERSION } from '@/lib/transfer/files-package';
 import { validateFiles, validateManifest, validateScriptFiles } from './package-manifest';
 
 const dir = path.join(process.cwd(), 'widgets', 'files');
@@ -23,8 +24,17 @@ describe('the File Manager package', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.6.2');
+    expect(m.value.version).toBe('1.6.6');
     expect(m.value.requires?.api).toBe(33);
+  });
+
+  it('declares the rename overwrite flag on the release a transfer needs to replace a file', () => {
+    if (!m.ok) return;
+    // The transfer preflight refuses an overwrite when this parameter is missing, so the constant and the package
+    // version must move together.
+    expect(m.value.version).toBe(FILES_OVERWRITE_PACKAGE_VERSION);
+    const rename = m.value.widgets[0].spec!.scripts?.rename;
+    expect(rename?.params?.overwrite).toEqual({ type: 'boolean', default: false });
   });
 
   it('warns in the view and the manage page when the Unraid array is stopped', () => {

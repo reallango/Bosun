@@ -151,6 +151,23 @@ describe('a dataset run', () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it('pauses a schedule created by an API key whose creator is gone', async () => {
+    db.query.mockImplementation(async (sql: string) => {
+      if (sql.startsWith('SELECT * FROM schedules')) {
+        return { rows: [row({ created_by_type: 'api_key', created_by_id: 'k1', created_by_name: 'ci key' })] };
+      }
+      if (sql.startsWith('SELECT name FROM servers')) return { values: [['alpha']] };
+      return { rows: [], values: [] };
+    });
+    requesterPayload.mockResolvedValue(null);
+
+    const out = await executeScheduleRun('s1', { trigger: 'schedule' });
+    expect(out.status).toBe('skipped');
+    expect(out.message).toContain('API key that created this schedule no longer exists');
+    expect(loadDataset).not.toHaveBeenCalled();
+    expect(executed('enabled = 0')).toBe(true);
+  });
+
   it('pauses when the widget no longer offers the kind', async () => {
     loadWidgetSpec.mockResolvedValue(null);
     const out = await executeScheduleRun('s1', { trigger: 'schedule' });

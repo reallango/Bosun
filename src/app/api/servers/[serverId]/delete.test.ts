@@ -87,7 +87,7 @@ const createServer = (body: Record<string, unknown> = {}) => serversPOST(new Nex
 }));
 const deleteServer = (serverId: string) => serversDELETE(
   new NextRequest(`https://bosun.test/api/servers/${serverId}`, { method: 'DELETE' }),
-  { params: { serverId } },
+  { params: Promise.resolve({ serverId }) },
 );
 
 const admin = () => {
