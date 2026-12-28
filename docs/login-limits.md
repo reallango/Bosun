@@ -11,9 +11,10 @@ the audit log; successes are not counted against the limits and do not clear the
 
 The address limit protects one network: a shared router, reverse proxy or tunnel is one
 address, so five failures from any of its users lock it for everybody. The account limit
-slows guessing spread over many addresses; it has no lockout, so nobody can lock a person
-out of their account for more than 15 minutes. Attempts that are still being checked reserve
-a slot, so a burst cannot run more password checks than the limit.
+slows guessing spread over many addresses; it has no lockout, so a single burst delays the
+owner for at most about 15 minutes (a sustained flood can keep delaying them, as today).
+Attempts that are still being checked reserve a slot, so a burst cannot run more password
+checks than the limit.
 
 ## The known-device cookie
 
