@@ -863,7 +863,7 @@ that account for up to 15 minutes. A browser that completed a password sign-in b
 carries a signed known-device cookie, so it can still sign in while its shared address is
 locked by other people. The cookie is not authentication, a password change or reset
 invalidates it, and its failures count towards the normal address and account limits, so it
-never raises the total guesses. See [docs/login-limits.md](docs/login-limits.md).
+never raises the account ceiling. See [docs/login-limits.md](docs/login-limits.md).
 
 **Single sign-on (OIDC)** (Settings → Single sign-on, admins) signs people in with
 Cloudflare Access or another OpenID Connect provider. A person must already have a

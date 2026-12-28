@@ -40,10 +40,11 @@ device bucket is locked, or the cookie is not valid for this account, the attemp
 back to the normal address and account path. A cookie for user A gives nothing when
 signing in as user B.
 
-Known-device failures also count on the address and account buckets. This keeps the total
-guesses per account within the normal limits: the device bucket lets a proven browser use
-its share while the address is locked, it does not add guesses on top. A first sign-in
-from a new device on a locked address still waits for the address lockout.
+Known-device failures also count on the address and account buckets. This keeps the
+account ceiling where it is today: the device bucket lets a proven browser spend part of
+the same account budget while the address is locked; it does not raise the account limit of
+10 failures per 15 minutes. A first sign-in from a new device on a locked address still
+waits for the address lockout.
 
 Malformed, forged, oversized or expired cookies are treated as not known. They never cause
 an error and never grant anything. OIDC sign-ins do not set the cookie; it is for password
