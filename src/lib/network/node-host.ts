@@ -55,6 +55,7 @@ export function matchInspectOutput(ids: string[], stdout: string): boolean {
 
 const g = globalThis as unknown as {
   __bosunNodeHost?: { at: number; serverId: string | null; reason: HostMissReason | null };
+  __bosunNodeHostLookup?: Promise<HostLookup>;
 };
 const FOUND_TTL_MS = 10 * 60 * 1000;
 const MISS_TTL_MS = 2 * 60 * 1000;
@@ -117,7 +118,15 @@ export async function findNodeHost(ids: string[]): Promise<HostLookup> {
   if (hit && Date.now() - hit.at < (hit.serverId ? FOUND_TTL_MS : MISS_TTL_MS)) {
     return { serverId: hit.serverId, reason: hit.reason };
   }
+  // One lookup at a time per node: repeated "Check again" clicks, or a boot check racing the update tasks, share it
+  // instead of piling SSH probes onto every server.
+  if (g.__bosunNodeHostLookup) return g.__bosunNodeHostLookup;
+  const lookup = lookupNodeHost(ids).finally(() => { g.__bosunNodeHostLookup = undefined; });
+  g.__bosunNodeHostLookup = lookup;
+  return lookup;
+}
 
+async function lookupNodeHost(ids: string[]): Promise<HostLookup> {
   const short = ids.map(id => id.slice(0, 12)).find(s => /^[0-9a-f]{12}$/.test(s));
   let found: string | null = null;
   const miss: HostMissReason = {};

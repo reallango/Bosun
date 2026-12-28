@@ -134,6 +134,25 @@ describe('finding the server this container runs on', () => {
     expect(ssh.calls[0].timeoutMs).toBe(8000);
   });
 
+  it.skipIf(!hasSh)('probes once when two callers ask at the same time (repeated "Check again" clicks)', async () => {
+    const { forgetDetectedNodeHost, findNodeHost } = await import('./node-host');
+    forgetDetectedNodeHost();
+    db.rows = [server('s1', 'node0')];
+    fakeServer('s1', 'ok');
+    const realRun = ssh.run!;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    ssh.run = async (serverId, command) => { await held; return realRun(serverId, command); };
+    const first = findNodeHost([FULL]);
+    const second = findNodeHost([FULL]);
+    while (ssh.calls.length === 0) await new Promise(resolve => setTimeout(resolve, 1));
+    expect(ssh.calls).toHaveLength(1);
+    release();
+    expect(await first).toEqual({ serverId: 's1', reason: null });
+    expect(await second).toEqual({ serverId: 's1', reason: null });
+    expect(ssh.calls).toHaveLength(1);
+  });
+
   it.skipIf(!hasSh)('finds the host when only sudo may use Docker (the update would work there)', async () => {
     db.rows = [server('s1', 'node0')];
     fakeServer('s1', 'sudo');

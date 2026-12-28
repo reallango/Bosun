@@ -61,8 +61,9 @@ const DEFAULT_SELF_HEALTH_SEC = 240;
  * Run inside the new container: exits 0 when Bosun answers healthy on the expected commit (BOSUN_EXPECT_COMMIT).
  * Exported for the tests, which run it against a fake health answer.
  */
+export const SELF_HEALTH_PORT = 3042;
 export const HEALTH_JS = "const want=String(process.env.BOSUN_EXPECT_COMMIT||'');"
-  + "fetch('http://127.0.0.1:3042/api/health').then(r=>r.json()).then(j=>process.exit((want&&j&&(j.status==='ok'||j.status==='degraded')"
+  + `fetch('http://127.0.0.1:${SELF_HEALTH_PORT}/api/health').then(r=>r.json()).then(j=>process.exit((want&&j&&(j.status==='ok'||j.status==='degraded')`
   + "&&String(j.version&&j.version.commit||'').startsWith(want))?0:1)).catch(()=>process.exit(1))";
 const NON_SELF_WAIT_SEC = 5;
 

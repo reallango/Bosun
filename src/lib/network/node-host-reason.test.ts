@@ -49,7 +49,7 @@ describe('why a node could not find its server', () => {
       expect(describeHostMiss('node0', reason)).toBe(
         'node0 has not found which server it runs on. It did not record why. '
         + 'Add the server this node runs on under Settings → Servers. '
-        + 'Each node checks again at least every 30 minutes, and sooner while its own Updates page is open.',
+        + 'Each node checks again at least every 30 minutes, and sooner while its own Updates page is open. Use "Check again" under Settings → Updates to ask every node to look now.',
       );
     }
   });
@@ -58,7 +58,7 @@ describe('why a node could not find its server', () => {
     const text = describeHostMiss('node0', { lookup_failed: true });
     expect(text).toBe(
       'node0 has not found which server it runs on. The lookup failed, so it does not know yet, and it will be tried again. '
-      + 'Each node checks again at least every 30 minutes, and sooner while its own Updates page is open.',
+      + 'Each node checks again at least every 30 minutes, and sooner while its own Updates page is open. Use "Check again" under Settings → Updates to ask every node to look now.',
     );
     expect(text).not.toContain('Settings → Servers');
   });
@@ -86,6 +86,7 @@ describe('why a node could not find its server', () => {
     for (const reason of reasons) {
       const text = describeHostMiss('node0', reason);
       expect(text).toContain('at least every 30 minutes');
+      expect(text).toContain('Check again');
       expect(text).not.toContain('Wake-on-LAN');
       expect(text).not.toContain('Wake-on-lan');
     }
