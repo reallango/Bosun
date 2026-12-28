@@ -267,6 +267,11 @@
       "route": "DELETE secret-standing-grants/[id]",
       "reason": "never for API keys",
       "note": "Standing grants for grant-only sinks: Full access, signed-in people only (requireUserSession + admin). Agents see their own groups' grants through the secret_standing_grants_list core tool; an API key can never create or delete one."
+    },
+    {
+      "route": "PATCH widget-repositories/[id]",
+      "reason": "never for API keys",
+      "note": "A repository access token is secret and write-only: only a signed-in user with Full access may set, replace or remove it."
     }
   ]
 }

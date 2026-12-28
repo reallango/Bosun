@@ -1383,6 +1383,14 @@ const V48_OWNED_OBJECTS: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_owned_objects_instance ON owned_objects(instance)`,
 ];
 
+// ---- Version 49: an access token for a private widget repository ----
+// A repository may carry a GitHub access token, encrypted with the master key (the same scheme as package secrets).
+// The column is nullable: a public repository has none and behaves as before. No read path selects the ciphertext
+// for a client; only the server decrypts it, to sign one request, and responses say `hasToken` instead.
+const V49_WIDGET_REPOSITORY_TOKEN: string[] = [
+    `ALTER TABLE widget_repositories ADD COLUMN token_enc TEXT`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1440,6 +1448,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 46, name: 'secret_standing_grants', statements: V46_SECRET_STANDING_GRANTS },
     { version: 47, name: 'server_created_by', statements: V47_SERVER_CREATED_BY },
     { version: 48, name: 'owned_objects', statements: V48_OWNED_OBJECTS },
+    { version: 49, name: 'widget_repository_token', statements: V49_WIDGET_REPOSITORY_TOKEN },
 ];
 
 /** The schema version this build expects. */

@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useRef, useState } from 'react';
-import { Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -21,6 +21,8 @@ export interface WidgetRepository {
   stableRef: string;
   devRef: string;
   builtin: boolean;
+  /** True when an access token is stored. The token is never sent to the browser. */
+  hasToken: boolean;
 }
 
 interface Props {
@@ -48,7 +50,26 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return json.data as T;
 }
 
-const blankForm = { name: '', repo: '', path: 'widgets', stableRef: 'main', devRef: 'dev' };
+const blankForm = { name: '', repo: '', path: 'widgets', stableRef: 'main', devRef: 'dev', token: '' };
+
+/** The optional access-token field, shared by the add dialog and the per-repository token dialog. */
+export function AccessTokenField({ id, value, onChange, disabled }: {
+  id: string; value: string; onChange: (value: string) => void; disabled?: boolean;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>Access token</Label>
+      <Input
+        id={id} type="password" value={value} onChange={e => onChange(e.target.value)} disabled={disabled}
+        autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+        placeholder="github_pat_…"
+      />
+      <p className="text-xs text-muted-foreground">
+        Optional. A fine-grained token with read-only Contents access to just this repository is enough.
+      </p>
+    </div>
+  );
+}
 
 /** Repository and channel picker, manual add, text-file import and removal for widget packages. */
 export function WidgetRepositories({
@@ -63,27 +84,74 @@ export function WidgetRepositories({
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<WidgetRepository | null>(null);
+  const [tokenTarget, setTokenTarget] = useState<WidgetRepository | null>(null);
+  const [tokenValue, setTokenValue] = useState('');
+  const [tokenBusy, setTokenBusy] = useState(false);
   const preview = useMemo(() => parseRepositoryFile(text), [text]);
   const selected = repositories.find(r => r.id === selectedId) ?? null;
 
   const openAdd = () => {
     setMode('manual');
+    setForm(blankForm);
     setAdding(true);
   };
 
   const add = async () => {
     setBusy(true);
     try {
+      const token = form.token.trim();
+      const body = {
+        name: form.name, repo: form.repo, path: form.path, stableRef: form.stableRef, devRef: form.devRef,
+        ...(token ? { token } : {}),
+      };
       await api('/api/widget-repositories', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       toast('Repository added', { variant: 'success' });
       setAdding(false);
+      // Never keep a token in component state after it was sent.
       setForm(blankForm);
       await onChanged();
     } catch (err) {
       toast('Could not add repository', { variant: 'error', description: err instanceof Error ? err.message : String(err) });
     } finally { setBusy(false); }
+  };
+
+  const openToken = (repository: WidgetRepository) => {
+    setTokenValue('');
+    setTokenTarget(repository);
+  };
+
+  const saveToken = async () => {
+    if (!tokenTarget) return;
+    setTokenBusy(true);
+    try {
+      await api(`/api/widget-repositories/${encodeURIComponent(tokenTarget.id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tokenValue.trim() }),
+      });
+      toast('Access token saved', { variant: 'success' });
+      setTokenTarget(null);
+      setTokenValue('');
+      await onChanged();
+    } catch (err) {
+      toast('Could not save the access token', { variant: 'error', description: err instanceof Error ? err.message : String(err) });
+    } finally { setTokenBusy(false); }
+  };
+
+  const removeToken = async () => {
+    if (!tokenTarget) return;
+    setTokenBusy(true);
+    try {
+      await api(`/api/widget-repositories/${encodeURIComponent(tokenTarget.id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: null }),
+      });
+      toast('Access token removed', { variant: 'success' });
+      setTokenTarget(null);
+      setTokenValue('');
+      await onChanged();
+    } catch (err) {
+      toast('Could not remove the access token', { variant: 'error', description: err instanceof Error ? err.message : String(err) });
+    } finally { setTokenBusy(false); }
   };
 
   const importText = async () => {
@@ -130,13 +198,24 @@ export function WidgetRepositories({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <select id="widget-repository" className="form-select h-8 w-full min-w-0 sm:w-auto sm:max-w-[20rem]" value={selectedId ?? ''} disabled={disabled || busy || !repositories.length}
               onChange={e => void onSelect(e.target.value)} aria-label="Package repository">
-              {repositories.map(r => <option key={r.id} value={r.id}>{r.name} ({r.repo})</option>)}
+              {repositories.map(r => (
+                <option key={r.id} value={r.id}>{r.name} ({r.repo}){r.hasToken && !r.builtin ? ' · token set' : ''}</option>
+              ))}
             </select>
             {selected && <span className="text-xs text-muted-foreground">folder <code className="break-all rounded bg-muted px-1">{selected.path}</code></span>}
+            {selected && !selected.builtin && selected.hasToken && (
+              <span className="text-xs text-muted-foreground">token set</span>
+            )}
             {selected && !selected.builtin && (
-              <Button variant="ghost" size="icon-sm" className="shrink-0" onClick={() => setRemoving(selected)} disabled={disabled || busy} aria-label={`Remove ${selected.name}`} title="Remove repository">
-                <Trash2 className="text-destructive" />
-              </Button>
+              <>
+                <Button variant="ghost" size="icon-sm" className="shrink-0" onClick={() => openToken(selected)} disabled={disabled || busy}
+                  aria-label={`Set an access token for ${selected.name}`} title="Access token">
+                  <KeyRound />
+                </Button>
+                <Button variant="ghost" size="icon-sm" className="shrink-0" onClick={() => setRemoving(selected)} disabled={disabled || busy} aria-label={`Remove ${selected.name}`} title="Remove repository">
+                  <Trash2 className="text-destructive" />
+                </Button>
+              </>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:justify-self-end">
@@ -165,7 +244,11 @@ export function WidgetRepositories({
         </div>
       </div>
 
-      <Dialog open={adding} onOpenChange={open => { if (!busy) setAdding(open); }}>
+      <Dialog open={adding} onOpenChange={open => {
+        if (busy) return;
+        setAdding(open);
+        if (!open) setForm(blankForm);
+      }}>
         <DialogContent size="lg">
           <DialogHeader>
             <DialogTitle>Add a widget repository</DialogTitle>
@@ -192,6 +275,7 @@ export function WidgetRepositories({
                   <div className="space-y-1.5"><Label htmlFor="repo-stable">Stable branch</Label><Input id="repo-stable" value={form.stableRef} onChange={e => setForm({ ...form, stableRef: e.target.value })} placeholder="main" /></div>
                   <div className="space-y-1.5"><Label htmlFor="repo-dev">Dev branch</Label><Input id="repo-dev" value={form.devRef} onChange={e => setForm({ ...form, devRef: e.target.value })} placeholder="dev" /></div>
                 </div>
+                <AccessTokenField id="repo-token" value={form.token} onChange={token => setForm({ ...form, token })} disabled={busy} />
               </div>
             ) : (
               <div role="tabpanel" aria-label="Import from file" className="space-y-3">
@@ -222,12 +306,35 @@ export function WidgetRepositories({
             )}
           </DialogBody>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAdding(false)} disabled={busy}>Cancel</Button>
+            <Button variant="outline" onClick={() => { setAdding(false); setForm(blankForm); }} disabled={busy}>Cancel</Button>
             {mode === 'manual' ? (
               <Button onClick={add} disabled={busy || !form.repo.trim()}>{busy ? 'Adding…' : 'Add repository'}</Button>
             ) : (
               <Button onClick={importText} disabled={busy || preview.rows.length === 0}>{busy ? 'Adding…' : `Add ${preview.rows.length || ''} repositor${preview.rows.length === 1 ? 'y' : 'ies'}`}</Button>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!tokenTarget} onOpenChange={open => { if (!open && !tokenBusy) { setTokenTarget(null); setTokenValue(''); } }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Access token for {tokenTarget?.name ?? 'repository'}</DialogTitle>
+            <DialogDescription>
+              A private GitHub repository needs a token to be listed and installed. It is stored encrypted and is never shown again.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-3">
+            {tokenTarget?.hasToken && <p className="text-sm">token set</p>}
+            <AccessTokenField id="repository-token" value={tokenValue} onChange={setTokenValue} disabled={tokenBusy} />
+          </DialogBody>
+          <DialogFooter>
+            {tokenTarget?.hasToken && (
+              <Button variant="outline" onClick={() => void removeToken()} disabled={tokenBusy}>Remove token</Button>
+            )}
+            <Button onClick={() => void saveToken()} disabled={tokenBusy || !tokenValue.trim()}>
+              {tokenBusy ? 'Saving…' : tokenTarget?.hasToken ? 'Replace token' : 'Save token'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

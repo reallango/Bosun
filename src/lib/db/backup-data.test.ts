@@ -96,6 +96,7 @@ import {
   type BackupDocument,
 } from './backup';
 import { runMigrations } from './migrations';
+import { encrypt } from '@/lib/crypto/keys';
 
 const REDACTED = '__REDACTED__';
 
@@ -142,7 +143,10 @@ function seed(): void {
   insert('oidc_identities', {
     id: 'oi1', user_id: 'u1', issuer: 'https://idp.example', subject: 'subject-1', email_at_link_time: 'ada@example.com',
   });
-  insert('widget_repositories', { id: 'repo1', name: 'Mine', repo: 'me/widgets', created_at: '2026-01-01T00:00:00Z' });
+  insert('widget_repositories', {
+    id: 'repo1', name: 'Mine', repo: 'me/widgets', created_at: '2026-01-01T00:00:00Z',
+    token_enc: encrypt('repo-access-token-plaintext', 'test-master-key-for-backup'),
+  });
   insert('widget_credentials', {
     id: 'wc1', package_id: 'pkg-1', kind: 'git', name: 'repo-token', secrets_enc: '{"token":"enc:credential"}',
   });
@@ -281,7 +285,7 @@ describeIfSqlite('redacted JSON export', () => {
     for (const secret of [
       'enc:secret-value', 'enc:credential', 'scrypt:real:hash', 'scrypt:other:hash', 'enc:totp-seed',
       'hash:session-token', 'channel-token', 'enc:vnc-password', 'enc:job-origin', 'enc:smtp-password',
-      'enc:oidc-secret', 'hashed-code',
+      'enc:oidc-secret', 'hashed-code', 'repo-access-token-plaintext',
     ]) {
       expect(text, `${secret} must not be exported`).not.toContain(secret);
     }
@@ -289,6 +293,10 @@ describeIfSqlite('redacted JSON export', () => {
     expect(doc.tables.secrets[0].value_enc).toBe(REDACTED);
     expect(doc.tables.sessions[0].token_hash).toBe(REDACTED);
     expect(doc.tables.widget_credentials[0].secrets_enc).toBe(REDACTED);
+    // A repository keeps its name, repo and folder, but its access token is withheld.
+    const repo = doc.tables.widget_repositories.find(r => r.id === 'repo1')!;
+    expect(repo.token_enc).toBe(REDACTED);
+    expect(repo.repo).toBe('me/widgets');
     expect(doc.tables.notification_channels[0].config).toBe(REDACTED);
     // Short-lived credentials and live state are not in a backup at all.
     expect(doc.tables.display_sessions).toBeUndefined();
@@ -401,6 +409,104 @@ describeIfSqlite('app_config credentials in a redacted export', () => {
     ]) {
       expect(doc.tables.app_config.find(r => r.key === key)?.value, `${key} must be redacted`).toBe(REDACTED);
     }
+  });
+});
+
+describeIfSqlite('widget repository access tokens in a backup', () => {
+  beforeEach(async () => {
+    freshDb();
+    await runMigrations();
+    seed();
+  });
+
+  const ciphertext = () => String(get('widget_repositories', 'id = ?', 'repo1')?.token_enc);
+
+  it('is ciphertext only when secrets are explicitly included', async () => {
+    const plain = await exportDatabase({ format: 'json', includeSecrets: false });
+    expect((plain.body as BackupDocument).tables.widget_repositories.find(r => r.id === 'repo1')?.token_enc).toBe(REDACTED);
+
+    const withSecrets = await exportDatabase({ format: 'json', includeSecrets: true });
+    expect((withSecrets.body as BackupDocument).tables.widget_repositories.find(r => r.id === 'repo1')?.token_enc).toBe(ciphertext());
+  });
+
+  it('restores the token from an export that includes secrets', async () => {
+    const exported = await exportDatabase({ format: 'json', includeSecrets: true });
+    freshDb();
+    await runMigrations();
+    await importDatabase(new TextEncoder().encode(JSON.stringify(exported.body)), { replace: true });
+    expect(get('widget_repositories', 'id = ?', 'repo1')?.token_enc).toBe(ciphertext());
+  });
+
+  it('keeps an existing token when a redacted export is imported, and still restores the list', async () => {
+    const source = await exportDatabase({ format: 'json', includeSecrets: false });
+    freshDb();
+    await runMigrations();
+    insert('widget_repositories', {
+      id: 'repo1', name: 'Old name', repo: 'me/widgets', path: 'old', created_at: '2025-01-01T00:00:00Z',
+      token_enc: 'TARGET:existing-token',
+    });
+
+    const result = await importDatabase(new TextEncoder().encode(JSON.stringify(source.body)), { replace: true });
+
+    const row = get('widget_repositories', 'id = ?', 'repo1')!;
+    // The row is applied, the withheld column is not: the existing token survives rather than being replaced by a
+    // placeholder, and the repository list is not emptied by the replace.
+    expect(row.name).toBe('Mine');
+    expect(row.token_enc).toBe('TARGET:existing-token');
+    expect(all('widget_repositories').map(r => r.id).sort()).toEqual(['bosun', 'repo1']);
+    expect(result.warnings.some(w => /widget_repositories: imported without its redacted secret column/.test(w))).toBe(true);
+    expect(JSON.stringify(result.warnings)).not.toContain('__REDACTED__');
+  });
+
+  it('does not wipe a target token even when the redacted export\'s repository had none', async () => {
+    state.db.prepare("UPDATE widget_repositories SET token_enc = NULL WHERE id = 'repo1'").run();
+    const source = await exportDatabase({ format: 'json', includeSecrets: false });
+    freshDb();
+    await runMigrations();
+    insert('widget_repositories', {
+      id: 'repo1', name: 'Target name', repo: 'me/widgets', path: 'old', created_at: '2025-01-01T00:00:00Z',
+      token_enc: 'TARGET:existing-token',
+    });
+    insert('widget_repositories', {
+      id: 'repo2', name: 'Only here', repo: 'other/widgets', created_at: '2025-01-01T00:00:00Z',
+    });
+
+    const result = await importDatabase(new TextEncoder().encode(JSON.stringify(source.body)), { replace: true });
+
+    expect(get('widget_repositories', 'id = ?', 'repo1')?.name).toBe('Mine');
+    expect(get('widget_repositories', 'id = ?', 'repo1')?.token_enc).toBe('TARGET:existing-token');
+    expect(get('widget_repositories', 'id = ?', 'repo2')?.name).toBe('Only here');
+    expect(result.warnings.some(w => /widget_repositories: imported without its redacted secret column/.test(w))).toBe(true);
+  });
+
+  it('imports a redacted repository without a token into an empty install', async () => {
+    const source = await exportDatabase({ format: 'json', includeSecrets: false });
+    freshDb();
+    await runMigrations();
+    await importDatabase(new TextEncoder().encode(JSON.stringify(source.body)), { replace: true });
+    const row = get('widget_repositories', 'id = ?', 'repo1')!;
+    expect(row.name).toBe('Mine');
+    expect(row.token_enc).toBeNull();
+  });
+
+  it('restores an older dump that has no token column, keeping an existing token', async () => {
+    upsert('widget_repositories', {
+      id: 'repo1', name: 'Old name', repo: 'me/widgets', path: 'old', created_at: '2025-01-01T00:00:00Z',
+      token_enc: 'TARGET:existing-token',
+    });
+    const older = {
+      meta: { format: 'json', formatVersion: 1, schemaVersion: '48', includesSecrets: true },
+      tables: {
+        widget_repositories: [
+          { id: 'repo1', name: 'From the dump', repo: 'me/widgets', path: 'widgets', stable_ref: 'main', dev_ref: 'dev', created_at: '2026-02-02T00:00:00Z' },
+        ],
+      },
+    } as unknown as BackupDocument;
+    await importDatabase(new TextEncoder().encode(JSON.stringify(older)), { replace: true });
+    const row = get('widget_repositories', 'id = ?', 'repo1')!;
+    expect(row.name).toBe('From the dump');
+    // The dump predates the column: it describes no token, so the existing one is kept rather than cleared.
+    expect(row.token_enc).toBe('TARGET:existing-token');
   });
 });
 

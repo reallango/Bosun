@@ -510,10 +510,17 @@ silently misrender it.
 - Import is Full access only. API keys must be Full access keys, and the MCP tool asks for `confirm: true`.
 - A re-import from a different author or source clears the package's stored secrets (they were set for other code).
 
-**Repository** (built-in `reallango/Bosun`, or any public GitHub repository you add under Settings → Widgets):
+**Repository** (built-in `reallango/Bosun`, or a GitHub repository you add under Settings → Widgets):
 
 - Each repository has a folder (default `widgets`), a Stable branch (default `main`) and a Dev branch (default `dev`).
   Every sub-folder named like a package id is offered. The folder name must equal `id` in its manifest.
+- A public repository needs nothing else. For a private repository, set an optional **Access token** in the add
+  dialog, or later with the key button on that repository. A fine-grained GitHub token with read-only **Contents**
+  access to just that repository is enough. The token is sent to GitHub only, and only for that repository's
+  requests; it is stored encrypted with Bosun's master key, is write-only (the UI and every API response say only
+  "token set"), and is removed with the repository. Setting, replacing or removing it needs a signed-in user with
+  Full access; an API key cannot do it, and the MCP tools never carry a token. A repository's `repo` cannot change
+  while it has a token: remove the token first (or add the new repository separately).
 - Admins pick the repository and channel; install and upgrade go through a review of the exact manifest hash.
 - A package installed from one repository is not silently replaced by one with the same id from another. Replacing
   needs an explicit confirmation because it runs different code.

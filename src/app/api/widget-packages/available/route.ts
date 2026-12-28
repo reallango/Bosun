@@ -6,6 +6,7 @@ import { isDifferentRepository, listInstalledPackages, sameOrigin } from '@/lib/
 import { packageSecretStatus } from '@/lib/widgets/package-secrets';
 import { reviewPackage } from '@/lib/widgets/runtime/review';
 import { requirePackageAdmin, configuredSource } from '@/lib/widgets/package-routes';
+import { repositorySource } from '@/lib/widgets/repositories';
 import { requiredApiLevel } from '@/lib/widgets/api-level';
 import { apiLevelBanner, apiLevelStatus, installedApiStatus } from '@/lib/widgets/api-level-status';
 
@@ -19,7 +20,9 @@ export async function GET(request: NextRequest) {
   if (auth instanceof NextResponse) return auth;
   try {
     const { repository, ref } = await configuredSource();
-    const listing = await listRemotePackagesCached(ref, new URL(request.url).searchParams.get('refresh') === '1', repository);
+    const listing = await listRemotePackagesCached(
+      ref, new URL(request.url).searchParams.get('refresh') === '1', await repositorySource(repository),
+    );
     const installedList = await listInstalledPackages();
     const installed = new Map(installedList.map(p => [p.id, p]));
     const level = await apiLevelStatus();

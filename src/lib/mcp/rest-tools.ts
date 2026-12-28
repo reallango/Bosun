@@ -1170,7 +1170,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'widget_repository_create', title: 'Add a widget repository', method: 'POST', route: 'widget-repositories',
       openWorld: true,
-      description: 'Add a public GitHub repository to the widget package sources. Full access (a Full access API key or a signed-in user).',
+      description: 'Add a GitHub repository to the widget package sources. Public repositories work as they are; a private repository needs an access token set from Settings, Widgets (a signed-in user writes the token, never an API key). Full access (a Full access API key or a signed-in user).',
       properties: {
         name: str('Display name (defaults to owner/name).'), repo: str('GitHub repository as owner/name or a github.com URL.'),
         path: str('Folder holding the packages (default widgets).'),

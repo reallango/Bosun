@@ -6,6 +6,7 @@ import { getInstalledPackage, installPackage, isDifferentRepository } from '@/li
 import { requiredApiLevel } from '@/lib/widgets/api-level';
 import { clusterInstallProblem } from '@/lib/widgets/cluster-level';
 import { requirePackageAdmin, configuredSource, requestIp } from '@/lib/widgets/package-routes';
+import { repositorySource } from '@/lib/widgets/repositories';
 
 /**
  * Install (or upgrade to the newer version of) a package from the configured repository and branch:
@@ -25,7 +26,7 @@ export async function POST(request: NextRequest) {
   if (!version || !/^[0-9a-f]{64}$/.test(manifestHash)) return fail('version and manifestHash of the reviewed package are required');
   try {
     const { repository, ref } = await configuredSource();
-    const pkg = await fetchRemotePackage(ref, id, undefined, repository);
+    const pkg = await fetchRemotePackage(ref, id, undefined, await repositorySource(repository));
     if (pkg.manifest.version !== version || manifestHashOf(pkg.manifest) !== manifestHash) {
       return fail(`The package changed on the branch since it was reviewed (now version ${pkg.manifest.version}). Reload the list and review it again.`, 409, 'CHANGED_SINCE_REVIEW');
     }

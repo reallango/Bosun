@@ -157,8 +157,20 @@ const SECRET_COLUMNS: Record<string, string[]> = {
   phone_links: ['token_hash'],
   secrets: ['value_enc'],
   widget_credentials: ['secrets_enc'],
+  // A repository's optional GitHub access token (encrypted with the master key).
+  widget_repositories: ['token_enc'],
   // Webhook URLs and their credentials are the whole point of a channel's config.
   notification_channels: ['config'],
+};
+
+/**
+ * Secret columns whose redaction must not make the whole row unusable. A widget repository's access token is
+ * withheld, but its name, repository, folder and branches are not secret: importing a redacted export must still
+ * restore the list, and must never overwrite an existing token with a placeholder. Such a row is imported without
+ * the column, so an existing token stays and a new repository simply has none.
+ */
+const WITHHELD_COLUMN_REDACTION: Record<string, string[]> = {
+  widget_repositories: ['token_enc'],
 };
 
 /**
@@ -289,9 +301,12 @@ function redactRows(table: string, rows: Record<string, unknown>[]): Record<stri
   });
 }
 
-/** Was this row redacted? Any column at the placeholder counts, so another build's file cannot overwrite a real value. */
-function rowIsRedacted(row: Record<string, unknown>): boolean {
-  return Object.values(row).some(value => value === REDACTED_PLACEHOLDER);
+/**
+ * Was this row redacted? Any column at the placeholder counts, so another build's file cannot overwrite a real value.
+ * `ignore` names columns whose placeholder only withholds that value (the rest of the row is still usable).
+ */
+function rowIsRedacted(row: Record<string, unknown>, ignore: ReadonlySet<string> = new Set()): boolean {
+  return Object.entries(row).some(([column, value]) => value === REDACTED_PLACEHOLDER && !ignore.has(column));
 }
 
 function timestamp(): string {
@@ -714,13 +729,19 @@ async function importJsonTables(
   const counts: Record<string, number> = {};
   const replace = options.replace ?? false;
   const oldGrid = Number(doc.meta.schemaVersion) < 31;
+  // A default (redacted) export withholds every secret column, even where the value happened to be empty. Its rows
+  // therefore merge with the target instead of replacing it, so no target secret (a repository's token) is lost.
+  const redactedExport = doc.meta.includesSecrets === false;
   for (const table of BACKUP_TABLES) {
     const rows = doc.tables[table];
+    const withheldColumns = new Set(WITHHELD_COLUMN_REDACTION[table] ?? []);
+    const omitWithheld = withheldColumns.size > 0
+      && (redactedExport || (rows ?? []).some(row => Array.from(withheldColumns).some(c => !(c in row) || row[c] === REDACTED_PLACEHOLDER)));
     if (!rows) continue;
     if (rows.length === 0) {
       // A table the backup holds EMPTY must be emptied by a replace; skipping it left rows that did not exist at backup time
       // (a group, a schedule, a secret) in the restored database. A table the backup does not list at all stays untouched.
-      if (replace) {
+      if (replace && !omitWithheld) {
         try {
           await rqlite.executeBatch([{ sql: `DELETE FROM ${table}`, params: [] as unknown[] }], { transaction: true });
         } catch (err) {
@@ -733,14 +754,18 @@ async function importJsonTables(
 
     // A JSON export from before migration 31 stores the old grid units; convert its widget rows on the way in.
     const incomingRows = table === 'widgets' && oldGrid ? rows.map(row => scaleWidgetGridRow(row)) : rows;
+    // A redacted column of a table that keeps the rest of the row (a repository's token) is imported as "no value":
+    // an existing token stays, a new row simply has none.
     // Skip rows whose redacted secrets would overwrite real credentials with a placeholder.
-    const usableRows = incomingRows.filter(row => !rowIsRedacted(row));
+    const usableRows = incomingRows.filter(row => !rowIsRedacted(row, withheldColumns));
     const redactedRows = rows.length - usableRows.length;
     if (redactedRows > 0) {
       warnings.push(
         `${table}: skipped ${redactedRows} row(s) with redacted secrets` +
           (replace ? ' and kept the existing rows (a replace never deletes a table with redacted rows)' : ''),
       );
+    } else if (omitWithheld) {
+      warnings.push(`${table}: imported without its redacted secret column(s); existing values were kept`);
     }
     if (usableRows.length === 0) continue;
 
@@ -749,7 +774,7 @@ async function importJsonTables(
     const known = new Set(info.map(c => String(c.name)));
     const pk = info.filter(c => Number(c.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)).map(c => String(c.name));
     const seen = Array.from(new Set(usableRows.flatMap(row => Object.keys(row))));
-    const columns = seen.filter(c => known.has(c));
+    const columns = seen.filter(c => known.has(c) && !(omitWithheld && withheldColumns.has(c)));
     const dropped = seen.filter(c => !known.has(c));
     if (dropped.length) warnings.push(`${table}: ignored unknown column(s) ${dropped.slice(0, 5).join(', ')}`);
     if (!columns.length || (pk.length && !pk.every(c => columns.includes(c)))) {
@@ -767,7 +792,7 @@ async function importJsonTables(
     // the table would remove the very secrets and users the backup deliberately withheld. Keep the existing rows and
     // merge the usable ones instead; a redacted backup must never destroy a credential.
     const statements = [
-      ...(replace && redactedRows === 0 ? [{ sql: `DELETE FROM ${table}`, params: [] as unknown[] }] : []),
+      ...(replace && redactedRows === 0 && !omitWithheld ? [{ sql: `DELETE FROM ${table}`, params: [] as unknown[] }] : []),
       ...usableRows.map(row => ({ sql: upsert, params: columns.map(c => row[c] ?? null) })),
     ];
     // One transaction per table: it is restored completely or not at all.
