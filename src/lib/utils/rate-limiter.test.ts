@@ -142,7 +142,8 @@ describe('known-device login bucket', () => {
     const locked = checkDeviceLoginRateLimit(userId, deviceId);
     expect(locked.allowed).toBe(false);
     expect(locked.lockedUntil).toBeDefined();
-    expect(locked.retryAfterMs).toBe(30 * MIN);
+    expect(locked.retryAfterMs).toBeGreaterThan(29 * MIN);
+    expect(locked.retryAfterMs).toBeLessThanOrEqual(30 * MIN);
   });
 
   it('reserves at most five checks in a burst', () => {

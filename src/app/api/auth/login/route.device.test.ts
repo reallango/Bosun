@@ -90,8 +90,36 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
   }
 }
 
-beforeEach(async () => {
+async function runHour(withCookie: boolean): Promise<number> {
+  vi.useFakeTimers();
+  const start = Date.parse('2026-01-01T00:00:00Z');
+  vi.setSystemTime(new Date(start));
   vi.resetModules();
+  resetState();
+  await loadModules();
+
+  const cookie = withCookie ? deviceCookie('alice') : undefined;
+  let checks = 0;
+  for (let window = 0; window < 4; window++) {
+    vi.setSystemTime(new Date(start + window * 15 * 60_000));
+    // Fill the account bucket with normal attempts first.
+    for (let i = 0; i < 10; i++) {
+      const response = await login('wrong', `10.200.${window}.${i}`, 'alice');
+      if (response.status === 401) checks++;
+    }
+    // Then try the stolen device while the account bucket is full.
+    if (withCookie) {
+      for (let i = 0; i < 5; i++) {
+        const response = await login('wrong', `10.201.${window}.${i}`, 'alice', cookie);
+        if (response.status === 401) checks++;
+      }
+    }
+  }
+  expect(h.verifyCalls).toBe(checks);
+  return checks;
+}
+
+function resetState() {
   h.users = new Map([
     ['alice', { ...ALICE }],
     ['bob', { ...BOB }],
@@ -100,6 +128,9 @@ beforeEach(async () => {
   h.gate = null;
   h.verifyCalls = 0;
   h.logAudit.mockClear();
+}
+
+async function loadModules() {
   ({ POST } = await import('./route'));
   const device = await import('@/lib/auth/device-cookie');
   DEVICE_COOKIE_NAME = device.DEVICE_COOKIE_NAME;
@@ -107,6 +138,13 @@ beforeEach(async () => {
   parseDeviceCookieValue = device.parseDeviceCookieValue;
   findDeviceEntry = device.findDeviceEntry;
   ({ checkDeviceLoginRateLimit } = await import('@/lib/utils/rate-limiter'));
+}
+
+beforeEach(async () => {
+  vi.useRealTimers();
+  vi.resetModules();
+  resetState();
+  await loadModules();
 });
 
 describe('known-device login', () => {
@@ -133,12 +171,13 @@ describe('known-device login', () => {
     expect(response.headers.get('set-cookie')).toContain('bosun_device=');
   });
 
-  it("a stranger flooding the account cannot block its owner's known device", async () => {
+  it("a stranger flooding the account blocks the owner's known device with the same 429", async () => {
     for (let i = 0; i < 10; i++) expect((await login('wrong', `10.30.0.${i}`, 'alice')).status).toBe(401);
     expect((await login('right', '10.31.0.1', 'alice')).status).toBe(429);
 
     const response = await login('right', '10.31.0.1', 'alice', deviceCookie('alice'));
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(429);
+    expect((await response.json()).error.message).toMatch(/^Too many attempts, try again in \d+ min$/);
   });
 
   it('locks the device bucket after five failures and then falls back to the normal path', async () => {
@@ -223,6 +262,61 @@ describe('known-device login', () => {
     for (const response of refused) {
       expect((await response.json()).error.message).toMatch(/same moment/i);
     }
+  });
+
+  it('a parallel burst mixing device and normal paths never exceeds 10 on the account', async () => {
+    const cookie = deviceCookie('alice');
+    let release!: () => void;
+    h.gate = new Promise<void>(resolve => { release = resolve; });
+    const attempts = [
+      ...Array.from({ length: 8 }, (_, i) => login('wrong', `10.210.0.${i}`, 'alice', cookie)),
+      ...Array.from({ length: 8 }, (_, i) => login('wrong', `10.211.0.${i}`, 'alice')),
+    ];
+    const burst = Promise.all(attempts);
+    await waitFor(() => h.verifyCalls === 10);
+    release();
+    const responses = await burst;
+    h.gate = null;
+
+    expect(h.verifyCalls).toBe(10);
+    expect(responses.filter(response => response.status === 401)).toHaveLength(10);
+    const refused = responses.filter(response => response.status === 429);
+    expect(refused).toHaveLength(6);
+    for (const response of refused) {
+      expect((await response.json()).error.message).toMatch(/same moment/i);
+    }
+  });
+
+  it('caps a stolen cookie at 40 checks per hour with unlimited addresses, the same as without one', async () => {
+    const withCookie = await runHour(true);
+    const withoutCookie = await runHour(false);
+    vi.useRealTimers();
+    expect(withCookie).toBe(40);
+    expect(withoutCookie).toBe(40);
+  });
+
+  it('does not renew an address lockout from device failures recorded while it is locked', async () => {
+    vi.useFakeTimers();
+    const start = Date.parse('2026-02-01T00:00:00Z');
+    vi.setSystemTime(new Date(start));
+    vi.resetModules();
+    resetState();
+    await loadModules();
+
+    const ip = '10.220.0.1';
+    for (let i = 0; i < 5; i++) expect((await login('wrong', ip, 'nobody')).status).toBe(401);
+    expect((await login('right', ip, 'alice')).status).toBe(429);
+
+    const cookie = deviceCookie('alice');
+    vi.setSystemTime(new Date(start + 25 * 60_000));
+    for (let i = 0; i < 5; i++) expect((await login('wrong', ip, 'alice', cookie)).status).toBe(401);
+
+    // The original 30-minute lockout must expire; the device failures at minute
+    // 25 were not added to the address bucket, so they cannot renew it.
+    vi.setSystemTime(new Date(start + 30 * 60_000));
+    expect((await login('wrong', ip, 'bob')).status).toBe(401);
+
+    vi.useRealTimers();
   });
 
   it('a signed-in attacker gets no extra attempts on another account', async () => {

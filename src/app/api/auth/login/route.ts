@@ -7,10 +7,13 @@
  *
  * A correctly signed known-device cookie for this account selects its own
  * 5/15-minute bucket (30-minute lockout), so a lockout caused by other people
- * behind the same address does not block a browser that signed in before.
- * The device bucket is checked before the database and the scrypt check. Its
- * failures also count on the address and account buckets, so the totals stay
- * within today's limits.
+ * behind the same address does not block a browser that signed in before. The
+ * account bucket (10 failures per 15 minutes) always applies, so a stolen or
+ * shared cookie gets no extra guesses. The device bucket is checked before the
+ * database and the scrypt check. Device failures count on the account bucket
+ * and, when the address was not already locked, on the address bucket. A
+ * failure recorded while the address is locked is not added to the address
+ * bucket, so it cannot renew the lockout for other people.
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { isNoQuorumError } from '@/lib/db/rqlite-client';
@@ -18,7 +21,8 @@ import crypto from 'crypto';
 import { hashPassword, verifyPassword } from '@/lib/auth/password';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import {
-  beginLoginAttempt, settleLoginAttempt, recordLoginAttempt,
+  beginAddressLoginAttempt, settleAddressLoginAttempt,
+  beginAccountLoginAttempt, settleAccountLoginAttempt,
   beginDeviceLoginAttempt, settleDeviceLoginAttempt,
   IN_PROGRESS_RETRY_MS, type RateLimitResult,
 } from '@/lib/utils/rate-limiter';
@@ -50,19 +54,24 @@ function rateLimited(result: RateLimitResult): NextResponse {
 export async function POST(request: NextRequest) {
   let ip = '';
   let username: string | undefined;
-  let normalReserved = false;
+  let addressReserved = false;
+  let accountReserved: string | null = null;
   let deviceReserved: { userId: string; deviceId: string } | null = null;
   let deviceEntry: DeviceEntry | null = null;
+  let addressLimit: RateLimitResult | null = null;
   let knownDevice = false;
 
-  // Settle each reservation exactly once; a path that reaches no verdict releases it.
-  const settleNormal = (failed: boolean) => {
-    if (!normalReserved) {
-      if (failed) recordLoginAttempt(ip, username);
-      return;
-    }
-    normalReserved = false;
-    settleLoginAttempt(ip, username, failed);
+  // Settle exactly the buckets that were reserved, once each, on every path.
+  const settleAddress = (failed: boolean) => {
+    if (!addressReserved) return;
+    addressReserved = false;
+    settleAddressLoginAttempt(ip, failed);
+  };
+  const settleAccount = (failed: boolean) => {
+    const account = accountReserved;
+    if (!account) return;
+    accountReserved = null;
+    settleAccountLoginAttempt(account, failed);
   };
   const settleDevice = (failed: boolean) => {
     if (!deviceReserved) return;
@@ -71,7 +80,8 @@ export async function POST(request: NextRequest) {
     settleDeviceLoginAttempt(device.userId, device.deviceId, failed);
   };
   const settle = (failed: boolean) => {
-    settleNormal(failed);
+    settleAddress(failed);
+    settleAccount(failed);
     settleDevice(failed);
   };
 
@@ -86,24 +96,43 @@ export async function POST(request: NextRequest) {
     const parsed = parseDeviceCookie(request);
     const candidate = username ? findDeviceEntry(parsed, username) : null;
 
-    const normalLimit = beginLoginAttempt(ip, username);
-    if (candidate) {
-      const deviceLimit = beginDeviceLoginAttempt(candidate.userId, candidate.deviceId);
-      if (deviceLimit.allowed) {
+    if (candidate && username) {
+      // The account bucket always applies, even to a known device.
+      const account = beginAccountLoginAttempt(username);
+      if (!account.allowed) return rateLimited(account);
+      accountReserved = username;
+
+      // A usable device may bypass the address lockout. Reserve the address
+      // when possible so failures are counted, but never let it block the
+      // device path.
+      const address = beginAddressLoginAttempt(ip);
+      addressLimit = address;
+      if (address.allowed) addressReserved = true;
+
+      const device = beginDeviceLoginAttempt(candidate.userId, candidate.deviceId);
+      if (device.allowed) {
         deviceReserved = { userId: candidate.userId, deviceId: candidate.deviceId };
         deviceEntry = candidate;
         knownDevice = true;
+      } else if (!addressReserved) {
+        // Device bucket locked/in progress and the address is locked: nothing
+        // better than today's path is available.
+        return rateLimited(address);
       }
-    }
+      // A locked device bucket with a free address falls through to the normal
+      // path on the account and address reservations above.
+    } else {
+      // No usable device proof: today's path exactly, address first.
+      const address = beginAddressLoginAttempt(ip);
+      addressLimit = address;
+      if (!address.allowed) return rateLimited(address);
+      addressReserved = true;
 
-    if (!deviceReserved) {
-      // No usable device proof: today's path exactly.
-      if (!normalLimit.allowed) return rateLimited(normalLimit);
-      normalReserved = true;
-    } else if (normalLimit.allowed) {
-      // Keep the normal reservation while the proof is checked, so an invalid
-      // (for example password-changed) cookie can fall back to today's path.
-      normalReserved = true;
+      if (username) {
+        const account = beginAccountLoginAttempt(username);
+        if (!account.allowed) return rateLimited(account);
+        accountReserved = username;
+      }
     }
 
     const user = username ? await findUserByUsername(username) : null;
@@ -113,7 +142,7 @@ export async function POST(request: NextRequest) {
         // Signed, but not for this account (or its password changed): no device bypass.
         settleDevice(true);
         knownDevice = false;
-        if (!normalReserved) return rateLimited(normalLimit);
+        if (!addressReserved) return rateLimited(addressLimit!);
       }
     }
 
