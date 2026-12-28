@@ -2,9 +2,11 @@
 
 Each folder here is one package that Bosun can offer under **Settings → Widgets** (Available).
 Bosun reads this folder from the built-in repository (`reallango/Bosun`) on the selected channel: **Stable** follows
-`main` and **Dev** follows `dev`. Settings → Widgets can also add other public GitHub repositories, each with its own
+`main` and **Dev** follows `dev`. Settings → Widgets can also add other GitHub repositories, each with its own
 package folder and Stable/Dev branches; a package installed from one repository is not silently replaced by a package
-with the same id from another one.
+with the same id from another one. A public repository needs nothing else. A private one needs an optional access token
+(a fine-grained token with read-only Contents access to that repository is enough), stored encrypted and never shown
+again; see [Creating your own widget](../docs/create-your-own-widget.md#10-packaging-install-and-repositories).
 
 A widget's platform ids come from the installed OS packages. To add a new operating system, see
 [Creating an OS package](../docs/create-an-os-package.md).

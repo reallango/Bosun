@@ -8,8 +8,8 @@ describe('owned objects migration', () => {
   it('is the newest migration and the schema version the build expects', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(48);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(48);
-    expect(SCHEMA_VERSION).toBe(48);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(49);
+    expect(SCHEMA_VERSION).toBe(49);
   });
 
   it('creates the generic owned_objects table with the report columns', () => {

@@ -627,10 +627,14 @@ if it is ever found to have admin rights, API access is refused.
   Values are clamped to sane ranges, so a bad value cannot switch a limit off.
 
 **Widget packages with a declarative `spec`** (Settings → Widgets) render in Bosun without any code in the package.
-Packages can come from the built-in `reallango/Bosun` repository or from other public GitHub repositories you add
+Packages can come from the built-in `reallango/Bosun` repository or from other GitHub repositories you add
 (owner/name, a folder, and Stable/Dev branches); the list of repositories and the selected channel are under
-Settings → Widgets. Installing a package whose id is already installed from another repository asks for explicit
-confirmation, because the replacement runs different code. The spec format is documented in `widgets/README.md`:
+Settings → Widgets. A private repository takes an optional access token: a fine-grained token with read-only
+Contents access to just that repository is enough. It is stored encrypted with the master key, sent only to GitHub
+and only for that repository's requests, never returned by an API or shown again, and removed with the repository.
+A signed-in user with Full access sets, replaces or removes it; an API key cannot, and the MCP tools never carry it.
+Installing a package whose id is already installed from another repository asks for explicit confirmation, because
+the replacement runs different code. The spec format is documented in `widgets/README.md`:
 a list, table or text view over data from a poller section or a command, plus actions with strictly validated
 parameters. Each action names a permission the package declares and is also an API endpoint
 (`POST /api/servers/:id/widget-actions/:widgetType/:actionId`); `GET /api/openapi.json` describes every installed

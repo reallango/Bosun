@@ -91,6 +91,8 @@ export const AuditActions = {
   WIDGET_REPOSITORY_CREATE: 'widget_repository.create',
   WIDGET_REPOSITORY_IMPORT: 'widget_repository.import',
   WIDGET_REPOSITORY_DELETE: 'widget_repository.delete',
+  WIDGET_REPOSITORY_TOKEN_SET: 'widget_repository.token_set',
+  WIDGET_REPOSITORY_TOKEN_REMOVE: 'widget_repository.token_remove',
   WIDGET_CREDENTIAL: 'widget_credential.change',
   SECRET_CREATE: 'secret.create',
   SECRET_GENERATE: 'secret.generate',
