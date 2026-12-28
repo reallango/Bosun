@@ -859,11 +859,11 @@ an admin resets the password from Settings → Users.
 
 **Sign-in limits.** Five failed password sign-ins from one address in 15 minutes lock that
 address for 30 minutes; ten failures on one account in 15 minutes, from any address, block
-that account for up to 15 minutes. A browser that signed in successfully before carries a
-signed known-device cookie, so it can still sign in while its shared address is locked by
-other people. The cookie is not authentication, a password change or reset invalidates it,
-and its failures count towards the normal address and account limits, so it never raises
-the total guesses. See [docs/login-limits.md](docs/login-limits.md).
+that account for up to 15 minutes. A browser that completed a password sign-in before
+carries a signed known-device cookie, so it can still sign in while its shared address is
+locked by other people. The cookie is not authentication, a password change or reset
+invalidates it, and its failures count towards the normal address and account limits, so it
+never raises the total guesses. See [docs/login-limits.md](docs/login-limits.md).
 
 **Single sign-on (OIDC)** (Settings → Single sign-on, admins) signs people in with
 Cloudflare Access or another OpenID Connect provider. A person must already have a

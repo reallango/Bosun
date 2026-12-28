@@ -26,7 +26,8 @@ the same secret accepts it. The cookie is:
 
 - `HttpOnly`, `SameSite=strict` and `Secure` when `COOKIE_SECURE=true`, exactly like the
   session cookies;
-- valid for 90 days and renewed at every successful sign-in;
+- valid for 90 days and renewed at every successful password sign-in (after MFA when
+  the account has one);
 - kept across sign-out (it is not a session and never authenticates anything);
 - bound to the current password, so changing or resetting the password invalidates it. The
   password tag is an HMAC with a secret key, never a usable digest of the stored hash;
