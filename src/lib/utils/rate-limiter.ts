@@ -209,6 +209,36 @@ export function recordLoginAttempt(ip: string, username?: string): void {
 }
 
 /**
+ * Failed sign-ins for one known device (user id + device id), whatever the
+ * address. The cookie is proof of an earlier successful sign-in, so this
+ * bucket may be used while the address bucket is locked by other people. It
+ * never raises the totals: failures are also counted on the address and
+ * account buckets, so a device can spend at most its share of today's limits.
+ */
+export const deviceLoginRateLimit: RateLimitConfig = limitConfig(
+  { maxAttempts: 5, windowMs: 15 * 60 * 1000, lockoutMs: 30 * 60 * 1000 },
+  { maxAttempts: 100, windowMs: 15 * 60 * 1000, lockoutMs: 30 * 60 * 1000 },
+);
+const deviceLoginLimiter = new RateLimiter(deviceLoginRateLimit);
+
+function deviceLoginKey(userId: string, deviceId: string): string {
+  return `device:${userId}:${deviceId}`;
+}
+
+/** Reserve one attempt for a known device; the slot stays until settleDeviceLoginAttempt. */
+export function beginDeviceLoginAttempt(userId: string, deviceId: string): RateLimitResult {
+  return deviceLoginLimiter.begin(deviceLoginKey(userId, deviceId));
+}
+
+export function settleDeviceLoginAttempt(userId: string, deviceId: string, failed: boolean): void {
+  deviceLoginLimiter.settle(deviceLoginKey(userId, deviceId), failed);
+}
+
+export function checkDeviceLoginRateLimit(userId: string, deviceId: string): RateLimitResult {
+  return deviceLoginLimiter.check(deviceLoginKey(userId, deviceId));
+}
+
+/**
  * Reserve one login attempt on the address and, when given, the account. The
  * slots stay reserved until settleLoginAttempt, so a burst can never run more
  * password checks than maxAttempts.

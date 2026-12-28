@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 const h = vi.hoisted(() => ({
   users: new Map<string, Record<string, unknown>>(),
@@ -16,10 +16,7 @@ vi.mock('@/lib/auth/session', () => ({
     if (h.findError) throw h.findError;
     return h.users.get(username) ?? null;
   },
-  startSession: async () => new Response(JSON.stringify({ data: { user: { id: 'u1', username: 'alice', role: 'admin' } } }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  }),
+  startSession: async () => NextResponse.json({ data: { user: { id: 'u1', username: 'alice', role: 'admin' } } }),
 }));
 
 vi.mock('@/lib/auth/password', () => ({

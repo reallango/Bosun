@@ -6,7 +6,8 @@ A throwaway instance that runs automated suites spends its time in two limits:
   `src/lib/utils/rate-limiter.ts`), which also covers exec, power, transfers, API
   terminals and MCP actions;
 - the login limit, 5 attempts per address in 15 minutes with a 30-minute lockout, which
-  counts logins that are still being checked as well.
+  counts logins that are still being checked as well (and the separate 5-attempt
+  known-device bucket described in [login-limits.md](login-limits.md));
 
 For such an instance only, set:
 
@@ -29,6 +30,7 @@ When it is on, the web process logs one warning at startup:
 | Widget actions per user | 20 / minute | 1000 / minute |
 | Login attempts per address | 5 / 15 minutes, 30-minute lockout | 100 / 15 minutes, 30-minute lockout |
 | Login attempts per account | 10 / 15 minutes | 200 / 15 minutes |
+| Known-device attempts (user + device) | 5 / 15 minutes, 30-minute lockout | 100 / 15 minutes, 30-minute lockout |
 
 Every limit stays finite and nothing else changes: authentication, permissions, MFA, the
 audit log and the other limiters (SSH, OIDC, API key, MFA, password reset, WebSocket
