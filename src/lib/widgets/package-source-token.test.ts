@@ -149,3 +149,12 @@ describe('access token errors are helpful and free of secrets', () => {
     expect(err!.message).toContain('[redacted]');
   });
 });
+
+describe('a refusal when no token is set', () => {
+  it.each([401, 403])('does not blame a token for a %i', async status => {
+    const refused = async () => ({ ok: false, status, headers: { get: () => null }, text: async () => '' });
+    const { listRemotePackages } = await import('./package-source');
+    await expect(listRemotePackages('main', refused, { repo: 'example-org/widgets', path: 'widgets' }))
+      .rejects.toThrow(`GitHub answered ${status}`);
+  });
+});

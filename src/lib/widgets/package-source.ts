@@ -78,7 +78,7 @@ const TOKEN_REFUSED = 'GitHub refused the access token for this repository: it m
 const NOT_FOUND_WITH_TOKEN = 'Not found on GitHub. The repository, branch or folder does not exist, or the access token cannot see it.';
 
 function failure(status: number, token: string | null): SourceError {
-  if (status === 401 || status === 403) return new SourceError(TOKEN_REFUSED, 502);
+  if (token && (status === 401 || status === 403)) return new SourceError(TOKEN_REFUSED, 502);
   if (status === 404) return new SourceError(token ? NOT_FOUND_WITH_TOKEN : 'Not found on GitHub (is the folder on this branch?)', 404);
   return new SourceError(`GitHub answered ${status}`);
 }
