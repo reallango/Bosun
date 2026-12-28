@@ -1634,6 +1634,85 @@ exit 0`);
     expect(out('stack_remove.sh', { name: '../..', volumes: 'false' }).error).toMatch(/invalid stack name/);
   });
 
+  describe('stack lock', () => {
+    const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+    const lockDir = (n: string) => path.join(home, 'bosun-stacks', `.lock-${n}`);
+    /** Docker answers the probes before the lock and succeeds otherwise. */
+    const runStack = (file: string, params: Record<string, string>) => {
+      fake(`case "$1 $2" in "compose version") echo v2 ;; esac
+case "$1" in ps) exit 0 ;; esac
+exit 0`);
+      return out(file, params);
+    };
+    const beforeLock: [string, Record<string, string>][] = [
+      ['stack_deploy.sh', { name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n', env: '', repo: '-', branch: '-', file: '-', pull: 'false', allow_risky: 'false' }],
+      ['stack_action.sh', { name: 'demo', op: 'restart' }],
+      ['stack_remove.sh', { name: 'demo', volumes: 'false' }],
+    ];
+
+    it.skipIf(!hasSh)('an unusable stack folder is reported as such, not as another operation', () => {
+      // A regular file where the folder belongs makes mkdir fail for any user, root included.
+      for (const [file, params] of beforeLock) {
+        fs.rmSync(path.join(home, 'bosun-stacks'), { recursive: true, force: true });
+        fs.writeFileSync(path.join(home, 'bosun-stacks'), 'not a folder');
+        const r = runStack(file, params);
+        expect(r.error, file).toMatch(/cannot use the stack folder .*bosun-stacks: it is not writable by /);
+        expect(r.error, file).toContain('owner: ');
+        expect(r.error, file).toContain('fix its ownership or permissions');
+        expect(r.error, file).not.toMatch(/another operation is running/);
+      }
+    });
+
+    it.skipIf(!hasSh || isRoot)('a read-only stack folder is reported as not writable (skipped as root)', () => {
+      const dir = path.join(home, 'bosun-stacks');
+      fs.mkdirSync(dir, { mode: 0o500 });
+      try {
+        const r = runStack('stack_remove.sh', { name: 'demo', volumes: 'false' });
+        expect(r.error).toMatch(/cannot use the stack folder .*bosun-stacks: it is not writable by /);
+        expect(r.error).not.toMatch(/another operation is running/);
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    });
+
+    it.skipIf(!hasSh)('a lock that cannot be created reports mkdir\'s reason, not another operation', () => {
+      fs.mkdirSync(path.join(home, 'bosun-stacks'), { recursive: true });
+      const l = lockDir('demo');
+      fs.symlinkSync('/nonexistent-bosun-lock-target', l);
+      const old = new Date(Date.now() - 5 * 60 * 1000);
+      fs.lutimesSync(l, old, old);
+      const r = runStack('stack_remove.sh', { name: 'demo', volumes: 'false' });
+      expect(r.error).toMatch(/cannot create the lock for stack demo in .*bosun-stacks: \S/);
+      expect(r.error).not.toMatch(/another operation is running/);
+    });
+
+    it.skipIf(!hasSh)('a live lock still says another operation is running', () => {
+      seed('demo', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+      fs.mkdirSync(lockDir('demo'), { recursive: true });
+      fs.writeFileSync(path.join(lockDir('demo'), 'pid'), String(process.pid));
+      const r = runStack('stack_remove.sh', { name: 'demo', volumes: 'false' });
+      expect(r.error).toMatch(/another operation is running on the stack demo/);
+      expect(fs.existsSync(stackDir('demo'))).toBe(true);
+    });
+
+    it.skipIf(!hasSh)('a lock left by a dead process is taken over', () => {
+      seed('demo', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+      const dead = spawnSync('sh', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim();
+      fs.mkdirSync(lockDir('demo'), { recursive: true });
+      fs.writeFileSync(path.join(lockDir('demo'), 'pid'), dead);
+      const r = runStack('stack_remove.sh', { name: 'demo', volumes: 'false' });
+      expect(r.error).toBeNull();
+      expect(r.done).toBe('removed stack demo');
+      expect(fs.existsSync(lockDir('demo'))).toBe(false);
+    });
+
+    it('the lock text is the same in deploy, action and remove', () => {
+      const block = (f: string) => /# >>> stack lock[\s\S]*# <<< stack lock/.exec(script(f))![0];
+      const first = block('stack_deploy.sh');
+      for (const f of ['stack_action.sh', 'stack_remove.sh']) expect(block(f), f).toBe(first);
+    });
+  });
+
   describe('overrides (svc.<service>.<key>=value lines)', () => {
     /** compose answers `version --short` with `ver`, and prints `cfg` for config. */
     const ovFake = (cfg: string, ver = '2.29.1', declaredNetworks = 'backend\n') => {
