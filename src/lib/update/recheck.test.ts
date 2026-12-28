@@ -67,26 +67,39 @@ describe('the request marker every node watches', () => {
 });
 
 describe('this node looking again now', () => {
-  it('forgets the remembered miss and records itself', async () => {
+  it('forgets the remembered miss, records itself, and signs in afresh', async () => {
     await runLocalRecheck();
     expect(h.forget).toHaveBeenCalledTimes(1);
     expect(h.record).toHaveBeenCalledTimes(1);
+    expect(h.record).toHaveBeenCalledWith({ fresh: true, queue: true });
   });
 
-  it('keeps one lookup at a time: a second click shares the one in progress', async () => {
-    let release!: () => void;
-    h.record.mockImplementationOnce(() => new Promise(resolve => {
-      release = () => resolve({ server_id: 's1', container_id: 'c1', commit: 'abcdef1', at: 'later' });
-    }));
+  it('a click during a lookup runs one more after it; further clicks share that queued lookup', async () => {
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    h.record
+      .mockImplementationOnce(() => new Promise(resolve => {
+        releaseFirst = () => resolve({ server_id: 's1', container_id: 'c1', commit: 'abcdef1', at: 'old' });
+      }))
+      .mockImplementationOnce(() => new Promise(resolve => {
+        releaseSecond = () => resolve({ server_id: 's2', container_id: 'c2', commit: 'abcdef1', at: 'new' });
+      }));
     const first = runLocalRecheck();
     const second = runLocalRecheck();
+    const third = runLocalRecheck();
     expect(h.record).toHaveBeenCalledTimes(1);
-    release();
-    const [a, b] = await Promise.all([first, second]);
-    expect(a).toBe(b);
-    expect(h.record).toHaveBeenCalledTimes(1);
-    // Once it finished, a later click looks again.
-    await runLocalRecheck();
+    expect(third).toBe(second);
+    releaseFirst();
+    const a = await first;
+    while (h.record.mock.calls.length < 2) await new Promise(resolve => setTimeout(resolve, 0));
     expect(h.record).toHaveBeenCalledTimes(2);
+    releaseSecond();
+    const b = await second;
+    expect(a.server_id).toBe('s1');
+    expect(b.server_id).toBe('s2');
+    expect(h.record).toHaveBeenCalledTimes(2);
+    // Once the queued lookup finished, a later click looks again.
+    await runLocalRecheck();
+    expect(h.record).toHaveBeenCalledTimes(3);
   });
 });

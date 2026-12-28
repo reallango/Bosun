@@ -16,11 +16,14 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { getConfig, setConfig } from '@/lib/db/migrations';
 import { logAudit } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
-import { nodeName } from '@/lib/network/node-host';
+import { nodeName, ownContainerIds } from '@/lib/network/node-host';
 import { describeHostMiss } from '@/lib/network/node-host-reason';
 import { imageRevision } from './registry';
-import { SELF_HEALTH_PORT, inspectBosunContainer, removeBosunBackup, replaceBosunContainer, restoreBosunContainer } from './self-container';
-import { health, listNodes, configuredWebPort, recordSelf, webAddress, type NodeStatus } from './nodes';
+import {
+  SELF_HEALTH_PORT, inspectBosunContainer, removeBosunBackup, replaceBosunContainer, restoreBosunContainer,
+  selfContainerSettled, type SelfContainerSettled,
+} from './self-container';
+import { health, listNodes, configuredWebPort, recordSelf, selfRecord, webAddress, type NodeStatus } from './nodes';
 import { bosunVersion, commitTag } from './version';
 import { UpdateError } from './errors';
 import { previousCommit, rollbackImageProblem, rollbackTarget, rolloutRunning, sameCommit, usableCommit, type RolloutKind } from './rollback';
@@ -438,26 +441,79 @@ async function finish(r: Rollout): Promise<void> {
 
 /** How often the restarted process checks whether it may close its own restart. */
 export const SELF_FINISH_POLL_MS = 3_000;
-/** How long it keeps polling; after that the 60 s tick closes the record. */
+/** The fast watch window; after it the process keeps checking at a slower pace until the record is closed or failed. */
 export const SELF_FINISH_WATCH_MS = 4 * 60_000;
+/** The slower pace after the fast window, so a node that becomes healthy late still closes without waiting for the 30-minute tick. */
+export const SELF_FINISH_SLOW_MS = 30_000;
+/** The host check is slower than the local health check; one read-only SSH command at most this often. */
+export const SELF_SETTLE_POLL_MS = 10_000;
 
 /** What this node must see in itself before it may close the record for its own restart. */
-export interface SelfFinishState { healthy: boolean; commit: string | null; leader: boolean; reachable: boolean }
+export interface SelfFinishState {
+  healthy: boolean;
+  commit: string | null;
+  leader: boolean;
+  reachable: boolean;
+  /** Whether the host script finished: the running container is this one and its `-bosun-prev` backup is gone. */
+  settled: SelfContainerSettled;
+}
 
 /**
  * The host script (`replaceScript` in self-container.ts) accepts the new container once Docker reports it healthy and
- * its own /api/health answers with the target commit. It does not look at the database, so this asks for more: the
- * node's health answer is healthy, it runs the target commit, the database has a leader and this node is reachable in
- * the cluster. Anything the script accepts but this does not is still waiting, never `done`.
+ * its own /api/health answers with the target commit, then removes the `-bosun-prev` backup. Its Docker health check
+ * has a 30 s interval and a 60 s start period, so our own /api/health can be good long before the script is done.
+ * Closing earlier would let another node start a second replacement on the same container while the first script can
+ * still restore the old one. This asks for the node's health, the target commit, a database leader, cluster
+ * membership, and that the script's backup is gone. Anything the script accepts but this does not is waiting, never
+ * `done`.
  */
-export function selfFinishReady(s: SelfFinishState, target: string): boolean {
-  return s.healthy && !!s.commit && sameCommit(s.commit, target) && s.leader && s.reachable;
+export function selfFinishReady(
+  s: SelfFinishState, target: string, opts: { allowUnknownSettled?: boolean } = {},
+): boolean {
+  if (!(s.healthy && !!s.commit && sameCommit(s.commit, target) && s.leader && s.reachable)) return false;
+  if (s.settled === 'ready') return true;
+  if (s.settled === 'waiting') return false;
+  // The host could not be read (SSH failed, server unknown). The fast watcher never closes on that; the 60 s fallback
+  // keeps its previous behaviour, so an unreachable server does not leave the record running forever.
+  return opts.allowUnknownSettled === true;
 }
 
-/** This node's own health answer, whether the database has a leader, and whether the cluster sees this node. */
-export async function selfFinishState(): Promise<SelfFinishState> {
-  // The same address the host script's health check uses (HEALTH_JS), so a record is never closed for a node the
-  // script is about to restore.
+const sameContainer = (a: string, b: string) =>
+  a.length >= 12 && b.length >= 12 && (a.startsWith(b.slice(0, 12)) || b.startsWith(a.slice(0, 12)));
+
+let settledCache: { key: string; at: number; value: SelfContainerSettled } | null = null;
+let settledInFlight: { key: string; promise: Promise<SelfContainerSettled> } | null = null;
+
+/** Forget the cached host answer (a new rollout has a new key anyway; tests use this too). */
+export function resetSelfFinishCache(): void {
+  settledCache = null;
+  settledInFlight = null;
+}
+
+/** This node's own host state, at most once per SELF_SETTLE_POLL_MS and never with two probes overlapping. */
+async function selfSettled(r: Rollout): Promise<SelfContainerSettled> {
+  const key = rolloutFinishKey(r);
+  if (settledCache?.key === key && Date.now() - settledCache.at < SELF_SETTLE_POLL_MS) return settledCache.value;
+  if (settledInFlight?.key === key) return settledInFlight.promise;
+  const promise = (async () => {
+    const rec = await selfRecord().catch(() => null);
+    const ids = ownContainerIds();
+    if (!rec?.server_id || !rec.container_id || !ids.some(id => sameContainer(rec.container_id!, id))) return 'unknown';
+    return await selfContainerSettled(rec.server_id, rec.container_id);
+  })().then(value => {
+    settledCache = { key, at: Date.now(), value };
+    return value;
+  });
+  settledInFlight = { key, promise };
+  promise.finally(() => {
+    if (settledInFlight?.promise === promise) settledInFlight = null;
+  }).catch(() => undefined);
+  return promise;
+}
+
+/** This node's own health answer, whether the database has a leader, whether the cluster sees this node, and whether the host script finished. */
+export async function selfFinishState(r: Rollout): Promise<SelfFinishState> {
+  // The same address the host script's health check uses (HEALTH_JS).
   const web = `http://127.0.0.1:${SELF_HEALTH_PORT}`;
   const [h, leader, nodes] = await Promise.all([
     health(web),
@@ -465,7 +521,11 @@ export async function selfFinishState(): Promise<SelfFinishState> {
     rqlite.getNodes().catch(() => []),
   ]);
   const me = nodeName();
-  return { healthy: h.healthy, commit: h.commit, leader, reachable: nodes.some(n => n.id === me && n.reachable) };
+  const base = { healthy: h.healthy, commit: h.commit, leader, reachable: nodes.some(n => n.id === me && n.reachable) };
+  if (!(base.healthy && !!base.commit && sameCommit(base.commit, r.target) && base.leader && base.reachable)) {
+    return { ...base, settled: 'unknown' };
+  }
+  return { ...base, settled: await selfSettled(r) };
 }
 
 export type SelfFinishOutcome = 'none' | 'waiting' | 'done' | 'failed';
@@ -488,9 +548,12 @@ async function finishOnce(r: Rollout): Promise<void> {
 
 /**
  * If this node was the last step of a running update and now runs the target, close the record. Returns `waiting`
- * while its own state does not yet satisfy the host script's health condition (plus a leader and cluster membership).
+ * while its own state does not yet satisfy the host script's health condition (plus a leader, cluster membership and
+ * the host script's own `-bosun-prev` cleanup).
  */
-export async function finishRolloutOnStart(opts: { requireHealthy?: boolean } = {}): Promise<SelfFinishOutcome> {
+export async function finishRolloutOnStart(
+  opts: { requireHealthy?: boolean; allowUnknownSettled?: boolean } = {},
+): Promise<SelfFinishOutcome> {
   const r = await getRollout();
   if (!r || r.status !== 'running') return 'none';
   const me = nodeName();
@@ -519,8 +582,10 @@ export async function finishRolloutOnStart(opts: { requireHealthy?: boolean } = 
     return 'failed';
   }
   if (opts.requireHealthy !== false) {
-    const state = await selfFinishState().catch(() => ({ healthy: false, commit: null, leader: false, reachable: false }));
-    if (!selfFinishReady(state, r.target)) return 'waiting';
+    const state = await selfFinishState(r).catch((): SelfFinishState => ({
+      healthy: false, commit: null, leader: false, reachable: false, settled: 'unknown',
+    }));
+    if (!selfFinishReady(state, r.target, { allowUnknownSettled: opts.allowUnknownSettled !== false })) return 'waiting';
   }
   step.status = 'done';
   await finishOnce(r);
@@ -528,17 +593,35 @@ export async function finishRolloutOnStart(opts: { requireHealthy?: boolean } = 
 }
 
 /**
- * Poll this node's own state for a bounded time after it restarted itself, so the record closes about as soon as the
- * host script would accept the new container instead of a minute later. The 60 s tick stays as the fallback.
+ * Poll this node's own state after it restarted itself, so the record closes as soon as the host script has finished
+ * instead of a minute later. The fast poll runs for the watch window; after that it keeps checking at a slower pace
+ * until the record is done or failed, so a node that becomes healthy late is not left until the 30-minute tick.
  */
-export async function watchSelfFinish(opts: { windowMs?: number; intervalMs?: number } = {}): Promise<SelfFinishOutcome> {
-  const until = Date.now() + (opts.windowMs ?? SELF_FINISH_WATCH_MS);
+export async function watchSelfFinish(
+  opts: { windowMs?: number; intervalMs?: number; slowIntervalMs?: number; noneGraceMs?: number } = {},
+): Promise<SelfFinishOutcome> {
+  const startedAt = Date.now();
+  const until = startedAt + (opts.windowMs ?? SELF_FINISH_WATCH_MS);
   const interval = opts.intervalMs ?? SELF_FINISH_POLL_MS;
+  const slow = opts.slowIntervalMs ?? SELF_FINISH_SLOW_MS;
+  const noneGrace = opts.noneGraceMs ?? 60_000;
+  let warned = false;
   for (;;) {
-    const outcome = await finishRolloutOnStart({ requireHealthy: true });
+    let outcome: SelfFinishOutcome = 'waiting';
+    try {
+      outcome = await finishRolloutOnStart({ requireHealthy: true, allowUnknownSettled: false });
+    } catch (err) {
+      // The database has no leader for a moment after the restart: that is normal, not the end of the watch.
+      if (!warned) {
+        console.warn('[update] could not check this node\'s restart yet:', err instanceof Error ? err.message : err);
+        warned = true;
+      }
+    }
+    // getRollout() cannot tell "no rollout" from "the database did not answer yet", so give a fresh process a short
+    // grace period before deciding there is nothing to close.
+    if (outcome === 'none' && Date.now() - startedAt < noneGrace) outcome = 'waiting';
     if (outcome !== 'waiting') return outcome;
-    if (Date.now() >= until) return 'waiting';
-    await new Promise<void>(resolve => setTimeout(resolve, interval));
+    await new Promise<void>(resolve => setTimeout(resolve, Date.now() >= until ? slow : interval));
   }
 }
 
@@ -576,8 +659,8 @@ export function startUpdateTasks(): void {
     }
   };
   setTimeout(() => void record(0), 5_000);
-  // A restarted node closes its own step within a few seconds of really healthy, not a minute later; the 60 s tick
-  // below stays as the fallback (for example when this process needed the whole watch window to get a leader).
+  // A restarted node closes its own step once the host script has finished (not just when its own /api/health is
+  // good), and keeps checking slowly after the fast window; the 60 s tick below stays as the fallback.
   setTimeout(() => void watchSelfFinish().catch(err => console.warn('[update] watching this node\'s restart failed:', err instanceof Error ? err.message : err)), 5_000);
   setTimeout(tick, 60_000);
   g.__bosunUpdateTimer = setInterval(tick, 30 * 60_000);

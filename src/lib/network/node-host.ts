@@ -55,10 +55,20 @@ export function matchInspectOutput(ids: string[], stdout: string): boolean {
 
 const g = globalThis as unknown as {
   __bosunNodeHost?: { at: number; serverId: string | null; reason: HostMissReason | null };
-  __bosunNodeHostLookup?: Promise<HostLookup>;
+  __bosunNodeHostQueue?: { running?: Promise<HostLookup>; queued?: Promise<HostLookup> };
 };
 const FOUND_TTL_MS = 10 * 60 * 1000;
 const MISS_TTL_MS = 2 * 60 * 1000;
+
+export interface HostLookupOptions {
+  /** A new SSH sign-in for every probe (a re-check after a group change must not reuse an old session). */
+  fresh?: boolean;
+  /**
+   * When a lookup is already running, run one more after it and return that answer instead of sharing the old one.
+   * Further callers share the one queued lookup, so repeated clicks cannot pile up SSH probes.
+   */
+  queue?: boolean;
+}
 
 /** What one server answered about our container. */
 type HostProbe = 'found' | 'asked' | 'no_docker' | 'no_access' | 'unreachable';
@@ -80,9 +90,9 @@ docker ps 2>&1 >/dev/null | grep -qi 'permission denied' && exit 4
 exit 5`;
 }
 
-async function probeServer(serverId: string, short: string, ids: string[]): Promise<HostProbe> {
+async function probeServer(serverId: string, short: string, ids: string[], fresh = false): Promise<HostProbe> {
   try {
-    const out = await runOnServerId(serverId, probeCommand(short), { timeoutMs: 8000 });
+    const out = await runOnServerId(serverId, probeCommand(short), { timeoutMs: 8000, fresh });
     if (out.exitCode === 0) return matchInspectOutput(ids, out.stdout) ? 'found' : 'asked';
     if (out.exitCode === 2 || out.exitCode === 5) return 'asked';
     if (out.exitCode === 3) return 'no_docker';
@@ -113,20 +123,35 @@ async function candidateServers(): Promise<{ id: string; name: string }[]> {
  * stored. The answer is remembered for 10 minutes (2 when nothing was found), since a container rarely moves.
  * A miss also remembers why, so Settings → Updates can tell the user what to do about it.
  */
-export async function findNodeHost(ids: string[]): Promise<HostLookup> {
+export async function findNodeHost(ids: string[], opts: HostLookupOptions = {}): Promise<HostLookup> {
   const hit = g.__bosunNodeHost;
   if (hit && Date.now() - hit.at < (hit.serverId ? FOUND_TTL_MS : MISS_TTL_MS)) {
     return { serverId: hit.serverId, reason: hit.reason };
   }
   // One lookup at a time per node: repeated "Check again" clicks, or a boot check racing the update tasks, share it
-  // instead of piling SSH probes onto every server.
-  if (g.__bosunNodeHostLookup) return g.__bosunNodeHostLookup;
-  const lookup = lookupNodeHost(ids).finally(() => { g.__bosunNodeHostLookup = undefined; });
-  g.__bosunNodeHostLookup = lookup;
-  return lookup;
+  // instead of piling SSH probes onto every server. A click that arrives during a lookup asks for one more after it,
+  // because the running lookup may have signed in before the change the click was meant to pick up.
+  const state = g.__bosunNodeHostQueue ??= {};
+  if (!state.running) {
+    const lookup = lookupNodeHost(ids, opts).finally(() => { if (state.running === lookup) state.running = undefined; });
+    state.running = lookup;
+    return lookup;
+  }
+  if (!opts.queue) return state.running;
+  if (state.queued) return state.queued;
+  const queued = state.running.catch(() => undefined).then(() => {
+    const lookup = lookupNodeHost(ids, opts).finally(() => {
+      if (state.running === lookup) state.running = undefined;
+      if (state.queued === queued) state.queued = undefined;
+    });
+    state.running = lookup;
+    return lookup;
+  });
+  state.queued = queued;
+  return queued;
 }
 
-async function lookupNodeHost(ids: string[]): Promise<HostLookup> {
+async function lookupNodeHost(ids: string[], opts: HostLookupOptions = {}): Promise<HostLookup> {
   const short = ids.map(id => id.slice(0, 12)).find(s => /^[0-9a-f]{12}$/.test(s));
   let found: string | null = null;
   const miss: HostMissReason = {};
@@ -146,7 +171,7 @@ async function lookupNodeHost(ids: string[]): Promise<HostLookup> {
     // A few at a time, so a large fleet is not asked all at once.
     for (let i = 0; i < candidates.length && !found; i += 6) {
       const batch = candidates.slice(i, i + 6);
-      const results = await Promise.all(batch.map(async c => ({ c, probe: await probeServer(c.id, short, ids) })));
+      const results = await Promise.all(batch.map(async c => ({ c, probe: await probeServer(c.id, short, ids, opts.fresh) })));
       for (const { c, probe } of results) {
         if (probe === 'found') { found ??= c.id; continue; }
         if (probe === 'asked') miss.asked = (miss.asked ?? 0) + 1;
@@ -170,11 +195,11 @@ export function forgetDetectedNodeHost(): void {
  * The managed server this Bosun node's container runs on, and why when it found none.
  * The managed servers are asked directly (nothing depends on a widget or on what the poller has stored).
  */
-export async function detectNodeHostWithReason(): Promise<HostLookup> {
+export async function detectNodeHostWithReason(opts: HostLookupOptions = {}): Promise<HostLookup> {
   const ids = ownContainerIds();
   // Not in a container: there is no host to find, and self-update cannot replace a container that is not there.
   if (!ids.length) return { serverId: null, reason: { no_container: true } };
-  return await findNodeHost(ids);
+  return await findNodeHost(ids, opts);
 }
 
 /**

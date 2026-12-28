@@ -295,6 +295,48 @@ function summarize(raw: Record<string, unknown>): InspectedBosunContainer {
   };
 }
 
+export type SelfContainerSettled = 'ready' | 'waiting' | 'unknown';
+
+/**
+ * One read-only command that answers whether the host script has finished with this node's container: the container
+ * is running and the stopped `-bosun-prev` backup is gone. Exit 0 prints its id; 4 = not running; 5 = backup still
+ * there; 3 = the container could not be read. The same docker-or-sudo prelude as the replace/restore scripts is used.
+ */
+export function settleCommand(containerId: string): string {
+  return `${DOCKER}
+cur=$($D inspect --type container --format '{{.Name}}|{{.State.Running}}|{{.Id}}' ${shq(containerId)} 2>/dev/null) || exit 3
+name=$(printf '%s' "$cur" | cut -d'|' -f1 | cut -c2-)
+running=$(printf '%s' "$cur" | cut -d'|' -f2)
+id=$(printf '%s' "$cur" | cut -d'|' -f3)
+[ "$running" = true ] || exit 4
+[ -n "$name" ] && [ -n "$id" ] || exit 3
+$D inspect --type container --format '{{.Id}}' "$name-bosun-prev" >/dev/null 2>&1 && exit 5
+printf '%s\\n' "$id"
+`;
+}
+
+const fullId = (id: string) => /^[0-9a-f]{64}$/.test(id);
+
+/** Whether `full` is the same container as `id` (either may be the 12-character short form). */
+function sameContainer(id: string, full: string): boolean {
+  return fullId(full) && /^[0-9a-f]{12,64}$/.test(id) && full.startsWith(id.slice(0, 12));
+}
+
+/**
+ * Ask this node's server whether the host script finished successfully. `unknown` (SSH failed, server/container not
+ * known) must not close an update early; the 60 s fallback decides then, as it did before this check existed.
+ */
+export async function selfContainerSettled(serverId: string, containerId: string): Promise<SelfContainerSettled> {
+  try {
+    const r = await runOnServerId(serverId, settleCommand(containerId), { timeoutMs: 10_000 });
+    if (r.exitCode === 0) return sameContainer(containerId, r.stdout.trim().split(/\s+/)[0] || '') ? 'ready' : 'unknown';
+    if (r.exitCode === 4 || r.exitCode === 5) return 'waiting';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 /** Read a container's settings from its server, over SSH. */
 export async function inspectBosunContainer(serverId: string, containerId: string): Promise<InspectedBosunContainer> {
   const r = await runOnServerId(serverId, `${DOCKER}$D inspect --type container --format '{{json .}}' ${shq(containerId)}`, { timeoutMs: 30_000 });

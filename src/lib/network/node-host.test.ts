@@ -18,17 +18,17 @@ vi.mock('@/lib/db/rqlite-client', () => ({
   },
 }));
 
-interface SshCall { serverId: string; command: string; timeoutMs: number | undefined }
+interface SshCall { serverId: string; command: string; timeoutMs: number | undefined; fresh: boolean | undefined }
 interface ExecResult { exitCode: number; stdout: string; stderr: string }
 const ssh = vi.hoisted(() => ({
   calls: [] as SshCall[],
-  run: null as null | ((serverId: string, command: string) => Promise<ExecResult>),
+  run: null as null | ((serverId: string, command: string, opts: { fresh?: boolean }) => Promise<ExecResult>),
 }));
 vi.mock('@/lib/ssh/connection-pool', () => ({
-  runOnServerId: async (serverId: string, command: string, opts: { timeoutMs?: number } = {}) => {
-    ssh.calls.push({ serverId, command, timeoutMs: opts.timeoutMs });
+  runOnServerId: async (serverId: string, command: string, opts: { timeoutMs?: number; fresh?: boolean } = {}) => {
+    ssh.calls.push({ serverId, command, timeoutMs: opts.timeoutMs, fresh: opts.fresh });
     if (!ssh.run) throw new Error('SSH connection lost');
-    return { ...(await ssh.run(serverId, command)), platform: 'linux' };
+    return { ...(await ssh.run(serverId, command, opts)), platform: 'linux' };
   },
 }));
 
@@ -142,7 +142,7 @@ describe('finding the server this container runs on', () => {
     const realRun = ssh.run!;
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
-    ssh.run = async (serverId, command) => { await held; return realRun(serverId, command); };
+    ssh.run = async (serverId, command) => { await held; return realRun(serverId, command, {}); };
     const first = findNodeHost([FULL]);
     const second = findNodeHost([FULL]);
     while (ssh.calls.length === 0) await new Promise(resolve => setTimeout(resolve, 1));
@@ -151,6 +151,49 @@ describe('finding the server this container runs on', () => {
     expect(await first).toEqual({ serverId: 's1', reason: null });
     expect(await second).toEqual({ serverId: 's1', reason: null });
     expect(ssh.calls).toHaveLength(1);
+  });
+
+  it.skipIf(!hasSh)('runs one more lookup after the one in progress when a re-check asks, and shares that one', async () => {
+    const { forgetDetectedNodeHost, findNodeHost } = await import('./node-host');
+    forgetDetectedNodeHost();
+    db.rows = [server('s1', 'node0')];
+    fakeServer('s1', 'ok');
+    const realRun = ssh.run!;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let calls = 0;
+    ssh.run = async (serverId, command, opts) => {
+      calls += 1;
+      if (calls === 1) await held;
+      return realRun(serverId, command, opts);
+    };
+    const first = findNodeHost([FULL]);
+    while (ssh.calls.length === 0) await new Promise(resolve => setTimeout(resolve, 1));
+    const second = findNodeHost([FULL], { queue: true });
+    const third = findNodeHost([FULL], { queue: true });
+    release();
+    expect(await first).toEqual({ serverId: 's1', reason: null });
+    expect(await second).toEqual({ serverId: 's1', reason: null });
+    expect(await third).toEqual({ serverId: 's1', reason: null });
+    // One lookup was in progress, one was queued; the third click shared the queued one.
+    expect(ssh.calls).toHaveLength(2);
+  });
+
+  it.skipIf(!hasSh)('a fresh re-check sees a group fix that the old sign-in did not', async () => {
+    const { forgetDetectedNodeHost, findNodeHost } = await import('./node-host');
+    forgetDetectedNodeHost();
+    db.rows = [server('s1', 'node0')];
+    fakeServer('s1', 'ok');
+    let fixed = false;
+    ssh.run = async (_serverId, _command, opts) => {
+      if (opts?.fresh && fixed) return { exitCode: 0, stdout: `${FULL}\n`, stderr: '' };
+      return { exitCode: 4, stdout: '', stderr: 'permission denied' };
+    };
+    expect(await findNodeHost([FULL])).toEqual({ serverId: null, reason: { no_access: ['node0'] } });
+    forgetDetectedNodeHost();
+    fixed = true;
+    expect(await findNodeHost([FULL], { fresh: true })).toEqual({ serverId: 's1', reason: null });
+    expect(ssh.calls[1].fresh).toBe(true);
   });
 
   it.skipIf(!hasSh)('finds the host when only sudo may use Docker (the update would work there)', async () => {

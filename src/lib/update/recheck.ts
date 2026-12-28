@@ -30,7 +30,7 @@ export interface RecheckWatcher {
 
 const g = globalThis as unknown as {
   __bosunRecheck?: { timer: NodeJS.Timeout; watcher: RecheckWatcher };
-  __bosunRecheckRunning?: Promise<NodeRecord>;
+  __bosunRecheckQueue?: { running?: Promise<NodeRecord>; queued?: Promise<NodeRecord> };
 };
 
 /** Write the marker every node watches for. Returns it so the page knows when the request started. */
@@ -43,17 +43,32 @@ export async function writeRecheckRequest(by: string): Promise<RecheckRequest> {
 }
 
 /**
- * Look again on this node, now. One lookup at a time: repeated clicks (and the instrumentation bundle, which has its own
- * module state) share the lookup already in progress.
+ * Look again on this node, now. One lookup at a time: a click that arrives during a lookup queues one more after it,
+ * because the running lookup may have signed in before the change the click was meant to pick up. Further clicks share
+ * that queued lookup, so they cannot pile up SSH probes. The probes use a new SSH sign-in (see HostLookupOptions.fresh).
  */
 export function runLocalRecheck(): Promise<NodeRecord> {
-  if (g.__bosunRecheckRunning) return g.__bosunRecheckRunning;
-  const lookup = (async () => {
+  const state = g.__bosunRecheckQueue ??= {};
+  const lookup = async () => {
     forgetDetectedNodeHost();
-    return await recordSelf();
-  })().finally(() => { if (g.__bosunRecheckRunning === lookup) g.__bosunRecheckRunning = undefined; });
-  g.__bosunRecheckRunning = lookup;
-  return lookup;
+    return await recordSelf({ fresh: true, queue: true });
+  };
+  if (!state.running) {
+    const first = lookup().finally(() => { if (state.running === first) state.running = undefined; });
+    state.running = first;
+    return first;
+  }
+  if (state.queued) return state.queued;
+  const queued = state.running.catch(() => undefined).then(() => {
+    const next = lookup().finally(() => {
+      if (state.running === next) state.running = undefined;
+      if (state.queued === queued) state.queued = undefined;
+    });
+    state.running = next;
+    return next;
+  });
+  state.queued = queued;
+  return queued;
 }
 
 /**
