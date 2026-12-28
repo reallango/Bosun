@@ -55,7 +55,7 @@ export interface ReplaceResult {
   detached: boolean;
 }
 
-const DEFAULT_SELF_HEALTH_SEC = 240;
+export const DEFAULT_SELF_HEALTH_SEC = 240;
 
 /**
  * Run inside the new container: exits 0 when Bosun answers healthy on the expected commit (BOSUN_EXPECT_COMMIT).
@@ -296,11 +296,21 @@ function summarize(raw: Record<string, unknown>): InspectedBosunContainer {
 }
 
 export type SelfContainerSettled = 'ready' | 'waiting' | 'unknown';
+export type SelfBackupState = 'none' | 'running' | 'stopped' | 'unknown';
+
+export interface SelfContainerState {
+  settled: SelfContainerSettled;
+  /** The `-bosun-prev` container: absent, running, or stopped and left behind. */
+  backup: SelfBackupState;
+  /** This node's container name, when the host could read it. */
+  name?: string;
+}
 
 /**
  * One read-only command that answers whether the host script has finished with this node's container: the container
- * is running and the stopped `-bosun-prev` backup is gone. Exit 0 prints its id; 4 = not running; 5 = backup still
- * there; 3 = the container could not be read. The same docker-or-sudo prelude as the replace/restore scripts is used.
+ * is running and the `-bosun-prev` backup is gone. Exit 0 prints `id|name`; 4 = this container is not running;
+ * 5 = backup is running; 6 = backup is stopped and was left behind; 3 = the host could not be read. The same
+ * docker-or-sudo prelude as the replace/restore scripts is used.
  */
 export function settleCommand(containerId: string): string {
   return `${DOCKER}
@@ -310,8 +320,13 @@ running=$(printf '%s' "$cur" | cut -d'|' -f2)
 id=$(printf '%s' "$cur" | cut -d'|' -f3)
 [ "$running" = true ] || exit 4
 [ -n "$name" ] && [ -n "$id" ] || exit 3
-$D inspect --type container --format '{{.Id}}' "$name-bosun-prev" >/dev/null 2>&1 && exit 5
-printf '%s\\n' "$id"
+b=$($D inspect --type container --format '{{.State.Running}}' "$name-bosun-prev" 2>/dev/null) || b=''
+if [ -z "$b" ]; then printf '%s|%s\\n' "$id" "$name"; exit 0; fi
+case "$b" in
+  true) printf '%s|%s\\n' "$id" "$name"; exit 5 ;;
+  false) printf '%s|%s\\n' "$id" "$name"; exit 6 ;;
+  *) exit 3 ;;
+esac
 `;
 }
 
@@ -326,14 +341,21 @@ function sameContainer(id: string, full: string): boolean {
  * Ask this node's server whether the host script finished successfully. `unknown` (SSH failed, server/container not
  * known) must not close an update early; the 60 s fallback decides then, as it did before this check existed.
  */
-export async function selfContainerSettled(serverId: string, containerId: string): Promise<SelfContainerSettled> {
+export async function selfContainerSettled(serverId: string, containerId: string): Promise<SelfContainerState> {
+  const unknown: SelfContainerState = { settled: 'unknown', backup: 'unknown' };
   try {
     const r = await runOnServerId(serverId, settleCommand(containerId), { timeoutMs: 10_000 });
-    if (r.exitCode === 0) return sameContainer(containerId, r.stdout.trim().split(/\s+/)[0] || '') ? 'ready' : 'unknown';
-    if (r.exitCode === 4 || r.exitCode === 5) return 'waiting';
-    return 'unknown';
+    const [id, name] = r.stdout.trim().split('|');
+    const known = { name: name || undefined };
+    if (r.exitCode === 0) {
+      return sameContainer(containerId, id || '') ? { settled: 'ready', backup: 'none', ...known } : unknown;
+    }
+    if (r.exitCode === 4) return { settled: 'waiting', backup: 'unknown' };
+    if (r.exitCode === 5) return { settled: 'waiting', backup: 'running', ...known };
+    if (r.exitCode === 6) return { settled: 'waiting', backup: 'stopped', ...known };
+    return unknown;
   } catch {
-    return 'unknown';
+    return unknown;
   }
 }
 

@@ -415,11 +415,11 @@ describe('watching a node that another node replaced', () => {
 
 
 describe('checking whether the host script finished', () => {
-  const inspect = (body: string, backup = false) => fakeDocker(`case "$1" in
+  const inspect = (body: string, backup: 'none' | 'running' | 'stopped' = 'none') => fakeDocker(`case "$1" in
     inspect)
       case "$5" in
         '{{.Name}}|{{.State.Running}}|{{.Id}}') ${body} ;;
-        '{{.Id}}') [ "$6" = "bosun-bosun-prev" ] && exit ${backup ? 0 : 1}; exit 1 ;;
+        '{{.State.Running}}') [ "$6" = "bosun-bosun-prev" ] || exit 1; ${backup === 'none' ? 'exit 1' : `echo ${backup === 'running' ? 'true' : 'false'}`} ;;
       esac ;;
   esac`);
 
@@ -427,11 +427,18 @@ describe('checking whether the host script finished', () => {
     inspect(`echo "/bosun|true|${SELF_FULL}"`);
     const r = run(settleCommand(SELF_FULL));
     expect(r.status).toBe(0);
-    expect(r.stdout.trim()).toBe(SELF_FULL);
+    expect(r.stdout.trim()).toBe(`${SELF_FULL}|bosun`);
   });
 
   it.skipIf(!hasSh)('is waiting while the stopped backup still exists', () => {
-    inspect(`echo "/bosun|true|${SELF_FULL}"`, true);
+    inspect(`echo "/bosun|true|${SELF_FULL}"`, 'stopped');
+    const r = run(settleCommand(SELF_FULL));
+    expect(r.status).toBe(6);
+    expect(r.stdout.trim()).toBe(`${SELF_FULL}|bosun`);
+  });
+
+  it.skipIf(!hasSh)('is waiting while the backup is running', () => {
+    inspect(`echo "/bosun|true|${SELF_FULL}"`, 'running');
     expect(run(settleCommand(SELF_FULL)).status).toBe(5);
   });
 

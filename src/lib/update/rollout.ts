@@ -20,8 +20,8 @@ import { nodeName, ownContainerIds } from '@/lib/network/node-host';
 import { describeHostMiss } from '@/lib/network/node-host-reason';
 import { imageRevision } from './registry';
 import {
-  SELF_HEALTH_PORT, inspectBosunContainer, removeBosunBackup, replaceBosunContainer, restoreBosunContainer,
-  selfContainerSettled, type SelfContainerSettled,
+  DEFAULT_SELF_HEALTH_SEC, SELF_HEALTH_PORT, inspectBosunContainer, removeBosunBackup, replaceBosunContainer,
+  restoreBosunContainer, selfContainerSettled, type SelfBackupState, type SelfContainerSettled, type SelfContainerState,
 } from './self-container';
 import { health, listNodes, configuredWebPort, recordSelf, selfRecord, webAddress, type NodeStatus } from './nodes';
 import { bosunVersion, commitTag } from './version';
@@ -447,6 +447,20 @@ export const SELF_FINISH_WATCH_MS = 4 * 60_000;
 export const SELF_FINISH_SLOW_MS = 30_000;
 /** The host check is slower than the local health check; one read-only SSH command at most this often. */
 export const SELF_SETTLE_POLL_MS = 10_000;
+/**
+ * How long the host script can still be working after this container started: its health wait, the 10 commit checks
+ * (2 s sleep each plus 1 s for the docker exec), and a 30 s margin for the final docker remove/tag. A backup that is
+ * still there after this, with this container healthy, cannot belong to a running script any more (a reboot or a
+ * killed script left it behind). The age comes from process.uptime(), a monotonic clock in this new container, so a
+ * clock difference with the host cannot shorten it.
+ */
+const SELF_COMMIT_CHECKS = 10;
+const SELF_COMMIT_SLEEP_SEC = 2;
+const SELF_COMMIT_EXEC_MARGIN_SEC = 1;
+const SELF_DOCKER_CLEANUP_MARGIN_SEC = 30;
+export const SELF_SETTLE_MAX_SEC = DEFAULT_SELF_HEALTH_SEC
+  + SELF_COMMIT_CHECKS * (SELF_COMMIT_SLEEP_SEC + SELF_COMMIT_EXEC_MARGIN_SEC)
+  + SELF_DOCKER_CLEANUP_MARGIN_SEC;
 
 /** What this node must see in itself before it may close the record for its own restart. */
 export interface SelfFinishState {
@@ -456,6 +470,14 @@ export interface SelfFinishState {
   reachable: boolean;
   /** Whether the host script finished: the running container is this one and its `-bosun-prev` backup is gone. */
   settled: SelfContainerSettled;
+  /** The `-bosun-prev` backup state, when the host could be read. */
+  backup?: SelfBackupState;
+  /** This node's container name, for the left-behind warning. */
+  containerName?: string;
+}
+
+function selfFinishBaseReady(s: SelfFinishState, target: string): boolean {
+  return s.healthy && !!s.commit && sameCommit(s.commit, target) && s.leader && s.reachable;
 }
 
 /**
@@ -470,7 +492,7 @@ export interface SelfFinishState {
 export function selfFinishReady(
   s: SelfFinishState, target: string, opts: { allowUnknownSettled?: boolean } = {},
 ): boolean {
-  if (!(s.healthy && !!s.commit && sameCommit(s.commit, target) && s.leader && s.reachable)) return false;
+  if (!selfFinishBaseReady(s, target)) return false;
   if (s.settled === 'ready') return true;
   if (s.settled === 'waiting') return false;
   // The host could not be read (SSH failed, server unknown). The fast watcher never closes on that; the 60 s fallback
@@ -481,8 +503,9 @@ export function selfFinishReady(
 const sameContainer = (a: string, b: string) =>
   a.length >= 12 && b.length >= 12 && (a.startsWith(b.slice(0, 12)) || b.startsWith(a.slice(0, 12)));
 
-let settledCache: { key: string; at: number; value: SelfContainerSettled } | null = null;
-let settledInFlight: { key: string; promise: Promise<SelfContainerSettled> } | null = null;
+const unknownSelfContainer: SelfContainerState = { settled: 'unknown', backup: 'unknown' };
+let settledCache: { key: string; at: number; value: SelfContainerState } | null = null;
+let settledInFlight: { key: string; promise: Promise<SelfContainerState> } | null = null;
 
 /** Forget the cached host answer (a new rollout has a new key anyway; tests use this too). */
 export function resetSelfFinishCache(): void {
@@ -491,14 +514,14 @@ export function resetSelfFinishCache(): void {
 }
 
 /** This node's own host state, at most once per SELF_SETTLE_POLL_MS and never with two probes overlapping. */
-async function selfSettled(r: Rollout): Promise<SelfContainerSettled> {
+async function selfSettled(r: Rollout): Promise<SelfContainerState> {
   const key = rolloutFinishKey(r);
   if (settledCache?.key === key && Date.now() - settledCache.at < SELF_SETTLE_POLL_MS) return settledCache.value;
   if (settledInFlight?.key === key) return settledInFlight.promise;
   const promise = (async () => {
     const rec = await selfRecord().catch(() => null);
     const ids = ownContainerIds();
-    if (!rec?.server_id || !rec.container_id || !ids.some(id => sameContainer(rec.container_id!, id))) return 'unknown';
+    if (!rec?.server_id || !rec.container_id || !ids.some(id => sameContainer(rec.container_id!, id))) return unknownSelfContainer;
     return await selfContainerSettled(rec.server_id, rec.container_id);
   })().then(value => {
     settledCache = { key, at: Date.now(), value };
@@ -522,10 +545,11 @@ export async function selfFinishState(r: Rollout): Promise<SelfFinishState> {
   ]);
   const me = nodeName();
   const base = { healthy: h.healthy, commit: h.commit, leader, reachable: nodes.some(n => n.id === me && n.reachable) };
-  if (!(base.healthy && !!base.commit && sameCommit(base.commit, r.target) && base.leader && base.reachable)) {
-    return { ...base, settled: 'unknown' };
+  if (!selfFinishBaseReady({ ...base, settled: 'unknown' }, r.target)) {
+    return { ...base, settled: 'unknown', backup: 'unknown' };
   }
-  return { ...base, settled: await selfSettled(r) };
+  const host = await selfSettled(r);
+  return { ...base, settled: host.settled, backup: host.backup, containerName: host.name };
 }
 
 export type SelfFinishOutcome = 'none' | 'waiting' | 'done' | 'failed';
@@ -533,6 +557,16 @@ export type SelfFinishOutcome = 'none' | 'waiting' | 'done' | 'failed';
 /** `finish()` must run once even when the watcher and the 60 s tick both see the healthy node. */
 const finishedRollouts = new Set<string>();
 const rolloutFinishKey = (r: Rollout) => `${r.id}:${r.started_at}`;
+
+const warnedLeftBehind = new Set<string>();
+
+function warnLeftBehindBackup(r: Rollout, state: SelfFinishState): void {
+  const key = rolloutFinishKey(r);
+  if (warnedLeftBehind.has(key)) return;
+  warnedLeftBehind.add(key);
+  const backup = state.containerName ? `${state.containerName}-bosun-prev` : 'the previous container';
+  console.warn(`[update] ${backup} was left behind after this node had run for ${Math.floor(process.uptime())} s, longer than the host script's ${SELF_SETTLE_MAX_SEC} s limit; closing the update as done. The next update removes it.`);
+}
 
 async function finishOnce(r: Rollout): Promise<void> {
   const key = rolloutFinishKey(r);
@@ -583,9 +617,14 @@ export async function finishRolloutOnStart(
   }
   if (opts.requireHealthy !== false) {
     const state = await selfFinishState(r).catch((): SelfFinishState => ({
-      healthy: false, commit: null, leader: false, reachable: false, settled: 'unknown',
+      healthy: false, commit: null, leader: false, reachable: false, settled: 'unknown', backup: 'unknown',
     }));
-    if (!selfFinishReady(state, r.target, { allowUnknownSettled: opts.allowUnknownSettled !== false })) return 'waiting';
+    const ready = selfFinishReady(state, r.target, { allowUnknownSettled: opts.allowUnknownSettled !== false });
+    const leftBehind = !ready && selfFinishBaseReady(state, r.target)
+      && state.settled === 'waiting' && state.backup === 'stopped'
+      && process.uptime() >= SELF_SETTLE_MAX_SEC;
+    if (!ready && !leftBehind) return 'waiting';
+    if (leftBehind) warnLeftBehindBackup(r, state);
   }
   step.status = 'done';
   await finishOnce(r);

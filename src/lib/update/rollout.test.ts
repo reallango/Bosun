@@ -7,12 +7,15 @@ const store = vi.hoisted(() => new Map<string, string>());
 const OWN = vi.hoisted(() => 'd'.repeat(64));
 const readFailures = vi.hoisted(() => ({ n: 0 }));
 const settle = vi.hoisted(() => vi.fn());
+const uptime = vi.hoisted(() => ({ sec: 0 }));
 const healthState = vi.hoisted(() => ({
   healthy: true,
   leader: true,
   reachable: true,
   commit: 'abcdef1234567890' as string | null,
   settled: 'ready' as 'ready' | 'waiting' | 'unknown',
+  backup: 'none' as 'none' | 'running' | 'stopped' | 'unknown',
+  containerName: 'bosun',
 }));
 
 vi.mock('@/lib/widgets/bundled-seed', () => ({ retryDeferredBundledPackages: retry }));
@@ -43,16 +46,18 @@ vi.mock('@/lib/network/node-host', () => ({
   nodeName: () => 'node-a', detectNodeHost: async () => null, detectNodeHostWithReason: async () => ({ serverId: null, reason: null }), ownContainerIds: () => [OWN],
 }));
 vi.mock('./self-container', () => ({
+  DEFAULT_SELF_HEALTH_SEC: 240,
   SELF_HEALTH_PORT: 3042,
   inspectBosunContainer: async () => { throw new Error('not used'); },
   replaceBosunContainer: async () => { throw new Error('not used'); },
   restoreBosunContainer: async () => 'not used',
   removeBosunBackup: async () => undefined,
-  selfContainerSettled: async () => { settle(); return healthState.settled; },
+  selfContainerSettled: async () => { settle(); return { settled: healthState.settled, backup: healthState.backup, name: healthState.containerName }; },
 }));
 vi.mock('./registry', () => ({ imageRevision: async () => ({ commit: null, digest: null }) }));
 
-import { finishRolloutOnStart, watchSelfFinish, resetSelfFinishCache, SELF_FINISH_POLL_MS, SELF_SETTLE_POLL_MS } from './rollout';
+import { finishRolloutOnStart, watchSelfFinish, resetSelfFinishCache, SELF_FINISH_POLL_MS, SELF_SETTLE_POLL_MS, SELF_SETTLE_MAX_SEC } from './rollout';
+import { DEFAULT_SELF_HEALTH_SEC } from './self-container';
 
 const runningRollout = (stepStatus: 'restarting' | 'done' = 'restarting', over: Record<string, unknown> = {}) => ({
   id: '1', kind: 'update', target: 'abcdef1', from: null, image: 'ghcr.io/x/bosun:sha-abcdef1',
@@ -73,6 +78,10 @@ beforeEach(() => {
   healthState.reachable = true;
   healthState.commit = 'abcdef1234567890';
   healthState.settled = 'ready';
+  healthState.backup = 'none';
+  healthState.containerName = 'bosun';
+  uptime.sec = 0;
+  vi.spyOn(process, 'uptime').mockImplementation(() => uptime.sec);
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
     status: healthState.healthy ? 'ok' : 'error',
     version: { commit: healthState.commit },
@@ -81,6 +90,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -255,5 +265,67 @@ describe('the host script has to be finished, not just the new Bosun healthy', (
     await expect(finishRolloutOnStart()).resolves.toBe('waiting');
     expect(retry).not.toHaveBeenCalled();
     expect(JSON.parse(store.get('update.rollout')!).status).toBe('running');
+  });
+});
+
+describe('a backup left behind after the script can no longer be running', () => {
+  it('waits before the bound, closes as done after it, and warns once naming the backup', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    healthState.settled = 'waiting';
+    healthState.backup = 'stopped';
+    healthState.containerName = 'bosun';
+    uptime.sec = SELF_SETTLE_MAX_SEC - 1;
+    store.set('update.rollout', JSON.stringify(runningRollout('restarting', { id: 'left-behind' })));
+
+    await expect(finishRolloutOnStart()).resolves.toBe('waiting');
+    expect(retry).not.toHaveBeenCalled();
+    expect(JSON.parse(store.get('update.rollout')!).status).toBe('running');
+
+    uptime.sec = SELF_SETTLE_MAX_SEC;
+    await expect(finishRolloutOnStart()).resolves.toBe('done');
+    expect(retry).toHaveBeenCalledTimes(1);
+    const left = () => warn.mock.calls.filter(c => String(c[0]).includes('left behind'));
+    expect(left()).toHaveLength(1);
+    expect(String(left()[0][0])).toContain('bosun-bosun-prev');
+
+    await expect(finishRolloutOnStart()).resolves.toBe('none');
+    expect(left()).toHaveLength(1);
+  });
+
+  it('never closes while the backup is running', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    healthState.settled = 'waiting';
+    healthState.backup = 'running';
+    uptime.sec = SELF_SETTLE_MAX_SEC * 10;
+    store.set('update.rollout', JSON.stringify(runningRollout('restarting', { id: 'backup-running' })));
+    void watchSelfFinish({ windowMs: 1_000, intervalMs: 1_000, slowIntervalMs: 1_000, noneGraceMs: 0 });
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(retry).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(JSON.parse(store.get('update.rollout')!).status).toBe('running');
+  });
+
+  it('uses a bound larger than the script can still be working', () => {
+    expect(SELF_SETTLE_MAX_SEC).toBeGreaterThan(DEFAULT_SELF_HEALTH_SEC + 10 * 2);
+  });
+
+  it('closes on the slow watch without a restart once the bound passes', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    healthState.settled = 'waiting';
+    healthState.backup = 'stopped';
+    uptime.sec = SELF_SETTLE_MAX_SEC - 1;
+    store.set('update.rollout', JSON.stringify(runningRollout('restarting', { id: 'left-behind-slow' })));
+    const done = watchSelfFinish({ windowMs: 1_000, intervalMs: 1_000, slowIntervalMs: 2_000, noneGraceMs: 0 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(retry).not.toHaveBeenCalled();
+
+    uptime.sec = SELF_SETTLE_MAX_SEC;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(done).resolves.toBe('done');
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('left behind'))).toHaveLength(1);
   });
 });
