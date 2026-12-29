@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { composeTag, createArgs, HEALTH_JS, replaceScript, restoreScript } from './self-container';
+import { composeTag, createArgs, HEALTH_JS, replaceScript, restoreScript, settleCommand } from './self-container';
 import { nodeWeb, waitProblem } from './rollout';
 
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
@@ -178,6 +178,7 @@ describe('recreating Bosun from its Docker settings', () => {
 let bin = '';
 let log = '';
 const NEW = 'b'.repeat(64);
+const SELF_FULL = 'a'.repeat(64);
 
 beforeEach(() => {
   bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-self-update-'));
@@ -409,5 +410,45 @@ describe('watching a node that another node replaced', () => {
     // Once it is back, its reported address wins.
     expect(nodeWeb('http://192.168.1.131:4001', 3042, known)).toBe('http://192.168.1.131:3042');
     expect(nodeWeb(null, 3042, null)).toBeNull();
+  });
+});
+
+
+describe('checking whether the host script finished', () => {
+  const inspect = (body: string, backup: 'none' | 'running' | 'stopped' = 'none') => fakeDocker(`case "$1" in
+    inspect)
+      case "$5" in
+        '{{.Name}}|{{.State.Running}}|{{.Id}}') ${body} ;;
+        '{{.State.Running}}') [ "$6" = "bosun-bosun-prev" ] || exit 1; ${backup === 'none' ? 'exit 1' : `echo ${backup === 'running' ? 'true' : 'false'}`} ;;
+      esac ;;
+  esac`);
+
+  it.skipIf(!hasSh)('is ready only when this container is running and the backup is gone', () => {
+    inspect(`echo "/bosun|true|${SELF_FULL}"`);
+    const r = run(settleCommand(SELF_FULL));
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe(`${SELF_FULL}|bosun`);
+  });
+
+  it.skipIf(!hasSh)('is waiting while the stopped backup still exists', () => {
+    inspect(`echo "/bosun|true|${SELF_FULL}"`, 'stopped');
+    const r = run(settleCommand(SELF_FULL));
+    expect(r.status).toBe(6);
+    expect(r.stdout.trim()).toBe(`${SELF_FULL}|bosun`);
+  });
+
+  it.skipIf(!hasSh)('is waiting while the backup is running', () => {
+    inspect(`echo "/bosun|true|${SELF_FULL}"`, 'running');
+    expect(run(settleCommand(SELF_FULL)).status).toBe(5);
+  });
+
+  it.skipIf(!hasSh)('is waiting when the container is not running', () => {
+    inspect(`echo "/bosun|false|${SELF_FULL}"`);
+    expect(run(settleCommand(SELF_FULL)).status).toBe(4);
+  });
+
+  it.skipIf(!hasSh)('is unknown when the container cannot be read', () => {
+    inspect('exit 1');
+    expect(run(settleCommand(SELF_FULL)).status).toBe(3);
   });
 });

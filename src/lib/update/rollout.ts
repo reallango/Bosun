@@ -16,11 +16,14 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { getConfig, setConfig } from '@/lib/db/migrations';
 import { logAudit } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
-import { nodeName } from '@/lib/network/node-host';
+import { nodeName, ownContainerIds } from '@/lib/network/node-host';
 import { describeHostMiss } from '@/lib/network/node-host-reason';
 import { imageRevision } from './registry';
-import { inspectBosunContainer, removeBosunBackup, replaceBosunContainer, restoreBosunContainer } from './self-container';
-import { health, listNodes, configuredWebPort, recordSelf, webAddress, type NodeStatus } from './nodes';
+import {
+  DEFAULT_SELF_HEALTH_SEC, SELF_HEALTH_PORT, inspectBosunContainer, removeBosunBackup, replaceBosunContainer,
+  restoreBosunContainer, selfContainerSettled, type SelfBackupState, type SelfContainerSettled, type SelfContainerState,
+} from './self-container';
+import { health, listNodes, configuredWebPort, recordSelf, selfRecord, webAddress, type NodeStatus } from './nodes';
 import { bosunVersion, commitTag } from './version';
 import { UpdateError } from './errors';
 import { previousCommit, rollbackImageProblem, rollbackTarget, rolloutRunning, sameCommit, usableCommit, type RolloutKind } from './rollback';
@@ -32,6 +35,7 @@ import {
 } from '@/lib/widgets/package-rollback';
 import { clearPackageHolds } from '@/lib/widgets/package-hold';
 import { activeUpdatingNodes } from './active-nodes';
+import { startRecheckListener } from './recheck';
 
 export { UpdateError } from './errors';
 export type { RolloutKind } from './rollback';
@@ -46,6 +50,10 @@ export interface PlanStep {
   status: 'pending' | 'running' | 'restarting' | 'done' | 'failed' | 'skipped'; message: string | null;
   /** The commit this node ran before the rollout (null when it did not say). */
   from: string | null;
+  /** True when the node has not found its server or its container: "Check again" can help it. */
+  needs_host?: boolean;
+  /** What stops this node from updating (the same text as in `problems`), for the re-check result. */
+  problem?: string | null;
 }
 export interface Rollout {
   id: string; kind: RolloutKind; target: string; from: string | null; image: string; started_by: string; started_at: string;
@@ -158,7 +166,12 @@ export async function plan(nodes: NodeStatus[], opts?: { updating?: ReadonlySet<
     // The node a running rollout is replacing restarts on purpose: its absence is progress, not a problem.
     const addProblem = (message: string) => { if (!opts?.updating?.has(n.id)) problems.push(message); };
     if (!n.reachable || !n.healthy) { addProblem(`${n.id} is not reachable${n.web ? ` at ${n.web}` : ''}`); continue; }
-    if (!n.record?.server_id) { addProblem(describeHostMiss(n.id, n.record?.reason)); continue; }
+    if (!n.record?.server_id) {
+      const message = describeHostMiss(n.id, n.record?.reason);
+      step.needs_host = true; step.problem = message;
+      addProblem(message);
+      continue;
+    }
     try {
       const c = await inspectBosunContainer(n.record.server_id, n.record.container_id || '');
       step.container = c.name;
@@ -167,7 +180,9 @@ export async function plan(nodes: NodeStatus[], opts?: { updating?: ReadonlySet<
       step.as = c.composeImage || c.image || null;
       if (!c.image) addProblem(`${n.id}: the image of its container is unknown`);
     } catch (e) {
-      addProblem(`${n.id}: its container was not found on its server (${e instanceof Error ? e.message : String(e)})${n.self ? '' : '. If it restarted in the last minute, check again: each node records its container shortly after it starts'}`);
+      const message = `${n.id}: its container was not found on its server (${e instanceof Error ? e.message : String(e)})${n.self ? '' : '. If it restarted in the last minute, check again: each node records its container shortly after it starts'}`;
+      step.needs_host = true; step.problem = message;
+      addProblem(message);
     }
   }
   return { steps, problems };
@@ -424,25 +439,228 @@ async function finish(r: Rollout): Promise<void> {
     .catch(err => console.warn('[os] deferred packages after the rollout:', err instanceof Error ? err.message : err));
 }
 
-/** On startup: if this node was the last step of a running update and now runs the target, close the record. */
-export async function finishRolloutOnStart(): Promise<void> {
+/** How often the restarted process checks whether it may close its own restart. */
+export const SELF_FINISH_POLL_MS = 3_000;
+/** The fast watch window; after it the process keeps checking at a slower pace until the record is closed or failed. */
+export const SELF_FINISH_WATCH_MS = 4 * 60_000;
+/** The slower pace after the fast window, so a node that becomes healthy late still closes without waiting for the 30-minute tick. */
+export const SELF_FINISH_SLOW_MS = 30_000;
+/** The host check is slower than the local health check; one read-only SSH command at most this often. */
+export const SELF_SETTLE_POLL_MS = 10_000;
+/**
+ * How long the host script can still be working after this container started: its health wait, the 10 commit checks
+ * (2 s sleep each plus 1 s for the docker exec), and a 30 s margin for the final docker remove/tag. A backup that is
+ * still there after this, with this container healthy, cannot belong to a running script any more (a reboot or a
+ * killed script left it behind). The age comes from process.uptime(), a monotonic clock in this new container, so a
+ * clock difference with the host cannot shorten it.
+ */
+const SELF_COMMIT_CHECKS = 10;
+const SELF_COMMIT_SLEEP_SEC = 2;
+const SELF_COMMIT_EXEC_MARGIN_SEC = 1;
+const SELF_DOCKER_CLEANUP_MARGIN_SEC = 30;
+export const SELF_SETTLE_MAX_SEC = DEFAULT_SELF_HEALTH_SEC
+  + SELF_COMMIT_CHECKS * (SELF_COMMIT_SLEEP_SEC + SELF_COMMIT_EXEC_MARGIN_SEC)
+  + SELF_DOCKER_CLEANUP_MARGIN_SEC;
+
+/** What this node must see in itself before it may close the record for its own restart. */
+export interface SelfFinishState {
+  healthy: boolean;
+  commit: string | null;
+  leader: boolean;
+  reachable: boolean;
+  /** Whether the host script finished: the running container is this one and its `-bosun-prev` backup is gone. */
+  settled: SelfContainerSettled;
+  /** The `-bosun-prev` backup state, when the host could be read. */
+  backup?: SelfBackupState;
+  /** This node's container name, for the left-behind warning. */
+  containerName?: string;
+}
+
+function selfFinishBaseReady(s: SelfFinishState, target: string): boolean {
+  return s.healthy && !!s.commit && sameCommit(s.commit, target) && s.leader && s.reachable;
+}
+
+/**
+ * The host script (`replaceScript` in self-container.ts) accepts the new container once Docker reports it healthy and
+ * its own /api/health answers with the target commit, then removes the `-bosun-prev` backup. Its Docker health check
+ * has a 30 s interval and a 60 s start period, so our own /api/health can be good long before the script is done.
+ * Closing earlier would let another node start a second replacement on the same container while the first script can
+ * still restore the old one. This asks for the node's health, the target commit, a database leader, cluster
+ * membership, and that the script's backup is gone. Anything the script accepts but this does not is waiting, never
+ * `done`.
+ */
+export function selfFinishReady(
+  s: SelfFinishState, target: string, opts: { allowUnknownSettled?: boolean } = {},
+): boolean {
+  if (!selfFinishBaseReady(s, target)) return false;
+  if (s.settled === 'ready') return true;
+  if (s.settled === 'waiting') return false;
+  // The host could not be read (SSH failed, server unknown). The fast watcher never closes on that; the 60 s fallback
+  // keeps its previous behaviour, so an unreachable server does not leave the record running forever.
+  return opts.allowUnknownSettled === true;
+}
+
+const sameContainer = (a: string, b: string) =>
+  a.length >= 12 && b.length >= 12 && (a.startsWith(b.slice(0, 12)) || b.startsWith(a.slice(0, 12)));
+
+const unknownSelfContainer: SelfContainerState = { settled: 'unknown', backup: 'unknown' };
+let settledCache: { key: string; at: number; value: SelfContainerState } | null = null;
+let settledInFlight: { key: string; promise: Promise<SelfContainerState> } | null = null;
+
+/** Forget the cached host answer (a new rollout has a new key anyway; tests use this too). */
+export function resetSelfFinishCache(): void {
+  settledCache = null;
+  settledInFlight = null;
+}
+
+/** This node's own host state, at most once per SELF_SETTLE_POLL_MS and never with two probes overlapping. */
+async function selfSettled(r: Rollout): Promise<SelfContainerState> {
+  const key = rolloutFinishKey(r);
+  if (settledCache?.key === key && Date.now() - settledCache.at < SELF_SETTLE_POLL_MS) return settledCache.value;
+  if (settledInFlight?.key === key) return settledInFlight.promise;
+  const promise = (async () => {
+    const rec = await selfRecord().catch(() => null);
+    const ids = ownContainerIds();
+    if (!rec?.server_id || !rec.container_id || !ids.some(id => sameContainer(rec.container_id!, id))) return unknownSelfContainer;
+    return await selfContainerSettled(rec.server_id, rec.container_id);
+  })().then(value => {
+    settledCache = { key, at: Date.now(), value };
+    return value;
+  });
+  settledInFlight = { key, promise };
+  promise.finally(() => {
+    if (settledInFlight?.promise === promise) settledInFlight = null;
+  }).catch(() => undefined);
+  return promise;
+}
+
+/** This node's own health answer, whether the database has a leader, whether the cluster sees this node, and whether the host script finished. */
+export async function selfFinishState(r: Rollout): Promise<SelfFinishState> {
+  // The same address the host script's health check uses (HEALTH_JS).
+  const web = `http://127.0.0.1:${SELF_HEALTH_PORT}`;
+  const [h, leader, nodes] = await Promise.all([
+    health(web),
+    rqlite.isReady().catch(() => false),
+    rqlite.getNodes().catch(() => []),
+  ]);
+  const me = nodeName();
+  const base = { healthy: h.healthy, commit: h.commit, leader, reachable: nodes.some(n => n.id === me && n.reachable) };
+  if (!selfFinishBaseReady({ ...base, settled: 'unknown' }, r.target)) {
+    return { ...base, settled: 'unknown', backup: 'unknown' };
+  }
+  const host = await selfSettled(r);
+  return { ...base, settled: host.settled, backup: host.backup, containerName: host.name };
+}
+
+export type SelfFinishOutcome = 'none' | 'waiting' | 'done' | 'failed';
+
+/** `finish()` must run once even when the watcher and the 60 s tick both see the healthy node. */
+const finishedRollouts = new Set<string>();
+const rolloutFinishKey = (r: Rollout) => `${r.id}:${r.started_at}`;
+
+const warnedLeftBehind = new Set<string>();
+
+function warnLeftBehindBackup(r: Rollout, state: SelfFinishState): void {
+  const key = rolloutFinishKey(r);
+  if (warnedLeftBehind.has(key)) return;
+  warnedLeftBehind.add(key);
+  const backup = state.containerName ? `${state.containerName}-bosun-prev` : 'the previous container';
+  console.warn(`[update] ${backup} was left behind after this node had run for ${Math.floor(process.uptime())} s, longer than the host script's ${SELF_SETTLE_MAX_SEC} s limit; closing the update as done. The next update removes it.`);
+}
+
+async function finishOnce(r: Rollout): Promise<void> {
+  const key = rolloutFinishKey(r);
+  if (finishedRollouts.has(key)) return;
+  finishedRollouts.add(key);
+  try {
+    await finish(r);
+  } catch (err) {
+    finishedRollouts.delete(key);
+    throw err;
+  }
+}
+
+/**
+ * If this node was the last step of a running update and now runs the target, close the record. Returns `waiting`
+ * while its own state does not yet satisfy the host script's health condition (plus a leader, cluster membership and
+ * the host script's own `-bosun-prev` cleanup).
+ */
+export async function finishRolloutOnStart(
+  opts: { requireHealthy?: boolean; allowUnknownSettled?: boolean } = {},
+): Promise<SelfFinishOutcome> {
   const r = await getRollout();
-  if (!r || r.status !== 'running') return;
+  if (!r || r.status !== 'running') return 'none';
   const me = nodeName();
   const step = r.steps.find(s => s.node === me && s.status === 'restarting');
   if (!step) {
-    if (Date.now() - Date.parse(r.started_at) > 2 * 60 * 60_000) { r.status = 'failed'; r.finished_at = new Date().toISOString(); await saveRollout(r); }
-    return;
+    if (Date.now() - Date.parse(r.started_at) > 2 * 60 * 60_000) {
+      r.status = 'failed'; r.finished_at = new Date().toISOString(); await saveRollout(r);
+      return 'failed';
+    }
+    return 'none';
   }
-  if (sameCommit(bosunVersion().commit, r.target)) {
-    step.status = 'done';
-    await finish(r);
-  } else {
+  if (!sameCommit(bosunVersion().commit, r.target)) {
     // The host script put the old container back because the new one did not become healthy.
-    step.status = 'failed'; step.message = 'did not start on the new version; the previous image was restored';
-    r.status = 'failed'; r.finished_at = new Date().toISOString();
-    await saveRollout(r);
-    await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} did not start on ${r.target.slice(0, 7)}; it was rolled back to the previous image. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
+    const key = rolloutFinishKey(r);
+    if (finishedRollouts.has(key)) return 'failed';
+    finishedRollouts.add(key);
+    try {
+      step.status = 'failed'; step.message = 'did not start on the new version; the previous image was restored';
+      r.status = 'failed'; r.finished_at = new Date().toISOString();
+      await saveRollout(r);
+      await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} did not start on ${r.target.slice(0, 7)}; it was rolled back to the previous image. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
+    } catch (err) {
+      finishedRollouts.delete(key);
+      throw err;
+    }
+    return 'failed';
+  }
+  if (opts.requireHealthy !== false) {
+    const state = await selfFinishState(r).catch((): SelfFinishState => ({
+      healthy: false, commit: null, leader: false, reachable: false, settled: 'unknown', backup: 'unknown',
+    }));
+    const ready = selfFinishReady(state, r.target, { allowUnknownSettled: opts.allowUnknownSettled !== false });
+    const leftBehind = !ready && selfFinishBaseReady(state, r.target)
+      && state.settled === 'waiting' && state.backup === 'stopped'
+      && process.uptime() >= SELF_SETTLE_MAX_SEC;
+    if (!ready && !leftBehind) return 'waiting';
+    if (leftBehind) warnLeftBehindBackup(r, state);
+  }
+  step.status = 'done';
+  await finishOnce(r);
+  return 'done';
+}
+
+/**
+ * Poll this node's own state after it restarted itself, so the record closes as soon as the host script has finished
+ * instead of a minute later. The fast poll runs for the watch window; after that it keeps checking at a slower pace
+ * until the record is done or failed, so a node that becomes healthy late is not left until the 30-minute tick.
+ */
+export async function watchSelfFinish(
+  opts: { windowMs?: number; intervalMs?: number; slowIntervalMs?: number; noneGraceMs?: number } = {},
+): Promise<SelfFinishOutcome> {
+  const startedAt = Date.now();
+  const until = startedAt + (opts.windowMs ?? SELF_FINISH_WATCH_MS);
+  const interval = opts.intervalMs ?? SELF_FINISH_POLL_MS;
+  const slow = opts.slowIntervalMs ?? SELF_FINISH_SLOW_MS;
+  const noneGrace = opts.noneGraceMs ?? 60_000;
+  let warned = false;
+  for (;;) {
+    let outcome: SelfFinishOutcome = 'waiting';
+    try {
+      outcome = await finishRolloutOnStart({ requireHealthy: true, allowUnknownSettled: false });
+    } catch (err) {
+      // The database has no leader for a moment after the restart: that is normal, not the end of the watch.
+      if (!warned) {
+        console.warn('[update] could not check this node\'s restart yet:', err instanceof Error ? err.message : err);
+        warned = true;
+      }
+    }
+    // getRollout() cannot tell "no rollout" from "the database did not answer yet", so give a fresh process a short
+    // grace period before deciding there is nothing to close.
+    if (outcome === 'none' && Date.now() - startedAt < noneGrace) outcome = 'waiting';
+    if (outcome !== 'waiting') return outcome;
+    await new Promise<void>(resolve => setTimeout(resolve, Date.now() >= until ? slow : interval));
   }
 }
 
@@ -450,6 +668,8 @@ export async function finishRolloutOnStart(): Promise<void> {
 export function startUpdateTasks(): void {
   const g = globalThis as unknown as { __bosunUpdateTimer?: NodeJS.Timeout };
   if (g.__bosunUpdateTimer || process.env.BOSUN_UPDATE_CHECK === '0') return;
+  // Watch app_config for a "Check again" request from another node's Settings → Updates (one small local read).
+  startRecheckListener();
   const tick = async () => {
     try {
       const { recordSelf } = await import('./nodes');
@@ -478,6 +698,9 @@ export function startUpdateTasks(): void {
     }
   };
   setTimeout(() => void record(0), 5_000);
+  // A restarted node closes its own step once the host script has finished (not just when its own /api/health is
+  // good), and keeps checking slowly after the fast window; the 60 s tick below stays as the fallback.
+  setTimeout(() => void watchSelfFinish().catch(err => console.warn('[update] watching this node\'s restart failed:', err instanceof Error ? err.message : err)), 5_000);
   setTimeout(tick, 60_000);
   g.__bosunUpdateTimer = setInterval(tick, 30 * 60_000);
 }

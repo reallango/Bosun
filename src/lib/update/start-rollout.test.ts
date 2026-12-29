@@ -48,6 +48,8 @@ vi.mock('@/lib/audit/logger', () => ({ logAudit: m.logAudit }));
 vi.mock('@/lib/notifications/store', () => ({ notify: m.notify }));
 vi.mock('@/lib/network/node-host', () => ({ nodeName: () => 'n1', detectNodeHost: async () => null, detectNodeHostWithReason: async () => ({ serverId: null, reason: null }), ownContainerIds: () => [] }));
 vi.mock('./self-container', () => ({
+  DEFAULT_SELF_HEALTH_SEC: 240,
+  SELF_HEALTH_PORT: 3042,
   inspectBosunContainer: m.inspectBosunContainer,
   replaceBosunContainer: m.replaceBosunContainer,
   restoreBosunContainer: m.restoreBosunContainer,

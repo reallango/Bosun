@@ -4,7 +4,7 @@
  */
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { getConfig } from '@/lib/db/migrations';
-import { detectNodeHostWithReason, nodeName, ownContainerIds, type HostLookup } from '@/lib/network/node-host';
+import { detectNodeHostWithReason, nodeName, ownContainerIds, type HostLookup, type HostLookupOptions } from '@/lib/network/node-host';
 import type { HostMissReason } from '@/lib/network/node-host-reason';
 import { WIDGET_API_LEVEL } from '@/lib/widgets/api-level';
 import { OS_API_LEVEL } from '@/lib/os/api-level';
@@ -50,8 +50,8 @@ export async function configuredWebPort(): Promise<number> {
 const key = (node: string) => `update.node.${node.replace(/[^A-Za-z0-9_.-]/g, '_')}`;
 
 /** Remember which server and container this node runs in (started at boot and refreshed by the update check). */
-export async function recordSelf(): Promise<NodeRecord> {
-  const found = await detectNodeHostWithReason().catch((error): HostLookup => {
+export async function recordSelf(opts: HostLookupOptions = {}): Promise<NodeRecord> {
+  const found = await detectNodeHostWithReason(opts).catch((error): HostLookup => {
     // The record keeps only that the lookup failed (never the error text), and the next check tries again.
     console.warn('[update] could not work out which server this node runs on:', error instanceof Error ? error.message : error);
     return { serverId: null, reason: { lookup_failed: true } };
@@ -66,6 +66,14 @@ export async function recordSelf(): Promise<NodeRecord> {
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
     [key(nodeName()), JSON.stringify(rec), 'Where this Bosun node runs (for self-update)']);
   return rec;
+}
+
+/** This node's own record, or null when it has not recorded itself yet. */
+export async function selfRecord(): Promise<NodeRecord | null> {
+  const r = await rqlite.query('SELECT value FROM app_config WHERE key = ?', [key(nodeName())]);
+  const row = rowsToObjects(r)[0];
+  if (!row) return null;
+  try { return JSON.parse(String(row.value)) as NodeRecord; } catch { return null; }
 }
 
 /** Every node's recorded server and container, keyed by node id (as stored, which is the id with unsafe characters replaced). */

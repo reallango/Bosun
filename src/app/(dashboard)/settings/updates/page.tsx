@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CircleAlert, CircleCheck, Loader2, RefreshCw, Download, RotateCcw } from 'lucide-react';
+import { CircleAlert, CircleCheck, Loader2, RefreshCw, Download, RotateCcw, Search } from 'lucide-react';
 import { PageHeader } from '@/components/settings/PageHeader';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -19,13 +19,18 @@ import { hasRole } from '@/lib/auth/levels';
 import { formatDistanceToNow } from '@/lib/utils/date';
 import { cn } from '@/lib/utils';
 import { channelName, channelOptionsWith } from '@/lib/channels';
+import { recheckNodes, recheckSummary, recheckToast } from '@/lib/update/recheck-view';
+
+/** How long the page waits for every node to answer a re-check before it reports the ones that did not. */
+const RECHECK_WAIT_MS = 30_000;
+const RECHECK_POLL_MS = 2_000;
 
 interface Status {
   config: { image: string; channel: string; webPort: number };
   running: { commit: string; short: string; channel: string; version: string };
   latest: { commit: string | null; checked_at: string; error: string | null; version?: string | null } | null;
-  nodes: { id: string; leader: boolean; reachable: boolean; healthy: boolean; web: string | null; commit: string | null; channel: string | null; version: string | null; self: boolean; record: { server_id: string | null } | null }[];
-  plan: { node: string; server_id: string | null; project: string | null; service: string | null; as: string | null }[];
+  nodes: { id: string; leader: boolean; reachable: boolean; healthy: boolean; web: string | null; commit: string | null; channel: string | null; version: string | null; self: boolean; record: { server_id: string | null; at?: string } | null }[];
+  plan: { node: string; server_id: string | null; project: string | null; service: string | null; as: string | null; container: string | null; needs_host?: boolean; problem?: string | null }[];
   problems: string[];
   /** Nodes a fresh rollout is restarting right now. */
   updating: string[];
@@ -59,14 +64,16 @@ export default function UpdatesPage() {
   const [confirm, setConfirm] = useState(false);
   const [confirmRollback, setConfirmRollback] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<Status | null> => {
     try {
       const res = await fetchWithAuth('/api/system/update');
       const json = await readJson<{ data?: Status; error?: { message?: string } }>(res);
-      if (!res.ok || !json.data) { setError(json.error?.message || `HTTP ${res.status}`); return; }
-      setS(json.data); setError(null);
-      setForm(f => (f.channel ? f : { channel: json.data!.config.channel, image: json.data!.config.image, webPort: String(json.data!.config.webPort) }));
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+      if (!res.ok || !json.data) { setError(json.error?.message || `HTTP ${res.status}`); return null; }
+      const data = json.data;
+      setS(data); setError(null);
+      setForm(f => (f.channel ? f : { channel: data.config.channel, image: data.config.image, webPort: String(data.config.webPort) }));
+      return data;
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); return null; }
   }, []);
 
   useEffect(() => { if (isAdmin) void load(); }, [isAdmin, load]);
@@ -100,6 +107,34 @@ export default function UpdatesPage() {
     } finally { setBusy(null); }
   };
 
+  /**
+   * Ask every node to look again for its server now. This node answers at once; the others notice the request marker
+   * within a few seconds. The page follows the nodes it was meant to help until they answer or the wait ends (a node on
+   * an older build never reads the marker, so it is reported instead of spinning forever).
+   */
+  const recheckHosts = async () => {
+    if (!s) return;
+    const affected = s.plan.filter(p => p.needs_host).map(p => p.node);
+    if (!affected.length) return;
+    const before = new Map(s.nodes.filter(n => affected.includes(n.id)).map(n => [n.id, n.record?.at ?? null]));
+    setBusy('recheck');
+    try {
+      const res = await fetchWithAuth('/api/system/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'recheck' }) });
+      const json = await readJson<{ error?: { message?: string } }>(res);
+      if (!res.ok) { toast(json.error?.message || `HTTP ${res.status}`, { variant: 'error' }); return; }
+      const started = Date.now();
+      let latest = await load();
+      while (latest && Date.now() - started < RECHECK_WAIT_MS) {
+        if (recheckSummary(before, recheckNodes(latest, affected), { timedOut: false }).phase === 'done') break;
+        await new Promise(resolve => setTimeout(resolve, RECHECK_POLL_MS));
+        latest = await load();
+      }
+      if (!latest) return;
+      const result = recheckToast(recheckSummary(before, recheckNodes(latest, affected), { timedOut: true }));
+      toast(result.title, { description: result.description, variant: result.variant });
+    } finally { setBusy(null); }
+  };
+
   if (!isAdmin && user) return (<><PageHeader title="Updates" /><div><AdminOnlyNotice /></div></>);
 
   const latest = s?.latest?.commit ?? null;
@@ -107,6 +142,7 @@ export default function UpdatesPage() {
   const running = s?.rollout?.status === 'running';
   const previous = s?.previous ?? null;
   const rollback = s?.rollout?.kind === 'rollback';
+  const recheckNeeded = s?.plan.some(p => p.needs_host) ?? false;
 
   return (
     <>
@@ -149,6 +185,12 @@ export default function UpdatesPage() {
                 )}
                 <div className="flex flex-wrap items-center gap-2">
                   <Button variant="outline" size="sm" onClick={() => post({ action: 'check' }, 'check')} disabled={busy !== null}><RefreshCw />{busy === 'check' ? 'Checking…' : 'Check now'}</Button>
+                  {recheckNeeded && (
+                    <Button variant="outline" size="sm" onClick={() => void recheckHosts()} disabled={busy !== null || running}>
+                      {busy === 'recheck' ? <Loader2 className="animate-spin motion-reduce:animate-none" /> : <Search />}
+                      {busy === 'recheck' ? 'Asking every node…' : 'Check again'}
+                    </Button>
+                  )}
                   {!confirm ? (
                     <Button size="sm" onClick={() => setConfirm(true)} disabled={busy !== null || running || !latest || behind.length === 0 || s.problems.length > 0}>
                       <Download />Update all nodes to {short(latest)}

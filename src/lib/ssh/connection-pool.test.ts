@@ -81,4 +81,19 @@ describe('SSHConnectionPool.executeCommand retries', () => {
     await expect(pool.executeCommand('srv1', cfg, 'uptime')).rejects.toThrow('database is down');
     expect(h.exec).toHaveBeenCalledTimes(1);
   });
+
+  it('uses a separate sign-in for a fresh command and leaves pooled connections alone', async () => {
+    const pool = new SSHConnectionPool();
+    await pool.executeCommand('srv1', cfg, 'terminal');
+    const pooled = await h.connect.mock.results[0].value;
+    expect(pool.getStats().connections).toBe(1);
+
+    await pool.executeCommand('srv1', cfg, 'probe', { fresh: true });
+
+    expect(h.connect).toHaveBeenCalledTimes(2);
+    const fresh = await h.connect.mock.results[1].value;
+    expect(pooled.ended).toBe(false);
+    expect(fresh.ended).toBe(true);
+    expect(pool.getStats().connections).toBe(1);
+  });
 });

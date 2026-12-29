@@ -37,6 +37,11 @@ export interface ExecOptions {
   onData?: (text: string, isErr: boolean) => void;
   /** Abort to close the channel. */
   signal?: AbortSignal;
+  /**
+   * Use a new SSH sign-in for this command, then close it. Existing pooled connections (terminals, transfers, running
+   * commands) are left alone. Used when a re-check must see a changed account/group membership immediately.
+   */
+  fresh?: boolean;
 }
 
 interface Entry {
@@ -93,25 +98,10 @@ export class SSHConnectionPool {
 
     const entry = e;
     entry.connecting = (async () => {
-      // No catch: if the pinned key can't be read, don't connect (never fall back to accepting any key).
-      const fpRes = await rqlite.query('SELECT host_key_fingerprint FROM servers WHERE id = ?', [serverId]);
-      const expected = (fpRes?.values?.[0]?.[0] as string | null) || undefined;
-      const client: Client = await sshHelpers.connect({
-        host: cfg.host,
-        port: cfg.port,
-        username: cfg.username,
-        privateKey: cfg.privateKey,
-        passphrase: cfg.passphrase,
-        expectedFingerprint: expected,
-        onNewFingerprint: (fp: string) => {
-          rqlite.execute('UPDATE servers SET host_key_fingerprint = ? WHERE id = ? AND host_key_fingerprint IS NULL', [fp, serverId])
-            .catch(() => undefined);
-        },
-      });
+      const client = await this.connect(serverId, cfg);
       client.on('close', () => {
         if (entry.client === client) this.entries.delete(entry.key);
       });
-      client.on('error', () => { /* surfaced through exec failures */ });
       entry.client = client;
       return client;
     })();
@@ -125,9 +115,44 @@ export class SSHConnectionPool {
     }
   }
 
+  /** A new sign-in that is not stored in the pool. The caller closes it. */
+  private async connect(serverId: string, cfg: SSHConnectionConfig): Promise<Client> {
+    // No catch: if the pinned key can't be read, don't connect (never fall back to accepting any key).
+    const fpRes = await rqlite.query('SELECT host_key_fingerprint FROM servers WHERE id = ?', [serverId]);
+    const expected = (fpRes?.values?.[0]?.[0] as string | null) || undefined;
+    const client: Client = await sshHelpers.connect({
+      host: cfg.host,
+      port: cfg.port,
+      username: cfg.username,
+      privateKey: cfg.privateKey,
+      passphrase: cfg.passphrase,
+      expectedFingerprint: expected,
+      onNewFingerprint: (fp: string) => {
+        rqlite.execute('UPDATE servers SET host_key_fingerprint = ? WHERE id = ? AND host_key_fingerprint IS NULL', [fp, serverId])
+          .catch(() => undefined);
+      },
+    });
+    client.on('error', () => { /* surfaced through exec failures */ });
+    return client;
+  }
+
   async executeCommand(serverId: string, cfg: SSHConnectionConfig, command: string, opts: ExecOptions = {}): Promise<CommandResult> {
-    const client = await this.getConnection(serverId, cfg);
     const execOpts = { timeoutMs: opts.timeoutMs ?? 30000, stdin: opts.stdin, onData: opts.onData, signal: opts.signal };
+    if (opts.fresh) {
+      let client = await this.connect(serverId, cfg);
+      try {
+        // A retry on another fresh connection is still safe: the pool's rule is to retry only when the command
+        // provably never started.
+        return await sshHelpers.execRetrying(client, command, execOpts, async () => {
+          try { client.end(); } catch { /* already closed */ }
+          client = await this.connect(serverId, cfg);
+          return client;
+        });
+      } finally {
+        try { client.end(); } catch { /* already closed */ }
+      }
+    }
+    const client = await this.getConnection(serverId, cfg);
     // Retry once, on a fresh connection, only when the command provably never started: no channel was
     // opened, or the server never answered the exec request and the stdin it needs was never sent
     // (a Windows script fed on stdin). A connection lost mid-command resolves (connectionLost) in

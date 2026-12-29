@@ -25,7 +25,7 @@ export interface HostMissReason {
 const MAX_NAMES = 3;
 
 /** When the answer is checked again (a fix is never picked up instantly). */
-const RECHECK = 'Each node checks again at least every 30 minutes, and sooner while its own Updates page is open.';
+const RECHECK = 'Each node checks again at least every 30 minutes, and sooner while its own Updates page is open. Use "Check again" under Settings → Updates to ask every node to look now.';
 
 const ADD_SERVER = 'Add the server this node runs on under Settings → Servers.';
 const ADD_SERVER_TOO = 'If that does not help, add the server this node runs on under Settings → Servers.';
