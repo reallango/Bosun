@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { RateLimiter, IN_PROGRESS_RETRY_MS } from './rate-limiter';
+import {
+  RateLimiter, IN_PROGRESS_RETRY_MS,
+  beginDeviceLoginAttempt, settleDeviceLoginAttempt, checkDeviceLoginRateLimit,
+} from './rate-limiter';
 
 const MIN = 60 * 1000;
 
@@ -128,6 +131,32 @@ describe('RateLimiter.begin/settle', () => {
   });
 });
 
+describe('known-device login bucket', () => {
+  it('locks the device after five failures for 30 minutes', () => {
+    const userId = 'device-test-user-1';
+    const deviceId = 'device-test-id-1';
+    for (let i = 0; i < 5; i++) {
+      expect(beginDeviceLoginAttempt(userId, deviceId).allowed).toBe(true);
+      settleDeviceLoginAttempt(userId, deviceId, true);
+    }
+    const locked = checkDeviceLoginRateLimit(userId, deviceId);
+    expect(locked.allowed).toBe(false);
+    expect(locked.lockedUntil).toBeDefined();
+    expect(locked.retryAfterMs).toBeGreaterThan(29 * MIN);
+    expect(locked.retryAfterMs).toBeLessThanOrEqual(30 * MIN);
+  });
+
+  it('reserves at most five checks in a burst', () => {
+    const userId = 'device-test-user-2';
+    const deviceId = 'device-test-id-2';
+    for (let i = 0; i < 5; i++) expect(beginDeviceLoginAttempt(userId, deviceId).allowed).toBe(true);
+    const refused = beginDeviceLoginAttempt(userId, deviceId);
+    expect(refused.allowed).toBe(false);
+    expect(refused.inProgress).toBe(true);
+    expect(refused.retryAfterMs).toBe(IN_PROGRESS_RETRY_MS);
+  });
+});
+
 /**
  * The test-only switch is read when the module loads, so each case re-imports it
  * with the variable set. Only the exact value "1" may change anything.
@@ -149,6 +178,7 @@ describe('BOSUN_TEST_LIMITS', () => {
     expect(m.testLimitsEnabled()).toBe(false);
     expect(m.loginRateLimit).toEqual({ maxAttempts: 5, windowMs: 15 * MIN, lockoutMs: 30 * MIN });
     expect(m.accountLoginRateLimit).toEqual({ maxAttempts: 10, windowMs: 15 * MIN, lockoutMs: 0 });
+    expect(m.deviceLoginRateLimit).toEqual({ maxAttempts: 5, windowMs: 15 * MIN, lockoutMs: 30 * MIN });
 
     for (let i = 0; i < 20; i++) expect(m.consumeActionRateLimit('u').allowed).toBe(true);
     expect(m.consumeActionRateLimit('u').allowed).toBe(false);
@@ -163,6 +193,7 @@ describe('BOSUN_TEST_LIMITS', () => {
     expect(m.loginRateLimit.maxAttempts).toBeGreaterThan(5);
     expect(m.loginRateLimit.lockoutMs).toBe(30 * MIN);
     expect(m.accountLoginRateLimit.maxAttempts).toBeGreaterThan(10);
+    expect(m.deviceLoginRateLimit.maxAttempts).toBeGreaterThan(5);
 
     // Widget actions: far more than 20 a minute, but the limit is still there.
     for (let i = 0; i < 1000; i++) expect(m.consumeActionRateLimit('u').allowed).toBe(true);

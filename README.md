@@ -857,6 +857,16 @@ either no reset link is sent. The SMTP password is stored encrypted.
 sent by email, plus ten single-use backup codes. Password reset needs SMTP; without it,
 an admin resets the password from Settings → Users.
 
+**Sign-in limits.** Five failed password sign-ins from one address in 15 minutes lock that
+address for 30 minutes; ten failures on one account in 15 minutes, from any address, block
+that account for up to 15 minutes. A browser that completed a password sign-in before
+carries a signed known-device cookie, so it can still sign in while its shared address is
+locked by other people, as long as the account bucket has room. The cookie is not
+authentication, a password change or reset invalidates it, and the account bucket always
+applies, so it never raises the account ceiling; a cookie thief gains only a way past an
+address lockout. Someone flooding an account can still delay its owner by up to 15 minutes.
+See [docs/login-limits.md](docs/login-limits.md).
+
 **Single sign-on (OIDC)** (Settings → Single sign-on, admins) signs people in with
 Cloudflare Access or another OpenID Connect provider. A person must already have a
 Bosun account: the first sign-in links it by verified email, then the identity is

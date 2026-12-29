@@ -209,16 +209,66 @@ export function recordLoginAttempt(ip: string, username?: string): void {
 }
 
 /**
+ * Failed sign-ins for one known device (user id + device id), whatever the
+ * address. The cookie is proof of an earlier successful sign-in, so this
+ * bucket may be used while the address bucket is locked by other people. It
+ * does not bypass the account bucket: the account limit always applies, and
+ * device failures are also counted there. Device failures are counted on the
+ * address bucket only when that bucket was not already locked, so they cannot
+ * renew a lockout for the other people behind the address.
+ */
+export const deviceLoginRateLimit: RateLimitConfig = limitConfig(
+  { maxAttempts: 5, windowMs: 15 * 60 * 1000, lockoutMs: 30 * 60 * 1000 },
+  { maxAttempts: 100, windowMs: 15 * 60 * 1000, lockoutMs: 30 * 60 * 1000 },
+);
+const deviceLoginLimiter = new RateLimiter(deviceLoginRateLimit);
+
+function deviceLoginKey(userId: string, deviceId: string): string {
+  return `device:${userId}:${deviceId}`;
+}
+
+/** Reserve one attempt for a known device; the slot stays until settleDeviceLoginAttempt. */
+export function beginDeviceLoginAttempt(userId: string, deviceId: string): RateLimitResult {
+  return deviceLoginLimiter.begin(deviceLoginKey(userId, deviceId));
+}
+
+export function settleDeviceLoginAttempt(userId: string, deviceId: string, failed: boolean): void {
+  deviceLoginLimiter.settle(deviceLoginKey(userId, deviceId), failed);
+}
+
+export function checkDeviceLoginRateLimit(userId: string, deviceId: string): RateLimitResult {
+  return deviceLoginLimiter.check(deviceLoginKey(userId, deviceId));
+}
+
+/** Reserve one attempt on the address bucket. */
+export function beginAddressLoginAttempt(ip: string): RateLimitResult {
+  return loginLimiter.begin(ip);
+}
+
+export function settleAddressLoginAttempt(ip: string, failed: boolean): void {
+  loginLimiter.settle(ip, failed);
+}
+
+/** Reserve one attempt on the account bucket, whatever the address. */
+export function beginAccountLoginAttempt(username: string): RateLimitResult {
+  return accountLoginLimiter.begin(username.toLowerCase());
+}
+
+export function settleAccountLoginAttempt(username: string, failed: boolean): void {
+  accountLoginLimiter.settle(username.toLowerCase(), failed);
+}
+
+/**
  * Reserve one login attempt on the address and, when given, the account. The
  * slots stay reserved until settleLoginAttempt, so a burst can never run more
  * password checks than maxAttempts.
  */
 export function beginLoginAttempt(ip: string, username?: string): RateLimitResult {
-  const byIp = loginLimiter.begin(ip);
+  const byIp = beginAddressLoginAttempt(ip);
   if (!byIp.allowed || !username) return byIp;
-  const byAccount = accountLoginLimiter.begin(username.toLowerCase());
+  const byAccount = beginAccountLoginAttempt(username);
   if (!byAccount.allowed) {
-    loginLimiter.settle(ip, false);
+    settleAddressLoginAttempt(ip, false);
     return byAccount;
   }
   return { ...byIp, remainingAttempts: Math.min(byIp.remainingAttempts, byAccount.remainingAttempts) };
@@ -226,8 +276,8 @@ export function beginLoginAttempt(ip: string, username?: string): RateLimitResul
 
 /** Settle an attempt reserved by beginLoginAttempt: success releases it, failure counts it. */
 export function settleLoginAttempt(ip: string, username: string | undefined, failed: boolean): void {
-  loginLimiter.settle(ip, failed);
-  if (username) accountLoginLimiter.settle(username.toLowerCase(), failed);
+  settleAddressLoginAttempt(ip, failed);
+  if (username) settleAccountLoginAttempt(username, failed);
 }
 
 export function checkSSHRateLimit(serverId: string): RateLimitResult {

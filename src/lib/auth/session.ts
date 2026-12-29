@@ -11,6 +11,9 @@ import { createAccessToken, generateRefreshToken, hashToken, verifyAccessToken }
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { fail } from '@/lib/api/response';
 import { clientIpFromHeaders } from '@/lib/net/client-ip';
+import { cookieOptions } from './cookies';
+
+export { cookieOptions };
 
 export const ACCESS_MAX_AGE = 15 * 60;
 export const REFRESH_MAX_AGE = 7 * 24 * 60 * 60;
@@ -60,10 +63,6 @@ export async function findUserByEmail(email: string): Promise<AuthUser | null> {
 /** The client's address (see src/lib/net/client-ip.js), or 'unknown'. */
 export function clientIp(request: NextRequest): string {
   return clientIpFromHeaders((name: string) => request.headers.get(name));
-}
-
-export function cookieOptions(maxAge: number) {
-  return { httpOnly: true, secure: process.env.COOKIE_SECURE === 'true', sameSite: 'strict' as const, path: '/', maxAge };
 }
 
 export function setAccessCookie(response: NextResponse, token: string) {

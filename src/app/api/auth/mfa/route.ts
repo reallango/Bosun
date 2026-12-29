@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isNoQuorumError } from '@/lib/db/rqlite-client';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { clientIp, findUserById, startSession } from '@/lib/auth/session';
+import { setKnownDeviceCookie } from '@/lib/auth/device-cookie';
 import {
   getChallenge, challengeUsable, registerAttempt, markChallengeUsed, verifySecondFactor, mfaLimiter, MAX_CHALLENGE_ATTEMPTS,
 } from '@/lib/auth/mfa';
@@ -61,7 +62,9 @@ export async function POST(request: NextRequest) {
     if (result.via === 'backup') {
       await logAudit({ userId: user.id, action: 'auth.mfa_backup_code_used', status: 'success', ipAddress: ip });
     }
-    return await startSession(request, user, `mfa: ${result.via}`);
+    const response = await startSession(request, user, `mfa: ${result.via}`);
+    setKnownDeviceCookie(request, response, user);
+    return response;
   } catch (error) {
     if (isNoQuorumError(error)) {
       return NextResponse.json({ error: { message: error.message, code: error.code } }, { status: 503 });
