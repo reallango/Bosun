@@ -37,6 +37,8 @@ interface Status {
   previous: string | null;
   /** The widget packages a rollback would find (null when there is nothing to roll back to). */
   rollbackPackages: RollbackPackagePreview | null;
+  /** The database version a rollback would meet (null when there is nothing to roll back to). */
+  rollbackSchema: { commit: string; target: number | null; current: number | null; blocked: boolean; message: string | null } | null;
   rollout: {
     kind: 'update' | 'rollback'; target: string; from: string | null; image: string; started_by: string; started_at: string;
     finished_at: string | null; status: string; backup: string | null;
@@ -142,6 +144,7 @@ export default function UpdatesPage() {
   const running = s?.rollout?.status === 'running';
   const previous = s?.previous ?? null;
   const rollback = s?.rollout?.kind === 'rollback';
+  const rollbackSchema = s?.rollbackSchema ?? null;
   const recheckNeeded = s?.plan.some(p => p.needs_host) ?? false;
 
   return (
@@ -208,10 +211,15 @@ export default function UpdatesPage() {
                       size="sm"
                       className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                       onClick={() => setConfirmRollback(true)}
-                      disabled={busy !== null || s.problems.length > 0}
+                      disabled={busy !== null || s.problems.length > 0 || !!rollbackSchema?.blocked}
                     >
                       <RotateCcw />Roll back to {short(previous)}
                     </Button>
+                  )}
+                  {rollbackSchema?.blocked && (
+                    <p className="w-full rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+                      {rollbackSchema.message}
+                    </p>
                   )}
                 </div>
               </CardContent>
@@ -280,6 +288,7 @@ export default function UpdatesPage() {
         onOpenChange={setConfirmRollback}
         targetShort={short(previous)}
         preview={s?.rollbackPackages ?? null}
+        schema={rollbackSchema}
         busy={busy !== null}
         onRollback={async (packages) => { await post({ action: 'rollback', confirm: true, packages }, 'rollback', true); }}
       />

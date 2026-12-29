@@ -377,7 +377,7 @@ describe('a node that did not come back (diagnostics)', () => {
       logs) printf 'starting\nError: cannot open /data/rqlite: permission denied\n' ;;
       update|stop|rm|rename|start|tag) exit 0 ;;
     esac`);
-    const r = run(restoreScript('bosun', 'bosun:latest'));
+    const r = run(restoreScript('bosun', 'bosun:latest', { schemaAttempts: 1, schemaSleepSec: 0 }));
     expect(r.stdout).toContain('FAILED_STATE restarting, exit code 1, 7 restarts');
     expect(r.stdout).toContain('FAILED_LOG Error: cannot open /data/rqlite: permission denied');
     expect(r.stdout).toContain('DONE restored bosun');
@@ -398,6 +398,92 @@ describe('a node that did not come back (diagnostics)', () => {
     expect(waitProblem(web, { healthy: true, commit: '25cbe2ad1cee' }, true, '1b40444abc')).toBe('it reports commit 25cbe2a, not 1b40444');
     expect(waitProblem(web, { healthy: true, commit: '1b40444abc' }, false, '1b40444abc')).toBe('its database node is not reachable from the cluster');
     expect(waitProblem(null, { healthy: false, commit: null }, false, 'x')).toContain('no web address');
+  });
+});
+
+describe('a database newer than the previous build', () => {
+  const IMG = 'ghcr.io/reallango/bosun:sha-abcdef1';
+  const replaceWithSchema = (schemaVersion: number) => replaceScript(createArgs(raw, IMG), {
+    self: false, healthTimeoutSec: 30, name: 'bosun', image: IMG, commit: 'abcdef1',
+    schemaVersion, schemaAttempts: 1, schemaSleepSec: 0,
+  });
+  // The new container starts and then exits: every rollback path is taken.
+  const failingNew = (exec: string) => fakeDocker(`case "$1" in
+    pull) exit 0 ;;
+    inspect) case "$5" in
+      '{{.State.Running}}') echo true ;;
+      '{{.Id}}') exit 1 ;;
+      '{{.State.Status}}') echo exited ;;
+    esac ;;
+    exec) ${exec} ;;
+    rename|stop|start|rm) exit 0 ;;
+    create) echo ${NEW} ;;
+  esac`);
+
+  it.skipIf(!hasSh)('puts the previous container back when the database schema did not change', () => {
+    failingNew('echo 48');
+    const r = run(replaceWithSchema(48));
+    expect(r.stdout).toContain('the old container bosun was restored');
+    expect(calls().some(c => c[0] === 'rename' && c[1] === 'bosun-bosun-prev' && c[2] === 'bosun')).toBe(true);
+  });
+
+  it.skipIf(!hasSh)('puts the previous container back when the database version cannot be read', () => {
+    failingNew('exit 1');
+    const r = run(replaceWithSchema(48));
+    expect(r.stdout).toContain('the old container bosun was restored');
+  });
+
+  it.skipIf(!hasSh)('keeps the new container, and says why, when the database is newer than the previous build supports', () => {
+    failingNew('echo 49');
+    const r = run(replaceWithSchema(48));
+    expect(r.stdout).toContain('the previous container was not restored');
+    expect(r.stdout).toContain('schema version 49');
+    expect(r.stdout).toContain('only supports 48');
+    expect(r.stdout).not.toContain('DONE replaced');
+    const c = calls();
+    expect(c.some(x => x[0] === 'rename' && x[1] === 'bosun-bosun-prev' && x[2] === 'bosun')).toBe(false);
+    expect(c.some(x => x[0] === 'rm' && x.includes(NEW))).toBe(false);
+  });
+
+  // The new container crash-loops before it can report anything; the previous image's label says what it supports.
+  const failedRestore = (label: string, db: string) => fakeDocker(`case "$1" in
+    image) echo ${label} ;;
+    exec) ${db === '' ? 'exit 1' : `echo ${db}`} ;;
+    inspect) case "$*" in
+      *'{{.Name}}'*bosun-bosun-prev*) echo /bosun-bosun-prev ;;
+      *'{{.State.Status}}'*) echo 'restarting, exit code 1, 7 restarts' ;;
+      *'{{.Image}}'*) echo sha256:old ;;
+      *) exit 0 ;;
+    esac ;;
+    logs) printf 'starting\n' ;;
+    update|stop|rm|rename|start|tag) exit 0 ;;
+  esac`);
+  const restore = () => run(restoreScript('bosun', 'bosun:latest', { schemaAttempts: 1, schemaSleepSec: 0 }));
+
+  it.skipIf(!hasSh)('restores when the database schema did not change', () => {
+    failedRestore('48', '48');
+    expect(restore().stdout).toContain('DONE restored bosun');
+  });
+
+  it.skipIf(!hasSh)('restores when the previous image has no schema label', () => {
+    failedRestore('', '49');
+    expect(restore().stdout).toContain('DONE restored bosun');
+  });
+
+  it.skipIf(!hasSh)('restores when the database version cannot be read', () => {
+    failedRestore('48', '');
+    expect(restore().stdout).toContain('DONE restored bosun');
+  });
+
+  it.skipIf(!hasSh)('does not restore when the database is newer than the previous image supports', () => {
+    failedRestore('48', '49');
+    const r = restore();
+    expect(r.stdout).toContain('REFUSED');
+    expect(r.stdout).toContain('schema version 49');
+    expect(r.stdout).toContain('only supports 48');
+    const c = calls();
+    expect(c.some(x => x[0] === 'rename' && x[1] === 'bosun-bosun-prev' && x[2] === 'bosun')).toBe(false);
+    expect(c.some(x => x[0] === 'stop')).toBe(false);
   });
 });
 

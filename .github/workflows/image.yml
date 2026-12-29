@@ -60,6 +60,12 @@ jobs:
           level=$(sed -nE 's/^export const WIDGET_API_LEVEL = ([0-9]+).*/\1/p' src/lib/widgets/api-level.ts | head -1)
           echo "level=${level:-1}" >> "$GITHUB_OUTPUT"
 
+      # The database schema version goes into an image label too, so a rollback (and a failed update) can tell whether
+      # a build can open the database. It is read from the last entry of MIGRATIONS, not typed here.
+      - name: Schema version
+        id: schema
+        run: echo "version=$(node scripts/schema-version.mjs)" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v4
 
       - name: Sign in to the registry
@@ -81,6 +87,7 @@ jobs:
             BOSUN_CHANNEL=${{ steps.names.outputs.branch }}
             BOSUN_VERSION=${{ steps.names.outputs.version }}
             WIDGET_API_LEVEL=${{ steps.widget-api.outputs.level }}
+            SCHEMA_VERSION=${{ steps.schema.outputs.version }}
           tags: ${{ steps.names.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
