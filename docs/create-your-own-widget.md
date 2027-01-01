@@ -371,7 +371,7 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | Key | What it does | Limits and notes |
 | --- | --- | --- |
 | `data` | Where rows come from. `source: "snapshot"` (a poller section: `cpu_memory`, `disks`, `disk_io`, `gpus`, `system`, `net_rates`, `network`, `network_headline`, `services`, `metrics`; `also`, `server`) or `"command"` (a script via `script` + `args`, or an inline `command`). | `permission` required. Script data: `cacheSec` 5-86400, `timeoutSec` 1-900, `initialDelaySec` 0-3600, `cacheSecFrom: "config.<key>"`. `parse`: json, jsonlines, lines, text. `when` (level 20) skips collection per widget instance. `resources` limits rows to granted stacks/containers. Datasets may set `maxOutputKb` (level 30; 1-8192) for a large result. |
-| `view` | `list`, `table`, `fields`, `chart`, `text` or `layout` (v2). | Layout blocks: `section`, `kv`, `stat`, `gauges`, `meters`, `info`, `text`, `notice`, `buttons`, `form`, `select`, `jobProgress`, `view`, `tabs`, `editor`, `code`, `credentials`, `gates`, `terminal`, `files` (level 30). A list `row` may carry `icon` and `link` (level 30; see section 9). |
+| `view` | `list`, `table`, `fields`, `chart`, `text` or `layout` (v2). | Layout blocks: `section`, `kv`, `stat`, `gauges`, `meters`, `info`, `text`, `notice`, `buttons`, `form`, `select`, `jobProgress`, `view`, `tabs`, `editor`, `code`, `credentials`, `gates`, `terminal`, `files` (level 30), `camera` (level 36), `columns` and `upload` (level 36). A list `row` may carry `icon` and `link` (level 30; see section 9). |
 | `actions` | Up to 64 (40 before level 6). Kinds: `command` (inline), `script` (variants), `terminal`, `screen`, `power`, `display`, `download` and `upload` (level 30). | Needs one of your permissions, except `power` (fixed to `power.restart` / `power.shutdown`). Icons for actions are limited to: play, square, rotate-cw, scroll-text, trash-2, download, upload, power, refresh-cw, terminal-square, pause, info, pencil, plus, copy, settings, external-link, layers. `confirm` (`title`, `text`, `destructive`, `requireText`), `result` toast/text/none, `after` refresh/none, `invalidates`, `followUp` (level 24), `disruptive` (level 35), `target`, `when`. |
 | `scripts` | Host scripts (section 5). | 48 max. |
 | `state` | A probe script run on a timer; its typed `key=value` output is the widget's `state.` context. | Script must have no parameters; `periodSec` 30-86400, `initialDelaySec` 0-3600, `cacheSec` 0-3600, up to 40 fields. |
@@ -524,6 +524,8 @@ The view shows it with a layout block — in a widget view and in a screen:
 ```json
 { "type": "camera", "mode": "live" }
 { "type": "camera", "mode": "latest", "history": true }
+{ "type": "camera", "mode": "latest", "rotate": "{datasets.summary.camera.rotation}",
+  "flipX": "{datasets.summary.camera.flipHorizontal}", "flipY": "{datasets.summary.camera.flipVertical}" }
 ```
 
 `live` is the stream (at most two frames a second, one host process per camera on each node, shared by every viewer,
@@ -558,6 +560,41 @@ The same permission as the action is checked, a picture that fails renders nothi
 ever used — an external URL is not accepted. The URL Bosun builds carries the action's own parameters filled from the row
 plus `widget_id` (the widget instance the picture belongs to), which never reaches the script: it is a scope, and it is
 what the audit entry names. An `upload` and a `download` accept it in the query string for the same reason.
+
+### Columns, upload and download (level 36)
+
+Two blocks that lay a page out, and one action kind that saves a file:
+
+```json
+{ "type": "columns", "columns": [
+  { "width": 2, "blocks": [{ "type": "camera", "mode": "latest" }] },
+  { "width": 1, "blocks": [{ "type": "text", "text": "Idle" }] }
+] }
+{ "type": "upload", "action": "upload_file", "label": "Upload a print file", "accept": ".gcode,.gco",
+  "params": { "folder": "context.folder" }, "overwrite": "overwrite", "choices": ["start"] }
+```
+
+`columns` holds 2 or 3 columns, each as wide as the share it asks for (`width` 1-3, default 1): side by side while the
+block itself is at least 720 px wide, and stacked in the order they are written below that, so a phone shows them one
+after another. A `columns` block cannot hold another one, not even inside a section or a tab of one of its columns.
+Everything that walks blocks walks into it — validation, screens, dataset references, the actions a person can reach,
+the public spec and the settings an editor declares — so a block inside a column behaves exactly like one at the top.
+
+`upload` is one file at a time into one of the widget's `upload` actions: a button and a drop area, progress, a cancel
+button and whatever the server says, on success and on failure. The file's own name fills the action's `name`
+parameter, and a block may not set that parameter itself. `params` fills the action's other parameters from the
+context (`{context.folder}` or `literal:<text>`), `choices` lists up to four boolean parameters shown as checkboxes,
+and `accept` is the file type list the picker and the drop area offer. On 409 `CONFLICT` (the action's
+`stream.conflictExitCode`) the block asks "Replace <name>?" and sends the file again with the `overwrite` parameter
+true, which must name a boolean parameter of the action. `widget_id` is always sent — it names the widget instance
+whose settings fill `stream.args`, and the audit entry — `confirm=1` only after the person answered the action's own
+confirmation, and the screen's datasets are refreshed after a successful upload. The block hides itself when the
+caller may not run the action, and it works with a finger as well as with a mouse.
+
+A `download` action is a button like any other: as a row action of a list or a table, and in a `buttons` block, it
+saves the file through the widget-streams route, with the row's own parameters, `widget_id`, and `confirm=1` only when
+the action declares a confirmation. It keeps the icon and the place in the row menu that other row actions have, and a
+download that fails says why instead of opening a blank tab.
 
 Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its old Windows alias. Level 26 adds
 `commands: { "<platformId>": "..." }`; the two old fields are aliases of `commands.linux` / `commands.windows` and may
@@ -658,7 +695,7 @@ zip import and in the available list), and in a cluster defers a version until e
 | 33 | Windows stream actions and per-platform parameter patterns. A stream action's script may ship a `.ps1` file (or both `.sh` and `.ps1`); on Windows the script travels on stdin before the body (`$in` / `$out` are handle-backed streams, `$env:BOSUN_STREAM_SIZE` is the declared upload size, and an abort looks like EOF so the script must check the size). A string parameter's `pattern` may be a map keyed by a platform id, `posix` / `powershell` or `default` (looked up by exact id, then family, then `default`). The view context exposes `platform.id` and `platform.family` (`posix` / `powershell`) for `when`. A package that uses any of these sets `requires.api` to 33. |
 | 34 | `own` on a script action (`{ "permission": "<your own permission>" }`) runs it for a caller who holds only that own permission, with `BOSUN_OWN_PRINCIPAL` set to the caller's id, and `stamp` passes the caller's id and the instance label to a script that does not run in own mode; `dismiss` clears one row of the ownership suggestion; `ownership` on the widget (`{ "scan": "<script>" }`) is a read-only scan the poller runs so core can report which objects the package owns (see [Ownership](docker-own-resources.md)). A package that uses any of these sets `requires.api` to 34. |
 | 35 | The busy guard: `guard` on a widget and `disruptive: true` on a script or command action (section 6, "Busy guard"). A package that uses either sets `requires.api` to 35. |
-| 36 | The camera: `camera` on a widget (one long-running frame script, its settings, its permission, when Bosun records and the optional `status` dataset), the `camera` layout block (`mode: "live"` or `"latest"`, `history`), and a small lazy-loaded `image` on a list `row` or a table column, taken from one of the package's `download` actions whose `stream.type` is an image type (section 6, "Camera"). Also `stream.args` on an `upload` or `download` action (`"stream": { "script": "put", "args": { "base_url": "config.base_url" } }`): script parameters filled from the stored settings of the widget named by `widget_id`, which the caller cannot send and without which the request is refused; and `lockedArgs` on a dataset (`"lockedArgs": ["base_url"]`, names of its `args`), which a caller may no longer send. A package that uses any of these sets `requires.api` to 36. |
+| 36 | The camera: `camera` on a widget (one long-running frame script, its settings, its permission, when Bosun records and the optional `status` dataset), the `camera` layout block (`mode: "live"` or `"latest"`, `history`), and a small lazy-loaded `image` on a list `row` or a table column, taken from one of the package's `download` actions whose `stream.type` is an image type (section 6, "Camera"). Also the `columns` layout block (2 or 3 columns with width shares, side by side at 720 px and wider, stacked below, never nested) and the `upload` layout block (one file at a time into an `upload` action, with progress, cancel, the action's own `name` parameter filled from the file, `params`, `choices` and "Replace <name>?" on a 409 through the action's `overwrite` parameter); a `download` action used as a row action or in a `buttons` block saves the file; and `rotate`, `flipX` and `flipY` on a `camera` block, which turn the picture with CSS only, the frames themselves unchanged. Also `stream.args` on an `upload` or `download` action (`"stream": { "script": "put", "args": { "base_url": "config.base_url" } }`): script parameters filled from the stored settings of the widget named by `widget_id`, which the caller cannot send and without which the request is refused; and `lockedArgs` on a dataset (`"lockedArgs": ["base_url"]`, names of its `args`), which a caller may no longer send. A package that uses any of these sets `requires.api` to 36. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for
