@@ -38,7 +38,7 @@
         "w": 12,
         "h": 8
       },
-      "phone_height": 4,
+      "phone_height": 6,
       "refresh_interval": 15,
       "supports": [
         "linux"
