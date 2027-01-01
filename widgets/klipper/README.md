@@ -416,12 +416,11 @@ host: they travel with the script text.
   condition code and the real layout rules (`toGridSize`, `fitsBox`, `actionApplies`), including the floor of each look;
   nobody has looked at them on a dashboard yet. In particular the editor forms on the Control page (a number field and
   a select) have not been typed into.
-- **Uploading, downloading and deleting several files at once are not part of the widget.** An `upload` or a
-  `download` action is a stream, and a stream action has no `variants` in the spec, so its address would have to come from
-  the caller — exactly what this package refuses. Bulk delete is left out for the same reason: a bulk action hands the
-  script a list of files and no place to put a per-file refusal that a person can read, so the Files page deletes one file
-  at a time, each with its own confirmation and its own check. Upload a file with Mainsail, Fluidd or KlipperScreen; the
-  page says so.
+- **Uploading and downloading are not part of the widget.** An `upload` or a `download` action is a stream, and a
+  stream action has no `variants` in the spec, so its address would have to come from the caller — exactly what this
+  package refuses. Upload a file with Mainsail, Fluidd or KlipperScreen. Deleting several files **is** there (`bulk` on
+  the Files table): Bosun sends one `delete_file` run per selected file, each checked against the printer's own list, so a
+  name that is not listed refuses on its own and the others still go.
 - **Subfolders on a real printer.** The folder walk is tested against the fake Moonraker (which now answers the way a
   real one does: `filename`, `dirs`, `disk_usage`) with nested folders, hidden folders, a folder 6 levels down and 61
   folders. No real printer with a deep tree was read, so the 60-folder and 5-level limits are untested in practice, and so

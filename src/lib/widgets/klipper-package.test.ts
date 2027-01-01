@@ -2680,6 +2680,27 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     }
   }, 60_000);
 
+  it("deletes several files one at a time, as the table's bulk run does, and refuses the one that is not listed",
+    async () => {
+      // A bulk run in the browser sends one request per selected row through the same script, so each name is checked
+      // against the printer's own list on its own and one bad name does not delete the others by accident.
+      const fake = await printer({ printState: 'standby' });
+      for (const file of ['benchy.gcode', 'parts/bracket.gcode']) {
+        const { answer } = await run('delete_file', widgetParams(fake.url, 'control', { file }));
+        expect(answer, file).toMatchObject({ ok: true });
+      }
+      expect(endpoints(fake)).toEqual([
+        '/server/files/gcodes/benchy.gcode', '/server/files/gcodes/parts/bracket.gcode',
+      ]);
+      expect(writes(fake).map(write => write.method)).toEqual(['DELETE', 'DELETE']);
+      // A second row naming a file the printer no longer has (or never had) refuses on its own, and sends nothing.
+      for (const file of ['benchy.gcode', 'gone.gcode']) {
+        const bad = await run('delete_file', widgetParams(fake.url, 'control', { file }));
+        expect(bad.answer!.ok, file).toBe(false);
+      }
+      expect(writes(fake)).toHaveLength(2);
+    }, 60_000);
+
   it('reports a refused write with the printer\'s own sentence, and sends nothing twice', async () => {
     const fake = await printer({ printState: 'printing', refuse: {
       '/printer/print/pause': { status: 400, message: 'Cannot pause, the printer is not printing' },
