@@ -247,7 +247,8 @@ function refusalMessage(blocking: GuardAnswer[]): string {
   const parts = blocking.map(a => (a.state === 'busy'
     ? `${a.label} is busy: ${a.reason || 'no reason was given'}`
     : `${a.label} could not tell whether the host is busy: ${a.reason || 'no reason was given'}`));
-  const text = parts.join(' ');
+  // Each reason is the package's own text, with or without a full stop: several must still read as sentences.
+  const text = parts.length > 1 ? parts.map(s => (/[.!?]$/.test(s) ? s : `${s}.`)).join(' ') : parts.join(' ');
   return text.length > MAX_REFUSAL ? `${text.slice(0, MAX_REFUSAL - 1)}…` : text;
 }
 

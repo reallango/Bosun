@@ -328,7 +328,7 @@ describe('guardHostBusy', () => {
     expect(body.error.code).toBe('HOST_BUSY');
     // The actionable reason leads; the guard that could not tell is still named.
     expect(body.error.message).toBe(
-      'Parity check is busy: printing x.gcode, 75% Render farm could not tell whether the host is busy: Render farm answered busy: null instead of true or false',
+      'Parity check is busy: printing x.gcode, 75%. Render farm could not tell whether the host is busy: Render farm answered busy: null instead of true or false.',
     );
     expect(details().blockers).toEqual([
       { widget: 'parity', state: 'busy', reason: 'printing x.gcode, 75%' },
