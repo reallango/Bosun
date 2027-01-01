@@ -63,7 +63,7 @@ describe('screen dataset cache', () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args: {}, fresh: true }),
     }), params);
     expect(res.status).toBe(200);
-    expect(h.loadDataset).toHaveBeenCalledWith('s1', expect.anything(), 'containers', {}, { fresh: true });
+    expect(h.loadDataset).toHaveBeenCalledWith('s1', expect.anything(), 'containers', {}, { fresh: true, resolved: true });
   });
 
   it('reads the arguments of the widget instance the caller names', async () => {

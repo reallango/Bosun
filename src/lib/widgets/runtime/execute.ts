@@ -317,12 +317,18 @@ export async function resolveDatasetArgs(
  */
 export async function loadDataset(
   serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown,
-  opts: { fresh?: boolean; instanceId?: string | null } = {},
+  opts: {
+    fresh?: boolean; instanceId?: string | null;
+    /** `rawArgs` came out of `resolveDatasetArgs`: do not resolve them again (a locked value would look caller-sent). */
+    resolved?: boolean;
+  } = {},
 ): Promise<{ data: unknown; collectedAt: string }> {
   const ds = loaded.spec.datasets?.[datasetId];
   const script = ds ? loaded.spec.scripts?.[ds.script] : undefined;
   if (!ds || !script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
-  const values = await resolveDatasetArgs(serverId, loaded, datasetId, rawArgs, { instanceId: opts.instanceId });
+  const values = opts.resolved
+    ? rawArgs as Record<string, unknown>
+    : await resolveDatasetArgs(serverId, loaded, datasetId, rawArgs, { instanceId: opts.instanceId });
   // A core ownership report: read Bosun's own rows for this server, no host script runs (level 34).
   if (ds.runtime === 'ownership') {
     const { loadOwnedObjects } = await import('@/lib/widgets/ownership/report');

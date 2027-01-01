@@ -31,8 +31,11 @@ afterAll(() => {
   for (const dir of binDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+let job = 0;
 function commandFor(script: string): string {
-  return buildStreamInvocation('linux', script, {}, { jobId: 'camera0001', stopWhenInputEnds: true }).command;
+  // A name of its own per run: the launcher keeps a file under that name, and two runs must not share it.
+  job += 1;
+  return buildStreamInvocation('linux', script, {}, { jobId: `camera-${process.pid}-${job}`, stopWhenInputEnds: true }).command;
 }
 
 function running(pattern: string): boolean {
@@ -85,5 +88,19 @@ describe.each(shells)('the launcher of a long-running stream script (%s)', (name
     child.stdin.end();
     expect(await waitFor(() => !running(marker) && !running('sleep 77322'), 15_000)).toBe(true);
     await exited;
+  }, 40_000);
+
+  it('does not let the script go on to its next line while it is being stopped', async () => {
+    const next = `7733${name.length}`;
+    // The script waits on its first child; the many others give it time to go on if it is stopped after that child.
+    const script = `sleep 88211 & first=$!\ni=0; while [ $i -lt 80 ]; do sleep 88211 & i=$((i+1)); done\nwait $first\nsleep ${next} &\nwait`;
+    const child = spawn('/bin/sh', ['-c', commandFor(script)], {
+      env: env(pathWithShell(name, real)), stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    expect(await waitFor(() => running('^sleep 88211'), 10_000)).toBe(true);
+    const exited = new Promise<number | null>(resolve => child.on('exit', c => resolve(c)));
+    child.stdin.end();
+    await exited;
+    expect(running(`^sleep (88211|${next})`)).toBe(false);
   }, 40_000);
 });

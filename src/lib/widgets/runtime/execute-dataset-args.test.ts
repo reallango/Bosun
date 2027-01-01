@@ -45,7 +45,7 @@ vi.mock('@/lib/widgets/credentials', () => ({
 vi.mock('@/lib/crypto/keys', () => ({ decrypt: (v: string) => v }));
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'k' }));
 
-import { invalidateDatasets, loadDataset, type LoadedSpec } from './execute';
+import { invalidateDatasets, loadDataset, resolveDatasetArgs, type LoadedSpec } from './execute';
 
 const params = {
   backends: { type: 'string' as const, maxLength: 64, pattern: '^[a-z,]*$', default: 'none' },
@@ -105,6 +105,9 @@ describe('loadDataset fills a declared argument from the stored widget settings'
     await expect(loadDataset('s1', locked, 'vms', { backends: 'incus' })).rejects.toMatchObject({ status: 400, code: 'ARG_LOCKED' });
     expect(h.run).not.toHaveBeenCalled();
     expect((await loadDataset('s1', locked, 'vms', { access: 'sudo' })).data).toEqual({ backends: 'libvirt', access: 'sudo' });
+    // The route resolves first (for its cache key) and passes the result on: that is not a caller-sent value.
+    const values = await resolveDatasetArgs('s1', locked, 'vms', {});
+    expect((await loadDataset('s1', locked, 'vms', values, { resolved: true })).data).toEqual({ backends: 'libvirt', access: 'direct' });
     h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'LIBVIRT!' } } }];
     await expect(loadDataset('s1', locked, 'vms', {})).rejects.toMatchObject({ status: 400, code: 'INVALID_SETTING' });
   });
