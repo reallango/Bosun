@@ -41,7 +41,8 @@ function messageOf(err) {
   if (!err) return 'the camera stream ended';
   const text = typeof err === 'string' ? err : (err.message || String(err));
   // eslint-disable-next-line no-control-regex
-  return String(text).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 300) || 'the camera stream ended';
+  const clean = String(text).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return clean.slice(0, 300) || 'the camera stream ended';
 }
 
 class CameraRecorder {

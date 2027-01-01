@@ -99,7 +99,7 @@ class PictureStore {
    * stops growing).
    * @param {string} key
    * @param {{ bytes: Buffer, type: string }} frame
-   * @returns {{ id: string, at: number, type: string, bytes: number } | null}
+   * @returns {{ id: string, at: number, type: string, size: number } | null}
    */
   writeHistory(key, frame, at = Date.now()) {
     const type = imageTypeOf(frame && frame.bytes);
@@ -108,7 +108,7 @@ class PictureStore {
     const dir = this.ensureCamera(key);
     const id = pictureId(at);
     this.writeAtomic(path.join(dir, `${id}.${ext}`), frame.bytes);
-    return { id, at: Math.floor(at), type, bytes: frame.bytes.length };
+    return { id, at: Math.floor(at), type, size: frame.bytes.length };
   }
 
   /** The newest picture, or null when there is none yet. */
@@ -160,7 +160,7 @@ class PictureStore {
       if (!EXTENSIONS.includes(ext) || !PICTURE_ID_RE.test(id)) continue;
       try {
         const st = this.fs.statSync(path.join(dir, name));
-        out.push({ id, at: Number(id.split('-')[0]), bytes: st.size, type: ext === 'jpg' ? 'image/jpeg' : `image/${ext}` });
+        out.push({ id, at: Number(id.split('-')[0]), size: st.size, type: ext === 'jpg' ? 'image/jpeg' : `image/${ext}` });
       } catch { /* vanished while listing */ }
     }
     out.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
@@ -215,11 +215,11 @@ class PictureStore {
     pictures = this.listHistory(key);
     // Then size: the whole folder (the newest picture counts towards the budget).
     const latest = this.readLatest(key);
-    let total = pictures.reduce((n, p) => n + p.bytes, 0) + (latest ? latest.bytes.length : 0);
+    let total = pictures.reduce((n, p) => n + p.size, 0) + (latest ? latest.bytes.length : 0);
     for (const item of pictures) {
       if (total <= maxBytes) break;
       drop(item);
-      total -= item.bytes;
+      total -= item.size;
     }
     const usage = this.usage(key);
     return { removed, bytes: usage.bytes, pictures: usage.pictures };

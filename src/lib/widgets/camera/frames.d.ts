@@ -14,6 +14,7 @@ export function frameHeaders(type: string): Record<string, string>;
 export class FrameParser {
   constructor(opts?: { maxBytes?: number });
   maxBytes: number;
+  buf: Buffer;
   stats: { frames: number; junk: number; badHeader: number; oversize: number; notImage: number; mismatch: number };
   reset(): void;
   push(chunk: Buffer | string): Frame[];

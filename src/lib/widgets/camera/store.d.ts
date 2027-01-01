@@ -1,8 +1,8 @@
 import type { Frame } from './frames';
 
 export interface StoredPicture { bytes: Buffer; type: string; at: number }
-export interface HistoryItem { id: string; at: number; bytes: number; type: string }
-export interface StoredHistoryPicture extends HistoryItem { size: number }
+export interface HistoryItem { id: string; at: number; size: number; type: string }
+export interface StoredHistoryPicture extends HistoryItem { bytes: Buffer }
 export interface StoreUsage { bytes: number; pictures: number }
 export interface FreeSpace { free: number; total: number }
 

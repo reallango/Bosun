@@ -55,7 +55,9 @@ function declaredNumber(raw, ctx) {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
   if (typeof raw !== 'string' || !raw) return null;
   if (raw.startsWith('config.')) {
-    const n = Number(configValue(ctx.config, raw));
+    const value = configValue(ctx.config, raw);
+    if (value === undefined || value === null || value === '') return null;
+    const n = Number(value);
     return Number.isFinite(n) ? n : null;
   }
   if (raw.startsWith('data.')) {
