@@ -203,6 +203,13 @@ describe('askGuard', () => {
     expect(r).toMatchObject({ state: 'busy', label: 'Parity check', reason: 'The check has 40 minutes left.' });
   });
 
+  it("passes on the host's own reason when it cannot tell, and only then", async () => {
+    expect(await ask(answer('{"busy": null, "reason": "Moonraker is not reachable.", "label": "Voron"}')))
+      .toMatchObject({ state: 'unknown', label: 'Voron', reason: 'Moonraker is not reachable.' });
+    // A wrong value is not the documented "cannot tell": it stays a fault of the check, and it still blocks.
+    expect(await ask(answer('{"busy": "no", "reason": "all fine"}'))).toMatchObject({ state: 'unknown', reason: expect.stringContaining('instead of true or false') });
+  });
+
   it('is busy even without a reason, with a sentence of its own', async () => {
     expect(await ask(answer('{"busy": true}'))).toMatchObject({ state: 'busy', reason: 'Parity check says the host is busy' });
   });
