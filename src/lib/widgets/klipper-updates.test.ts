@@ -7,7 +7,7 @@ import type { AddressInfo, Socket } from 'net';
 import { validateManifest } from './package-manifest';
 import { buildScriptInvocation } from './runtime/script-run';
 import { composeScript, includePathsFor } from './runtime/script-compose';
-import { evalCond, fillTemplate } from './runtime/spec';
+import { evalCond, type Cond } from './runtime/spec';
 import { text as fillText } from './runtime/layout';
 import { resolveScriptArgs } from './runtime/script-action';
 
@@ -561,13 +561,15 @@ describe('the Klipper update package', () => {
     const awaits = row(data, 'mainsail');
     const done = row(data, 'fluidd');
     const earlier = row(data, 'moonraker');
-    expect(evalCond(actions.get('update_component')!.when, awaits)).toBe(true);
-    expect(evalCond(actions.get('update_component')!.when, done)).toBe(false);
-    expect(evalCond(actions.get('rollback_component')!.when, earlier)).toBe(true);
-    expect(evalCond(actions.get('rollback_component')!.when, awaits)).toBe(false);
-    expect(evalCond(actions.get('rollback_component')!.when, done)).toBe(false);
+    const updateWhen = actions.get('update_component')!.when as unknown as Cond;
+    const rollbackWhen = actions.get('rollback_component')!.when as unknown as Cond;
+    expect(evalCond(updateWhen, awaits)).toBe(true);
+    expect(evalCond(updateWhen, done)).toBe(false);
+    expect(evalCond(rollbackWhen, earlier)).toBe(true);
+    expect(evalCond(rollbackWhen, awaits)).toBe(false);
+    expect(evalCond(rollbackWhen, done)).toBe(false);
     // The same condition in a screen context is false: a row button can never hang on something a row does not hold.
-    expect(evalCond(actions.get('update_component')!.when, { config: { control: 'control' } })).toBe(false);
+    expect(evalCond(updateWhen, { config: { control: 'control' } })).toBe(false);
     // The confirmation title is filled from the row's own fields, never from a parameter name.
     expect(fillText(String((actions.get('update_component')!.confirm as Obj).title), awaits as never))
       .toBe('Update mainsail?');
