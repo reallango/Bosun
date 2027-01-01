@@ -326,6 +326,10 @@ def heating_for_print(reader):
     during it is queued: a pause, a cancel or a temperature change would take effect at a random later moment."""
     if reader.get("printState") != "printing":
         return False
+    nozzles = [heater for heater in reader.get("heaters") or [] if heater.get("kind") == "extruder"]
+    if nozzles and not any((heater.get("target") or 0) > 0 for heater in nozzles):
+        # The first moments of a print: it has started, but its start commands have not set a nozzle target yet.
+        return True
     for heater in reader.get("heaters") or []:
         target, temp = heater.get("target"), heater.get("temp")
         if target and target > 0 and (temp is None or target - temp > HEAT_QUEUE_C):

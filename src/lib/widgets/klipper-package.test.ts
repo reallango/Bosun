@@ -1150,11 +1150,12 @@ describe('the Klipper views', () => {
     expect(short[0].items).toHaveLength(1);
   });
 
-  it('leads the bottom line with the file name, and keeps every pair in its hover title', () => {
+  it('leads the bottom line with the time left, then the file name, and keeps every pair in its hover title', () => {
     const ctx = { data: printing(), config: { look: 'print' } };
     const info = blocks.filter((b): b is Extract<Block, { type: 'info' }> => b.type === 'info' && evalCond(b.when ?? {}, ctx));
     expect(info).toHaveLength(1);
-    expect(visibleInfo(info[0].items, ctx)[0]).toEqual({ label: 'File', value: '{data.filename}', when: { field: 'data.filename', exists: true } });
+    expect(visibleInfo(info[0].items, ctx)[0]).toMatchObject({ label: 'Left', value: '{data.remainingLabel}' });
+    expect(visibleInfo(info[0].items, ctx)[1]).toEqual({ label: 'File', value: '{data.filename}', when: { field: 'data.filename', exists: true } });
   });
 
   it('puts the numbers the tiles cannot hold on the info line, most important first', () => {
@@ -1162,9 +1163,9 @@ describe('the Klipper views', () => {
     const info = blocks.filter((b): b is Extract<Block, { type: 'info' }> => b.type === 'info' && evalCond(b.when ?? {}, ctx));
     expect(info).toHaveLength(1);
     expect(visibleInfo(info[0].items, ctx).map(pair => pair.label))
-      .toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
+      .toEqual(['Left', 'File', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
     expect(visibleInfo(info[0].items, ctx).map(pair => pair.value)).toEqual([
-      '{data.filename}', '{data.remainingLabel}', '{data.nozzle.temp}/{data.nozzle.targetLabel}',
+      '{data.remainingLabel}', '{data.filename}', '{data.nozzle.temp}/{data.nozzle.targetLabel}',
       '{data.bed.temp}/{data.bed.targetLabel}', '{data.layer} / {data.layers}', '{data.elapsedSec}', '{data.fanPct}',
       '{data.klipperVersion}',
     ]);
@@ -1251,15 +1252,16 @@ describe('the Klipper views', () => {
       expect(tiles[0].bar).toBe('{data.progressPct}');
       // The tile is the whole width: the longest state label ("Cancelled") must fit it without clipping.
       expect(tileMinWidth(9), 'the framework agrees a full-width tile holds the longest state').toBeLessThanOrEqual(box.width);
-      // The file name leads the bottom line; the rest follows in the order of importance.
-      expect(info.map(pair => pair.label)).toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
+      // The time left leads the bottom line (it has no tile below 280 px), then the file name; the rest follows in the order of importance.
+      expect(info.map(pair => pair.label)).toEqual(['Left', 'File', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
     }
     // The default size has one tile per number, in the order of importance, the temperatures included; only the layer
     // waits for a taller widget.
     const print = shownAt('print', declared.default_size, printing());
     expect(print.box).toMatchObject({ heightSize: 'md' });
-    expect(print.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed']);
-    expect(print.tiles[4].value).toBe('{data.bed.temp}');
+    expect(print.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Nozzle', 'Bed']);
+    expect(print.info[0].label).toBe('Left');
+    expect(print.tiles[3].value).toBe('{data.bed.temp}');
     expect(shownAt('print', { w: 10, h: 6 }, printing()).tiles.map(t => t.label))
       .toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed', 'Layer']);
 
@@ -1987,8 +1989,9 @@ describe('the Klipper controls on the screens', () => {
     // and the package's scripts check the setting and the printer's state again, on the server (see the control tests).
     expect(actions.get('pause')!.when).toEqual({ all: [{ field: 'config.control', equals: 'control' },
       { field: 'data.state', equals: 'printing' }] });
-    for (const id of ['start', 'pause', 'resume', 'cancel', 'emergency_stop', 'set_temperature', 'preheat',
-      'heaters_off', 'firmware_restart', 'delete_file']) {
+    // `start` and `delete_file` are row buttons: their table carries the condition (see the Files table test).
+    for (const id of ['pause', 'resume', 'cancel', 'emergency_stop', 'set_temperature', 'preheat', 'heaters_off',
+      'firmware_restart']) {
       const a = actions.get(id)!;
       expect(JSON.stringify(a.when), id).toContain('config.control');
     }
@@ -2110,23 +2113,16 @@ describe('the Klipper controls on the screens', () => {
       const here = { ...ctx, config: { ...ctx.config, control } };
       if (!evalCond(view.when!, here)) return [];
       const table = view.view as { rowActions?: string[] };
-      return (table.rowActions ?? []).map(id => publicAction(id)).filter(a => actionApplies(a, here)).map(a => a.id);
+      return (table.rowActions ?? []).map(id => publicAction(id)).filter(a => !a.when || evalCond(a.when, row)).map(a => a.id);
     };
     expect(drawn(withButtons, 'control')).toEqual(['start', 'delete_file']);
     expect(drawn(withButtons, 'status')).toEqual([]);
     expect(drawn(withoutButtons, 'control')).toEqual([]);
     expect(drawn(withoutButtons, 'status')).toEqual([]);
-    // The actions themselves keep their own `when` for the widget's looks, where the context is read: on the screen
-    // the table decides, and the server checks the setting and the state again before anything is sent.
-    expect(actionApplies(publicAction('delete_file'), { data: idle(), config: { look: 'files', control: 'control' } }))
-      .toBe(true);
-    expect(actionApplies(publicAction('delete_file'), { data: idle(), config: { look: 'files', control: 'status' } }))
-      .toBe(false);
-    // A failed print is a state a new one starts from, on the button and in the script alike.
-    const failed = { ...idle(), state: 'error', stateLabel: 'Error' };
-    expect(actionApplies(publicAction('start'), { data: failed, config: { look: 'files', control: 'control' } })).toBe(true);
-    expect(actionApplies(publicAction('start'), { data: printing(), config: { look: 'files', control: 'control' } }))
-      .toBe(false);
+    // So neither action may carry a `when` of its own: it would hide the button for everybody. The table decides, and
+    // the script checks the setting and the printer's state again before anything is sent.
+    expect(publicAction('start').when).toBeUndefined();
+    expect(publicAction('delete_file').when).toBeUndefined();
   });
 
   it('shows the Control page: state, temperatures with their controls, the print buttons and the history', () => {
@@ -2713,7 +2709,8 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('says "sent, but not confirmed" when the printer never reports the state, and never sends it again', async () => {
     // The pause arrives but its answer is lost: the print does pause, so the poll sees it and Bosun says what it saw.
-    const lost = await printer({ printState: 'printing', filename: 'benchy.gcode', hang: ['/printer/print/pause'] });
+    const lost = await printer({ printState: 'printing', filename: 'benchy.gcode',
+      targets: { extruder: 210, heater_bed: 60 }, hang: ['/printer/print/pause'] });
     const stopped = await run('command', widgetParams(lost.url, 'control', { command: 'pause' }));
     expect(endpoints(lost), 'one request only').toEqual(['/printer/print/pause']);
     // A timeout with the printer at temperature is not a heating queue: Bosun cannot tell what happened, and says so.
@@ -2743,6 +2740,11 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
   }, 60_000);
 
   it('refuses a temperature change while the print is heating up', async () => {
+    // Just started: printing, and the start commands have not set a nozzle target yet.
+    const fresh = await printer({ printState: 'printing', filename: 'benchy.gcode', targets: { extruder: 0, heater_bed: 0 } });
+    const early = await run('temperature', widgetParams(fresh.url, 'control', { heater: 'bed', target: '40' }));
+    expect(early.answer!.error).toMatch(/heating up for the print/);
+    expect(endpoints(fresh)).toEqual([]);
     const heating = await printer({ printState: 'printing', filename: 'benchy.gcode',
       targets: { extruder: 250, heater_bed: 60 } });
     for (const params of [{ heater: 'extruder', target: '260' }, { heater: 'extruder', target: '200' }]) {

@@ -1000,7 +1000,8 @@
                   "when": {
                     "field": "data.remainingSec",
                     "exists": true
-                  }
+                  },
+                  "hideBelow": "sm"
                 },
                 {
                   "label": "Nozzle",
@@ -1077,23 +1078,31 @@
             {
               "type": "info",
               "when": {
-                "field": "config.look",
-                "equals": "print"
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "print"
+                  },
+                  {
+                    "field": "data.flags.filamentOut",
+                    "notEquals": 1
+                  }
+                ]
               },
               "items": [
-                {
-                  "label": "File",
-                  "value": "{data.filename}",
-                  "when": {
-                    "field": "data.filename",
-                    "exists": true
-                  }
-                },
                 {
                   "label": "Left",
                   "value": "{data.remainingLabel}",
                   "when": {
                     "field": "data.remainingLabel",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "File",
+                  "value": "{data.filename}",
+                  "when": {
+                    "field": "data.filename",
                     "exists": true
                   }
                 },
@@ -1482,28 +1491,11 @@
               }
             ],
             "confirm": {
-              "title": "Start printing {file}?",
+              "title": "Start printing {path}?",
               "text": "Check that the bed is clear and the right filament is loaded."
             },
             "result": "toast",
-            "after": "refresh",
-            "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "in": [
-                    "standby",
-                    "complete",
-                    "cancelled",
-                    "error"
-                  ]
-                }
-              ]
-            }
+            "after": "refresh"
           },
           {
             "id": "pause",
@@ -1853,16 +1845,12 @@
               }
             ],
             "confirm": {
-              "title": "Delete {file}?",
+              "title": "Delete {path}?",
               "text": "The print file is removed from the printer. This cannot be undone.",
               "destructive": true
             },
             "result": "toast",
-            "after": "refresh",
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            }
+            "after": "refresh"
           }
         ],
         "screens": {
