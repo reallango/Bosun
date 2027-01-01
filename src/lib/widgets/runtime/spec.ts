@@ -1243,7 +1243,7 @@ function validateImageRef(raw: unknown, where: string, imageActions: ReadonlyMap
   if (!action) {
     return fail(`${where}: "image.action" must name a "download" action whose stream.type is an image type (image/png, image/jpeg, image/webp)`);
   }
-  let params: Record<string, string> = {};
+  const params: Record<string, string> = {};
   if (raw.params !== undefined) {
     if (!isObj(raw.params) || Object.keys(raw.params).length > 8) return fail(`${where}: "image.params" must map up to 8 parameters`);
     for (const [name, value] of Object.entries(raw.params)) {
