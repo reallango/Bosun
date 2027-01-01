@@ -1,0 +1,1886 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { spawn, spawnSync } from 'child_process';
+import type { AddressInfo, Socket } from 'net';
+import { validateFiles, validateManifest, validateScriptFiles } from './package-manifest';
+import { buildScriptInvocation } from './runtime/script-run';
+import { composeScript, includePathsFor } from './runtime/script-compose';
+import { evalCond, getPath } from './runtime/spec';
+import type { Block, StatItem } from './runtime/spec-v2';
+import { pickAdaptive, visibleInfo } from './runtime/adaptive';
+import { fitsBox, heightClassFor, sizeClassFor } from './runtime/size';
+import { sizeInPixels, toGridSize } from '@/lib/widgets/min-sizes';
+import { tileMinWidth } from './runtime/arrangement';
+import { extractMetrics } from './runtime/data';
+import { WIDGET_API_LEVEL } from './api-level';
+import { supportsPlatform } from '@/components/widgets/registry-loader';
+import type { WidgetDefinition } from '@/types/widget';
+import { askGuard, type ActiveGuard } from '@/lib/servers/busy-guard';
+import type { GuardSpec } from './runtime/spec';
+import type { ScriptSpec } from './runtime/spec-v2';
+
+/**
+ * `askGuard` asks a guard by running its script on the server. That host run is the only thing faked here: it runs this
+ * package's real `guard` script, composed as the host receives it, against the fake Moonraker below, so what `askGuard`
+ * reads is a real answer from the real script.
+ */
+const hostRun = {
+  answer: null as null | ((args: Record<string, unknown>) => Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>),
+};
+vi.mock('@/lib/widgets/runtime/execute', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/widgets/runtime/execute')>();
+  return {
+    ...actual,
+    runScript: async (_serverId: string, _loaded: unknown, _scriptId: string, args: Record<string, unknown>) =>
+      (hostRun.answer
+        ? hostRun.answer(args)
+        : { exitCode: 1, stdout: '', stderr: 'the host run is not faked here', timedOut: false }),
+  };
+});
+
+const pkg = path.join(process.cwd(), 'widgets', 'klipper');
+const raw = JSON.parse(fs.readFileSync(path.join(pkg, 'manifest.json'), 'utf8'));
+const hasSh = spawnSync('sh', ['-c', 'exit 0']).status === 0;
+const hasPython = spawnSync('python3', ['-V']).status === 0;
+
+function filesIn(folder: string, base = folder): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of fs.readdirSync(folder)) {
+    const p = path.join(folder, name);
+    const rel = path.relative(base, p).split(path.sep).join('/');
+    if (fs.statSync(p).isDirectory()) Object.assign(out, filesIn(p, base));
+    else if (rel !== 'manifest.json') out[rel] = fs.readFileSync(p, 'utf8');
+  }
+  return out;
+}
+
+/** A script as the host receives it: the package file with its included fragment. */
+function composed(id: string): string {
+  const script = raw.widgets[0].spec.scripts[id] as { files: Record<string, string>; include: Record<string, string[]> };
+  const fragments = includePathsFor(script as never, 'linux').map(p => fs.readFileSync(path.join(pkg, p), 'utf8'));
+  return composeScript(fs.readFileSync(path.join(pkg, script.files.linux), 'utf8'), fragments);
+}
+
+/**
+ * The widget API level a manifest needs, derived from the spec keys it uses. This is the same computation as
+ * `bundled-levels.test.ts` (which follows the history table in `widgets/README.md`), repeated here because that test
+ * only covers the packages listed in `widgets/bundled.json`, and Klipper is not one of them: it needs a printer.
+ */
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const given = (o: Obj, k: string) => o[k] !== undefined;
+
+interface Size { w: number; h: number }
+const size = (v: unknown): Size | null => {
+  if (!isObj(v)) return null;
+  const w = Number(v.w);
+  const h = Number(v.h);
+  return Number.isFinite(w) && Number.isFinite(h) ? { w, h } : null;
+};
+
+/** The level one block asks for (a stat block alone is level 4, its newer keys add more). */
+function blockLevel(b: Obj, widgetDefault: Size | null): number {
+  let level = 0;
+  const bump = (n: number) => { level = Math.max(level, n); };
+  // Level 20: a block may read a path outside the widget's data (its settings or state), which older versions cannot.
+  if (typeof b.path === 'string' && /^(config|state|server|lookups|collect)\./.test(b.path)) bump(20);
+  const items = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter(isObj) : []);
+  const itemLevel = (item: Obj, gauge: boolean) => {
+    for (const it of [item, ...items(item.alternatives)]) {
+      if (given(it, 'trend') || given(it, 'bar') || given(it, 'unit') || given(it, 'thresholds')) bump(7);
+      if (given(it, 'emphasis') || given(it, 'decimals')) bump(8);
+      if (given(it, 'count') || given(it, 'format')) bump(10);
+      if (given(it, 'when') || given(it, 'alternatives')) bump(11);
+      // A gauge item's own "format" arrived with the levels that added the ring keys.
+      if (gauge && given(it, 'format')) bump(10);
+    }
+  };
+  // Level 27: a row of a meters, gauges or table block can expand to a list of its own.
+  if (given(b, 'expand')) bump(27);
+  // Level 31: a files block may map its boot (Unraid flash drive) dataset and action variants.
+  if (given(b, 'boot')) bump(31);
+  // Level 25: a block or one of its fields can hide below a height class.
+  if (given(b, 'hideBelowHeight') || given(b, 'showBelowHeight')) bump(25);
+  for (const it of items(b.items)) if (given(it, 'hideBelowHeight') || ((b.type === 'gauges' || b.type === 'stat') && given(it, 'hideBelow'))) bump(25);
+  switch (b.type) {
+    case 'stat': {
+      bump(4);
+      if (given(b, 'size') || given(b, 'minItemWidth') || given(b, 'columns')) bump(8);
+      if (given(b, 'footer')) bump(11);
+      for (const it of items(b.items)) itemLevel(it, false);
+      for (const f of items(b.footer)) if (given(f, 'format')) bump(13);
+      break;
+    }
+    case 'gauges': {
+      bump(7);
+      if (given(b, 'size') || given(b, 'minItemWidth') || given(b, 'columns') || given(b, 'thickness')) bump(8);
+      if (given(b, 'footer')) bump(11);
+      if (given(b, 'path') && given(b, 'item')) bump(13);
+      for (const it of items(b.items)) itemLevel(it, true);
+      if (isObj(b.item)) itemLevel(b.item, true);
+      for (const f of items(b.footer)) if (given(f, 'format')) bump(13);
+      break;
+    }
+    case 'meters': {
+      bump(10);
+      if (given(b, 'layout')) bump(11);
+      if (b.layout === 'columns') bump(17);
+      if (isObj(b.item)) itemLevel(b.item, false);
+      break;
+    }
+    case 'info': {
+      bump(11);
+      for (const it of items(b.items)) if (given(it, 'format')) bump(13);
+      break;
+    }
+    case 'tabs': {
+      for (const t of items(b.tabs)) {
+        if (given(t, 'count')) bump(4);
+        if (Array.isArray(t.blocks)) for (const inner of t.blocks) if (isObj(inner)) bump(blockLevel(inner, widgetDefault));
+      }
+      break;
+    }
+    case 'section': {
+      if (Array.isArray(b.blocks)) for (const inner of b.blocks) if (isObj(inner)) bump(blockLevel(inner, widgetDefault));
+      break;
+    }
+    case 'editor': {
+      if (b.open === 'dialog') bump(4);
+      if (given(b, 'tabs') || given(b, 'review')) bump(14);
+      if (Array.isArray(b.fields)) for (const f of b.fields) {
+        if (!isObj(f)) continue;
+        if (given(f, 'credentialsKind')) bump(12);
+        if (['tab', 'default', 'suggest', 'defaultFrom', 'validate', 'elevated', 'bulk', 'templates'].some(k => given(f, k))) bump(14);
+        const cols = Array.isArray(f.columns) ? f.columns : [];
+        for (const c of cols) if (isObj(c) && ['advanced', 'custom', 'validate'].some(k => given(c, k))) bump(14);
+        if (given(f, 'conflict')) bump(14);
+        if (f.input === 'catalog') bump(28);
+      }
+      const submits = Array.isArray(b.submits) ? b.submits : [];
+      for (const s of submits) if (isObj(s) && given(s, 'onlyWhenElevated')) bump(14);
+      break;
+    }
+    case 'credentials': bump(12); break;
+    case 'gates': bump(16); break;
+    case 'terminal': bump(18); break;
+    case 'view': if (isObj(b.view)) bump(viewLevel(b.view, widgetDefault)); break;
+    default: break;
+  }
+  return level;
+}
+
+/** The level a view asks for, wherever a view can nest. */
+function viewLevel(view: Obj, widgetDefault: Size | null): number {
+  let level = 1;
+  const bump = (n: number) => { level = Math.max(level, n); };
+  const walk = (v: Obj) => {
+    if (given(v, 'defaultSort') || given(v, 'open')) bump(4);
+    if (given(v, 'bulk')) bump(4);
+    if (given(v, 'join')) bump(19);
+    if (given(v, 'expand')) bump(27);
+    if (Array.isArray(v.blocks)) {
+      for (const b of v.blocks) if (isObj(b)) bump(blockLevel(b, widgetDefault));
+    }
+    if (isObj(v.row)) {
+      if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
+      if (given(v.row, 'icon') || given(v.row, 'link')) bump(30);
+    }
+    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
+    if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'hideBelowHeight')) bump(25); if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
+    if (v.gauge && isObj(v.gauge)) { bump(7); if (given(v.gauge, 'format')) bump(10); }
+  };
+  walk(view);
+  return level;
+}
+
+/** The level one widget of a manifest asks for. */
+function widgetLevel(w: Obj): number {
+  let level = 1;
+  const bump = (n: number) => { level = Math.max(level, n); };
+  const spec = isObj(w.spec) ? w.spec : null;
+  if (!spec) return level;
+  if (spec.version === 2) bump(2);
+  if (isObj(spec.data) && given(spec.data, 'when')) bump(20);
+  if (isObj(spec.state) && given(spec.state, 'when')) bump(20);
+  if (given(spec, 'scripts') || given(spec, 'state') || given(spec, 'lookups') || given(spec, 'schedules') || given(spec, 'screens') || given(spec, 'datasets') || given(spec, 'menu') || given(spec, 'resources')) bump(2);
+  if (given(spec, 'schedules')) bump(5);
+  if (given(spec, 'credentials')) bump(12);
+  if (given(spec, 'reachability')) bump(15);
+  if (given(w, 'min_sizes')) bump(17);
+  if (Array.isArray(spec.actions) && spec.actions.length > 40) bump(6);
+  if (isObj(spec.stacks)) {
+    const st = spec.stacks;
+    if (given(st, 'retag') || given(st, 'deployLater') || given(st, 'deployPrivilegedLater') || given(st, 'setup')) bump(3);
+  }
+  if (given(spec, 'setup')) bump(3);
+  if (given(spec, 'density')) bump(8);
+
+  const widgetDefault = size(w.default_size);
+  const specLooks = isObj(spec.looks) ? spec.looks : null;
+  if (specLooks) {
+    bump(7);
+    for (const o of Array.isArray(specLooks.options) ? specLooks.options : []) {
+      if (!isObj(o)) continue;
+      const min = size(o.min_size);
+      const dflt = size(o.default_size);
+      if (given(o, 'min_sizes')) bump(17);
+      if (min || dflt) bump(11);
+      // Level 13 lets a look ask for more room than the widget's own default size.
+      if (widgetDefault && ((min && (min.w > widgetDefault.w || min.h > widgetDefault.h)) || (dflt && (dflt.w > widgetDefault.w || dflt.h > widgetDefault.h)))) bump(13);
+    }
+  }
+
+  for (const a of Array.isArray(spec.actions) ? spec.actions : []) {
+    if (!isObj(a)) continue;
+    if (isObj(a.target) && given(a.target, 'byKind')) bump(9);
+    if (given(a, 'invalidates')) bump(19);
+    // Level 21: a display action runs a package script that prints a remote display endpoint. A snapshot provider
+    // (level 22) also names the screenshot and input scripts.
+    if (a.kind === 'display') {
+      bump(21);
+      if (isObj(a.display) && (a.display.type === 'snapshot' || given(a.display, 'screenshot') || given(a.display, 'input'))) bump(22);
+    }
+    if (a.stores === 'config' || given(a, 'configMap')) bump(20);
+    if (Array.isArray(a.variants)) for (const v of a.variants) if (isObj(v) && given(v, 'before')) bump(9);
+    if (isObj(a.params)) for (const p of Object.values(a.params)) {
+      if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
+      if (isObj(p) && p.format === 'rate') bump(10);
+      if (isObj(p) && given(p, 'hash')) bump(23);
+    }
+  }
+  for (const ds of isObj(spec.datasets) ? Object.values(spec.datasets) : []) {
+    if (isObj(ds) && isObj(ds.target) && given(ds.target, 'byKind')) bump(9);
+    // Level 29: a dataset fills a script parameter from the widget's stored settings.
+    if (isObj(ds) && isObj(ds.args) && Object.keys(ds.args).length) bump(29);
+    if (isObj(ds) && isObj(ds.params)) for (const p of Object.values(ds.params)) if (isObj(p) && p.format === 'rate') bump(10);
+  }
+  for (const s of isObj(spec.scripts) ? Object.values(spec.scripts) : []) {
+    if (isObj(s) && given(s, 'include')) bump(19);
+    if (isObj(s) && isObj(s.params)) for (const p of Object.values(s.params)) {
+      if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
+      if (isObj(p) && p.format === 'rate') bump(10);
+      if (isObj(p) && given(p, 'hash')) bump(23);
+    }
+  }
+
+  // Level 35: the busy guard a disruptive action (or a restart) asks before it runs.
+  if (isObj(spec.guard)) bump(35);
+
+  // Metrics read by a dotted key (`{data.metrics.cpu.usage}`) are level 10; a metric declared with a dotted name is not.
+  const templates = JSON.stringify(spec.view ?? {});
+  if (/\{metrics\.[a-z0-9_]+\.[a-z0-9_.]+\}/i.test(templates)) bump(10);
+
+  if (isObj(spec.view)) bump(viewLevel(spec.view, widgetDefault));
+  for (const sc of isObj(spec.screens) ? Object.values(spec.screens) : []) {
+    if (!isObj(sc)) continue;
+    if (isObj(sc.view)) bump(viewLevel(sc.view, widgetDefault));
+    if (isObj(sc.layout)) bump(viewLevel(sc.layout, widgetDefault));
+    if (Array.isArray(sc.blocks)) for (const b of sc.blocks) if (isObj(b)) bump(blockLevel(b, widgetDefault));
+  }
+  return level;
+}
+
+function manifestLevel(raw: Obj): number {
+  let level = 1;
+  for (const w of Array.isArray(raw.widgets) ? raw.widgets : []) {
+    if (isObj(w)) level = Math.max(level, widgetLevel(w));
+  }
+  if (given(raw, 'credentials')) level = Math.max(level, 12);
+  // Level 31: a permission no access level holds needs an explicit grant.
+  if (Array.isArray(raw.permissions) && raw.permissions.some(p => isObj(p) && p.defaultLevel === 'explicit')) level = Math.max(level, 31);
+  return level;
+}
+
+/** What the data script prints: the fields the widget shapes, all optional because an idle printer has few of them. */
+interface Temperature { name: string; label: string; temp?: number; target?: number; targetLabel?: string }
+interface Reading {
+  available?: boolean;
+  notice?: string;
+  state?: string;
+  stateLabel?: string;
+  tone?: string;
+  klipperState?: string;
+  message?: string;
+  filename?: string;
+  progressPct?: number;
+  elapsedSec?: number;
+  remainingSec?: number;
+  remainingLabel?: string;
+  layer?: number;
+  layers?: number;
+  extruders?: Temperature[];
+  nozzle?: Temperature;
+  bed?: Temperature;
+  heaters?: Temperature[];
+  sensors?: { name: string; label: string; temp?: number }[];
+  filament?: { name: string; label: string; detected?: boolean; enabled?: boolean }[];
+  fanPct?: number;
+  klipperVersion?: string;
+  moonrakerVersion?: string;
+  memAvailMb?: number;
+  load?: number;
+  diskFreeBytes?: number;
+  diskUsedPct?: number;
+  flags?: { printing?: number; paused?: number; failed?: number; ready?: number; filamentOut?: number };
+}
+
+/** An answer a test forces instead of the one the fake printer would give: a status code, a redirect, an oversized body. */
+interface Answer { status?: number; location?: string; big?: boolean; raw?: string }
+type Endpoint = '/server/info' | '/printer/info' | '/printer/objects/list' | '/printer/objects/query'
+  | '/server/files/metadata' | '/server/files/directory';
+
+/**
+ * A printer as Moonraker reports it. The fake builds every answer from this in Moonraker's own shape: every answer is
+ * wrapped in `{"result": ...}` (the directory's `disk_usage` sits beside it), `/printer/objects/query` returns only the
+ * objects named in the query and refuses one this printer does not have, and `/printer/info` carries Klipper's real
+ * fields. A fake that is easier than the real thing hides bugs in the script instead of finding them.
+ */
+interface World {
+  server?: Obj;
+  info?: Obj;
+  objects?: string[];
+  status?: Obj;
+  metadata?: Obj;
+  disk?: Obj;
+  /** Answers a test forces, by path. */
+  over?: Partial<Record<Endpoint, Answer>>;
+  /** Milliseconds before every answer, for the time-limit test. */
+  delayMs?: number;
+}
+
+interface Req { method: string; path: string }
+
+interface Fake { url: string; requests: Req[]; close: () => Promise<void> }
+
+const ALLOWED_PATHS = [
+  '/server/info', '/printer/info', '/printer/objects/list', '/printer/objects/query',
+  '/server/files/metadata', '/server/files/directory',
+];
+
+/** What the fake printer answers, in Moonraker's shape: the status code and the body of a normal answer. */
+function plainAnswer(world: World, url: URL): { status: number; body: Obj } {
+  switch (url.pathname) {
+    case '/server/info':
+      return { status: 200, body: { result: serverInfo(world.server) } };
+    case '/printer/info':
+      return { status: 200, body: { result: printerInfo(world.info) } };
+    case '/printer/objects/list':
+      return { status: 200, body: { result: { objects: world.objects ?? DEFAULT_OBJECTS } } };
+    case '/printer/objects/query': {
+      const status: Obj = {};
+      for (const name of url.searchParams.keys()) {
+        if (!(world.objects ?? DEFAULT_OBJECTS).includes(name)) {
+          // A real Moonraker refuses the whole query when it names an object this printer does not have.
+          return { status: 400, body: { error: { code: 400, message: `Unknown object: ${name}` } } };
+        }
+        const props = (world.status ?? printingStatus())[name];
+        // A `null` in the world's status is an object Klipper did not report, so the answer leaves it out.
+        if (props === null) continue;
+        status[name] = props ?? {};
+      }
+      return { status: 200, body: { result: { status, eventtime: 1234.5 } } };
+    }
+    case '/server/files/metadata':
+      return { status: 200, body: { result: world.metadata ?? metadataAnswer() } };
+    case '/server/files/directory':
+      return {
+        status: 200,
+        body: {
+          result: [{ path: 'benchy.gcode', modified: 1700000000, size: 1048576, permissions: 'rw' }],
+          disk_usage: world.disk ?? DISK_USAGE,
+        },
+      };
+    default:
+      return { status: 404, body: { error: { code: 404, message: 'Not found' } } };
+  }
+}
+
+/** A fake Moonraker: a node HTTP server that records every request and answers from the printer it was given. */
+async function startFake(world: World): Promise<Fake> {
+  const requests: Req[] = [];
+  const sockets = new Set<Socket>();
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    requests.push({ method: req.method ?? '', path: req.url ?? '' });
+    const forced = world.over?.[url.pathname as Endpoint];
+    const answer = forced
+      ? { status: forced.status ?? 500, body: { error: { code: forced.status ?? 500, message: 'refused' } } as Obj }
+      : plainAnswer(world, url);
+    const send = () => {
+      try {
+        if (forced?.big) {
+          // 1.1 MB of JSON: more than the script reads.
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(`{"result":{"objects":[${'"padding",'.repeat(120000)}"x"]}}`);
+          return;
+        }
+        res.writeHead(answer.status, {
+          'Content-Type': 'application/json',
+          ...(forced?.location ? { Location: forced.location } : {}),
+        });
+        res.end(forced?.raw ?? JSON.stringify(answer.body));
+      } catch {
+        // The script stopped reading (a timeout test): the answer goes nowhere.
+      }
+    };
+    const delay = world.delayMs ?? 0;
+    if (delay > 0) setTimeout(send, delay);
+    else send();
+  });
+  server.on('connection', (socket: Socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: () => new Promise<void>(resolve => {
+      for (const socket of sockets) socket.destroy();
+      server.close(() => resolve());
+    }),
+  };
+}
+
+const DEFAULT_OBJECTS = ['webhooks', 'print_stats', 'idle_timeout', 'virtual_sdcard', 'display_status', 'extruder',
+  'heater_bed', 'fan', 'system_stats', 'toolhead', 'gcode_move'];
+
+function serverInfo(over: Obj = {}): Obj {
+  return { klippy_connected: true, klippy_state: 'ready', moonraker_version: 'v0.10.0-42', components: ['file_manager', 'history'], ...over };
+}
+
+/** `/printer/info` as a real Klipper reports it: `software_version` is the version, there is no `klippy_version`. */
+function printerInfo(over: Obj = {}): Obj {
+  return {
+    state: 'ready',
+    state_message: 'Printer is ready',
+    hostname: 'printer',
+    klipper_path: '/home/pi/klipper',
+    python_path: '/home/pi/klippy-env/bin/python',
+    process_id: 1421,
+    user_id: 1000,
+    group_id: 1000,
+    log_file: '/home/pi/printer_data/logs/klippy.log',
+    config_file: '/home/pi/printer_data/config/printer.cfg',
+    software_version: 'v0.13.0-311-g6c2d0c0b',
+    cpu_info: 'ARMv7 Processor rev 4 (v7l)',
+    ...over,
+  };
+}
+
+/** The status dict of a printer printing benchy.gcode at 42 %. */
+function printingStatus(over: Obj = {}): Obj {
+  return {
+    webhooks: { state: 'ready', state_message: 'Printer is ready' },
+    print_stats: {
+      filename: 'benchy.gcode', total_duration: 1200.5, print_duration: 600, filament_used: 1234.5,
+      state: 'printing', message: '', info: { total_layer: null, current_layer: null }, ...over,
+    },
+    idle_timeout: { state: 'Idle', printing_time: 0 },
+    virtual_sdcard: { path: 'benchy.gcode', progress: 0.42, is_active: true, file_position: 420, file_size: 1000 },
+    display_status: { progress: 0.42, message: null },
+    extruder: { temperature: 210.4, target: 210, power: 0.4 },
+    heater_bed: { temperature: 60.2, target: 60, power: 0.3 },
+    fan: { speed: 0.75, rpm: null },
+    system_stats: { sysload: 0.42, cputime: 1.2, memavail: 524288, memtotal: 1048576 },
+  };
+}
+
+function metadataAnswer(over: Obj = {}): Obj {
+  return { filename: 'benchy.gcode', estimated_time: 3600, layer_count: 120, layer_height: 0.2, object_height: 24, ...over };
+}
+
+const DISK_USAGE = { used: 41e9, free: 59e9, total: 100e9 };
+
+/** A Moonraker that answers like a printing printer, with what a test wants changed. */
+function world(options: World = {}): World {
+  return {
+    server: serverInfo(options.server),
+    info: printerInfo(options.info),
+    objects: options.objects ?? DEFAULT_OBJECTS,
+    status: options.status ?? printingStatus(),
+    metadata: options.metadata ?? metadataAnswer(),
+    disk: options.disk ?? DISK_USAGE,
+    over: options.over,
+    delayMs: options.delayMs,
+  };
+}
+
+interface Run { code: number | null; stdout: string; stderr: string }
+
+/** Run a package script as Bosun does: the composed text on stdin of `sh -c`, the parameters in the environment. */
+function runScript(id: string, params: Record<string, string>, env: Record<string, string> = {}): Promise<Run> {
+  const invocation = buildScriptInvocation('linux', composed(id), params, { account: 'shell' });
+  return new Promise((resolve, reject) => {
+    const child = spawn('sh', ['-c', invocation.command], { env: { ...process.env, ...env } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, stdout, stderr }));
+    child.stdin.end(invocation.stdin ?? '');
+  });
+}
+
+const fakes: Fake[] = [];
+afterEach(async () => {
+  while (fakes.length) await fakes.pop()!.close();
+});
+
+/** Run the data script against one fake Moonraker and return its answer with the requests the fake saw. */
+async function collect(one: World, options: { mode?: 'status' | 'summary'; env?: Record<string, string> } = {}) {
+  const fake = await startFake(one);
+  fakes.push(fake);
+  const run = await runScript(options.mode ?? 'status', { moonraker_url: fake.url }, options.env);
+  expect(run.code, run.stderr).toBe(0);
+  return { data: JSON.parse(run.stdout) as Reading, requests: fake.requests, stderr: run.stderr };
+}
+
+/** Every request the script made is a GET of one of the fixed paths below the configured address. */
+function expectAllowed(requests: Req[], max = 6) {
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.length).toBeLessThanOrEqual(max);
+  for (const request of requests) {
+    expect(request.method).toBe('GET');
+    const pathname = new URL(request.path, 'http://127.0.0.1').pathname;
+    expect(ALLOWED_PATHS, request.path).toContain(pathname);
+  }
+}
+
+describe('the Klipper package', () => {
+  const manifest = validateManifest(raw);
+  const widget = raw.widgets[0];
+
+  it('is a valid package at widget API level 35, the lowest level its keys need', () => {
+    expect(manifest.ok, manifest.ok ? '' : manifest.error).toBe(true);
+    if (!manifest.ok) return;
+    expect(manifest.value.id).toBe('klipper');
+    expect(manifest.value.name).toBe('Klipper printer');
+    expect(manifest.value.version).toBe('1.1.1');
+    expect(manifest.value.requires?.api).toBe(35);
+    expect(manifest.value.requires?.api).toBeLessThanOrEqual(WIDGET_API_LEVEL);
+    // 35 is the level of `spec.guard` (the busy check a restart asks); the rest of the spec (`datasets.<id>.args` at
+    // 29, layout blocks, looks, an included fragment) stays below it.
+    for (const dataset of Object.values(widget.spec.datasets as Record<string, { args?: Obj }>)) {
+      expect(dataset.args).toEqual({ moonraker_url: 'config.moonraker_url' });
+    }
+  });
+
+  it('declares exactly the API level its keys need: 35, the level of `spec.guard`', () => {
+    expect(manifestLevel(raw)).toBe(35);
+    expect(raw.requires).toEqual({ api: 35 });
+  });
+
+  it('offers a read-only busy guard that takes the printer from its own settings', () => {
+    const guard = widget.spec.guard as { script: string; args?: Obj; timeoutSec?: number };
+    expect(guard.script).toBe('guard');
+    expect(guard.args).toEqual({ moonraker_url: 'config.moonraker_url', title: 'config.title' });
+    expect(guard.timeoutSec).toBe(12);
+    // The guard is asked with no caller input, so every parameter it takes comes from `args` or has a default.
+    const script = (widget.spec.scripts as Record<string, { params?: Obj; as?: string }>).guard;
+    expect(script.as).toBe('shell');
+    for (const name of Object.keys(script.params ?? {})) expect(guard.args, name).toHaveProperty(name);
+    expect((script.params?.title as Obj).default).toBe('Klipper printer');
+  });
+
+  it('ships every script and fragment it names', () => {
+    if (!manifest.ok) return;
+    const files = validateFiles(filesIn(pkg));
+    expect(files.ok, files.ok ? '' : files.error).toBe(true);
+    if (!files.ok) return;
+    const scripts = validateScriptFiles(manifest.value, files.value);
+    expect(scripts.ok, scripts.ok ? '' : scripts.error).toBe(true);
+    expect(Object.keys(files.value).sort()).toEqual([
+      'README.md', 'scripts/guard.sh', 'scripts/lib/moonraker.sh', 'scripts/status.sh', 'scripts/summary.sh',
+    ]);
+  });
+
+  it('is offered on Linux (and Unraid, which extends it) and never on Windows or FreeBSD', () => {
+    if (!manifest.ok) return;
+    const validated = manifest.value.widgets[0];
+    expect(validated.supports).toEqual(['linux']);
+    const definition = { type: validated.type, supports: validated.supports } as WidgetDefinition;
+    expect(supportsPlatform(definition, 'linux')).toBe(true);
+    expect(supportsPlatform(definition, 'unraid')).toBe(true);
+    expect(supportsPlatform(definition, 'windows')).toBe(false);
+    expect(supportsPlatform(definition, 'freebsd')).toBe(false);
+  });
+
+  it('has one viewer-level permission, used by the data and the dataset, and no action at all', () => {
+    if (!manifest.ok) return;
+    expect(manifest.value.permissions.map(p => p.id)).toEqual(['klipper.view']);
+    const permission = manifest.value.permissions[0];
+    expect(permission.defaultLevel).toBe('viewer');
+    expect(permission.risk).toBe('low');
+    expect(permission.scope).toBe('server');
+    expect(manifest.value.widgets[0].spec?.data.permission).toBe('klipper.view');
+    expect(manifest.value.widgets[0].spec?.datasets?.summary.permission).toBe('klipper.view');
+    expect(widget.spec.actions ?? []).toEqual([]);
+    expect(widget.spec.screens ?? {}).toEqual({});
+    expect(widget.spec.schedules ?? []).toEqual([]);
+    // Nothing in the package writes: no upload/download/display action and no script that is run by an action.
+    const text = JSON.stringify(widget.spec);
+    for (const forbidden of ['"kind"', 'gcode', 'FIRMWARE_RESTART', 'printer/print', 'printer/gcode']) {
+      if (forbidden === 'FIRMWARE_RESTART') expect(text).not.toContain('"FIRMWARE_RESTART"');
+      else expect(text.toLowerCase()).not.toContain(`"${forbidden.toLowerCase()}"`);
+    }
+  });
+
+  it('runs every script as the shell account, with a Linux script only', () => {
+    const scripts = widget.spec.scripts as Record<string, { as?: string; files?: Record<string, string>; params?: Obj }>;
+    expect(Object.keys(scripts).sort()).toEqual(['guard', 'status', 'summary']);
+    for (const [id, script] of Object.entries(scripts)) {
+      expect(script.as, id).toBe('shell');
+      expect(Object.keys(script.files ?? {}), id).toEqual(['linux']);
+      expect(script.files!.linux.endsWith('.sh'), id).toBe(true);
+    }
+    expect(widget.spec.data.as).toBe('shell');
+  });
+
+  it('refreshes every 15 seconds and caches for 15, and asks for a strict Moonraker address', () => {
+    expect(widget.refresh_interval).toBe(15);
+    expect(widget.spec.data.cacheSec).toBe(15);
+    expect(widget.spec.datasets.summary.cacheSec).toBe(15);
+    const settings = widget.config_schema as { key: string; default?: unknown }[];
+    expect(settings.map(s => s.key)).toEqual(['moonraker_url', 'title']);
+    expect(settings[0].default).toBe('http://127.0.0.1:7125');
+    const params = (widget.spec.scripts.status as { params: Record<string, { pattern: string; default: string }> }).params;
+    expect(params.moonraker_url.default).toBe('http://127.0.0.1:7125');
+    const pattern = new RegExp(params.moonraker_url.pattern);
+    for (const good of ['http://127.0.0.1:7125', 'https://printer.lan', 'http://192.168.1.50:7125', 'http://voron']) {
+      expect(pattern.test(good), good).toBe(true);
+    }
+    for (const bad of ['http://127.0.0.1:7125/', 'http://user:pw@printer:7125', 'http://printer/gcodes', 'ftp://printer',
+      'http://printer:7125?x=1', 'printer:7125', 'http://printer:7125 #x']) {
+      expect(pattern.test(bad), bad).toBe(false);
+    }
+  });
+
+  it('declares the eight history metrics, each computed from the widget’s own data', () => {
+    const metrics = widget.spec.metrics as { name: string; from?: { agg: string; field?: string; path?: string } }[];
+    expect(metrics.map(m => m.name)).toEqual([
+      'klipper.extruder_temp', 'klipper.bed_temp', 'klipper.progress', 'klipper.printing',
+      'klipper.paused', 'klipper.failed', 'klipper.ready', 'klipper.disk_used_pct',
+    ]);
+    for (const metric of metrics) expect(metric.from, metric.name).toBeDefined();
+  });
+});
+
+describe('the Klipper views', () => {
+  const manifest = validateManifest(raw);
+  if (!manifest.ok) throw new Error(manifest.error);
+  const widget = manifest.value.widgets[0];
+  const view = widget.spec?.view;
+  if (!view) throw new Error('the Klipper spec has no view');
+  const blocks = (view.blocks ?? []) as Block[];
+  const looks = ['print', 'temperatures', 'compact'];
+  const CONTEXT_PATH_RE = /^(datasets|context|config|state|server|lookups|collect)\./;
+  const pathIn = (ctx: { data?: unknown; config?: Record<string, unknown> }, p: string) =>
+    CONTEXT_PATH_RE.test(p) ? getPath(ctx, p) : getPath(ctx.data, p);
+
+  const printing = (): Reading => ({
+    available: true, notice: '', state: 'printing', stateLabel: 'Printing', tone: 'success', klipperState: 'ready',
+    message: '', filename: 'benchy.gcode', progressPct: 42, elapsedSec: 600, remainingSec: 3000, remainingLabel: '50 min', layer: 12, layers: 120,
+    extruders: [{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' }],
+    nozzle: { name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' },
+    bed: { name: 'bed', label: 'Bed', temp: 60.2, target: 60, targetLabel: '60 °C' },
+    heaters: [{ name: 'bed', label: 'Bed', temp: 60.2, target: 60, targetLabel: '60 °C' },
+      { name: 'chamber', label: 'Chamber', temp: 34.9, target: 35, targetLabel: '35 °C' }],
+    sensors: [{ name: 'board', label: 'Board', temp: 41.3 }],
+    filament: [{ name: 'runout', label: 'Runout', detected: true, enabled: true }],
+    fanPct: 75, klipperVersion: 'v0.12.0-115', moonrakerVersion: 'v0.8.0-42', memAvailMb: 512, load: 0.42,
+    diskFreeBytes: 59e9, diskUsedPct: 41,
+    flags: { printing: 1, paused: 0, failed: 0, ready: 1, filamentOut: 0 },
+  });
+
+  const idle = (): Reading => ({
+    available: true, notice: '', state: 'standby', stateLabel: 'Idle', tone: '', klipperState: 'ready', message: '',
+    extruders: [{ name: 'extruder', label: 'Nozzle', target: 0 }],
+    nozzle: { name: 'extruder', label: 'Nozzle', target: 0 },
+    heaters: [{ name: 'bed', label: 'Bed', target: 0 }], sensors: [], filament: [], flags: { printing: 0, paused: 0, failed: 0, ready: 1, filamentOut: 0 },
+  });
+
+  const unknown = (): Reading => ({
+    available: true, notice: 'The print state could not be read from Klipper, so this widget does not know whether the '
+      + 'printer is idle or printing.', state: 'unknown', stateLabel: 'State unknown', tone: 'warning',
+    klipperState: 'ready', message: '', extruders: [{ name: 'extruder', label: 'Nozzle', temp: 22.1, target: 0 }],
+    nozzle: { name: 'extruder', label: 'Nozzle', temp: 22.1, target: 0 }, heaters: [], sensors: [], filament: [],
+    flags: { ready: 1 },
+  });
+
+  const disconnected = (): Reading => ({
+    available: true, notice: 'Moonraker is running, but Klipper is not connected.', state: 'disconnected',
+    stateLabel: 'Klipper not connected', tone: 'warning', klipperState: 'disconnected', message: '',
+    extruders: [], heaters: [], sensors: [], filament: [], flags: { printing: 0, paused: 0, failed: 0, ready: 0, filamentOut: 0 },
+  });
+
+  const stopped = (): Reading => ({
+    ...printing(), state: 'error', stateLabel: 'Klipper shutdown', tone: 'danger', klipperState: 'shutdown',
+    notice: 'Klipper stopped with an error.', message: 'Klipper reports: SHUTDOWN after MCU shutdown',
+    flags: { printing: 0, paused: 0, failed: 1, ready: 0, filamentOut: 0 },
+  });
+
+  const states: [string, Reading][] = [
+    ['printing', printing()], ['idle', idle()], ['unknown', unknown()], ['disconnected', disconnected()],
+    ['shutdown', stopped()],
+  ];
+
+  for (const [name, data] of states) {
+    it(`resolves every visible path and fills every table (${name})`, () => {
+      for (const look of looks) {
+        const ctx = { data, config: { look } };
+        for (const block of blocks) {
+          if (block.when && !evalCond(block.when, ctx)) continue;
+          const p = (block as { path?: unknown }).path;
+          if (typeof p === 'string') expect(pathIn(ctx, p), `${name}/${look}: ${block.type} path ${p}`).not.toBeUndefined();
+          if (block.type === 'view') {
+            const rows = pathIn(ctx, (block as { path: string }).path);
+            expect(Array.isArray(rows), `${name}/${look}: table rows`).toBe(true);
+          }
+          if (block.type === 'stat') {
+            // Every tile of the block resolves to a value or a sub-line: no tile is left blank.
+            for (const item of block.items) {
+              const picked = pickAdaptive(item as StatItem, ctx);
+              if (picked) expect(picked.value ?? picked.count, `${name}/${look}: ${item.label}`).toBeDefined();
+            }
+          }
+        }
+      }
+    });
+  }
+
+  it('tones the state tile by the state: success, warning, danger, and a warning when it is unknown', () => {
+    const tile = (data: Reading, look: string) => {
+      const ctx = { data, config: { look } };
+      const stat = blocks.find(b => b.type === 'stat' && evalCond(b.when ?? {}, ctx)) as Extract<Block, { type: 'stat' }>;
+      const item = stat.items[0] as unknown as { tone?: Record<string, unknown> };
+      for (const [tone, cond] of Object.entries(item.tone ?? {})) if (evalCond(cond as never, ctx)) return tone;
+      return '';
+    };
+    expect(tile(printing(), 'print')).toBe('success');
+    expect(tile({ ...printing(), state: 'paused', stateLabel: 'Paused' }, 'print')).toBe('warning');
+    expect(tile(stopped(), 'print')).toBe('danger');
+    expect(tile(unknown(), 'print')).toBe('warning');
+    expect(tile(disconnected(), 'compact')).toBe('warning');
+  });
+
+  it('says "no filament" in one line, and only asks for a resume while the print is paused', () => {
+    const notices = blocks.filter(b => b.type === 'notice' && (b as { text: string }).text.startsWith('No filament'));
+    expect(notices.map(n => (n as { text: string }).text)).toEqual([
+      'No filament detected.',
+      'No filament detected. Load filament, then resume.',
+    ]);
+    const noFilament = (state: string): Reading => ({
+      ...printing(), state, stateLabel: state,
+      flags: { printing: state === 'printing' ? 1 : 0, paused: state === 'paused' ? 1 : 0, failed: 0, ready: 1, filamentOut: 1 },
+    });
+    const shows = (notice: Block, data: Reading, look: string) =>
+      evalCond((notice as { when: Parameters<typeof evalCond>[0] }).when, { data, config: { look } });
+    // While it prints, nothing is paused: the notice does not tell anyone to resume.
+    expect(shows(notices[0], noFilament('printing'), 'print')).toBe(true);
+    expect(shows(notices[1], noFilament('printing'), 'print')).toBe(false);
+    expect(shows(notices[0], noFilament('paused'), 'print')).toBe(false);
+    expect(shows(notices[1], noFilament('paused'), 'print')).toBe(true);
+    // An idle printer with an empty sensor is not an interruption: no notice.
+    expect(shows(notices[0], noFilament('standby'), 'print')).toBe(false);
+    // The compact look is one tile: a notice there would push the state out of it.
+    expect(shows(notices[0], noFilament('printing'), 'compact')).toBe(false);
+    expect(shows(notices[1], noFilament('paused'), 'compact')).toBe(false);
+    // The Temperatures look lists the sensor itself.
+    expect(shows(notices[0], noFilament('printing'), 'temperatures')).toBe(false);
+  });
+
+  it('shows the plain sentence of a state it could not read', () => {
+    const warning = blocks.find(b => b.type === 'notice'
+      && JSON.stringify(b).includes('"in":["disconnected","startup","unknown"]'))!;
+    expect(evalCond(warning.when!, { data: unknown(), config: { look: 'print' } })).toBe(true);
+    expect(evalCond(warning.when!, { data: idle(), config: { look: 'print' } })).toBe(false);
+  });
+
+  it('splits into one tile per number once the widget is tall enough, in the order of importance', () => {
+    const ctx = { data: printing(), config: { look: 'print' } };
+    const tall = blocks.filter((b): b is Extract<Block, { type: 'stat' }> => b.type === 'stat'
+      && evalCond(b.when ?? {}, ctx) && fitsBox(b, 'sm', 'lg'));
+    expect(tall).toHaveLength(1);
+    const shown = tall[0].items.map(item => pickAdaptive(item as StatItem, ctx)).filter(Boolean) as StatItem[];
+    expect(shown.map(item => item.label)).toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed', 'Layer']);
+    expect(shown[0].value).toBe('{data.stateLabel}');
+    expect(shown[1].bar).toBe('{data.progressPct}');
+    expect(shown[1].decimals).toBe(0);
+    expect(shown[2].format).toBe('duration');
+    expect(shown[3].sub).toBe('target {data.nozzle.targetLabel}');
+    // The layer is "12 / 120" when both numbers are known, and never loses the total.
+    expect(shown[5].value).toBe('{data.layer} / {data.layers}');
+    expect(shown[5].alternatives?.map(a => a.label)).toEqual(['Layer', 'Layers']);
+    // Below `md` tall the same numbers share one tile instead: the state as its label, the percentage as its value.
+    const short = blocks.filter((b): b is Extract<Block, { type: 'stat' }> => b.type === 'stat'
+      && evalCond(b.when ?? {}, ctx) && fitsBox(b, 'xs', 'sm'));
+    expect(short).toHaveLength(1);
+    expect(short[0].items).toHaveLength(1);
+  });
+
+  it('leads the bottom line with the file name, and keeps every pair in its hover title', () => {
+    const ctx = { data: printing(), config: { look: 'print' } };
+    const info = blocks.filter((b): b is Extract<Block, { type: 'info' }> => b.type === 'info' && evalCond(b.when ?? {}, ctx));
+    expect(info).toHaveLength(1);
+    expect(visibleInfo(info[0].items, ctx)[0]).toEqual({ label: 'File', value: '{data.filename}', when: { field: 'data.filename', exists: true } });
+  });
+
+  it('puts the numbers the tiles cannot hold on the info line, most important first', () => {
+    const ctx = { data: printing(), config: { look: 'print' } };
+    const info = blocks.filter((b): b is Extract<Block, { type: 'info' }> => b.type === 'info' && evalCond(b.when ?? {}, ctx));
+    expect(info).toHaveLength(1);
+    expect(visibleInfo(info[0].items, ctx).map(pair => pair.label))
+      .toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
+    expect(visibleInfo(info[0].items, ctx).map(pair => pair.value)).toEqual([
+      '{data.filename}', '{data.remainingLabel}', '{data.nozzle.temp}/{data.nozzle.targetLabel}',
+      '{data.bed.temp}/{data.bed.targetLabel}', '{data.layer} / {data.layers}', '{data.elapsedSec}', '{data.fanPct}',
+      '{data.klipperVersion}',
+    ]);
+    // An idle printer has no file and no time left, so the line starts at the heaters and stays calm.
+    const idleInfo = visibleInfo(info[0].items, { data: idle(), config: { look: 'print' } });
+    expect(idleInfo).toEqual([]);
+  });
+
+  it('leaves an idle printer calm: one state tile, no 0 % bar, no empty time or layer tile', () => {
+    const ctx = { data: idle(), config: { look: 'print' } };
+    const stat = blocks.find(b => b.type === 'stat' && evalCond(b.when ?? {}, ctx)) as Extract<Block, { type: 'stat' }>;
+    const shown = stat.items.map(item => pickAdaptive(item as StatItem, ctx)).filter(Boolean) as StatItem[];
+    expect(shown.map(item => item.label)).toEqual(['State']);
+    const info = blocks.find(b => b.type === 'info' && evalCond(b.when ?? {}, ctx)) as Extract<Block, { type: 'info' }>;
+    expect(visibleInfo(info.items, ctx)).toEqual([]);
+  });
+
+  it('shows the state, the percent and the time left in one compact tile', () => {
+    const ctx = { data: printing(), config: { look: 'compact' } };
+    const stat = blocks.find(b => b.type === 'stat' && evalCond(b.when ?? {}, ctx)) as Extract<Block, { type: 'stat' }>;
+    // One item, so one tile: the state is its label, the percentage its value, the time left its sub-line.
+    expect(stat.items).toHaveLength(1);
+    const shown = pickAdaptive(stat.items[0] as StatItem, ctx)!;
+    expect(shown.label).toBe('{data.stateLabel}');
+    expect(shown.value).toBe('{data.progressPct}');
+    expect(shown.unit).toBe('%');
+    expect(shown.decimals).toBe(0);
+    expect(shown.bar).toBe('{data.progressPct}');
+    expect(shown.sub).toBe('{data.remainingLabel}');
+    // Early in a print there is no time left yet: the same tile without the sub-line, never a second one.
+    const early = { ...printing(), remainingSec: undefined, remainingLabel: undefined };
+    const earlyShown = pickAdaptive(stat.items[0] as StatItem, { data: early, config: { look: 'compact' } })!;
+    expect(earlyShown.value).toBe('{data.progressPct}');
+    expect(earlyShown.sub).toBeUndefined();
+    // An idle printer shows its state as the value.
+    const idleShown = pickAdaptive(stat.items[0] as StatItem, { data: idle(), config: { look: 'compact' } })!;
+    expect(idleShown).toMatchObject({ label: 'State', value: '{data.stateLabel}' });
+    expect(stat.items).toHaveLength(1);
+  });
+
+  it('shows only what fits at each look\'s smallest size, and nothing clipped', () => {
+    // The pixels a footprint takes on the dashboard's reference grid, then the widget body inside the frame: the
+    // `p-3` padding (12 px a side) and the title strip (~36 px) come off it before the size classes are measured.
+    // Sizes here are the manifest's whole steps; the grid stores and measures half steps.
+    const boxOf = (size: { w: number; h: number }) => {
+      const px = sizeInPixels(toGridSize(size));
+      const body = { w: px.w - 24, h: px.h - 36 - 24 };
+      return { width: body.w, height: body.h, size: sizeClassFor(body.w), heightSize: heightClassFor(body.h) };
+    };
+    const lookFloors = (id: string): { w: number; h: number }[] => {
+      const looks = (widget.spec?.looks ?? { options: [] }) as {
+        options: { id: string; min_size?: { w: number; h: number }; min_sizes?: { w: number; h: number }[] }[];
+      };
+      const look = looks.options.find(option => option.id === id)!;
+      return look.min_sizes ?? (look.min_size ? [look.min_size] : []);
+    };
+    const shownAt = (look: string, size: { w: number; h: number }, data: Reading) => {
+      const box = boxOf(size);
+      const ctx = { data, config: { look } };
+      const visible = blocks.filter(b => (!b.when || evalCond(b.when, ctx)) && fitsBox(b, box.size, box.heightSize));
+      const stat = visible.find(b => b.type === 'stat') as Extract<Block, { type: 'stat' }> | undefined;
+      const tiles = (stat?.items ?? [])
+        .filter(item => fitsBox(item as StatItem, box.size, box.heightSize))
+        .map(item => pickAdaptive(item as StatItem, ctx))
+        .filter((item): item is StatItem => item !== null);
+      const tables = visible.filter(b => b.type === 'view').map(b => (b as { path?: string }).path);
+      const info = visible.filter(b => b.type === 'info').flatMap(b => visibleInfo((b as Extract<Block, { type: 'info' }>).items, ctx));
+      const notices = visible.filter(b => b.type === 'notice').length;
+      return { box, tiles, tables, info, notices };
+    };
+
+    // Print: one tile at the smallest size (the state as its label, the percentage as its value with the bar), and the
+    // bottom line under it, which holds the numbers a single tile cannot.
+    const printFloor = lookFloors('print');
+    expect(printFloor).toEqual([{ w: 4, h: 3 }]);
+    // The sizes as the manifest declares them (the parsed widget keeps them in its columns, not on the spec).
+    const declared = raw.widgets[0] as { default_size: { w: number; h: number }; min_size: { w: number; h: number } };
+    expect(declared.default_size).toEqual({ w: 6, h: 5 });
+    expect(declared.min_size).toEqual({ w: 3, h: 2 });
+    for (const size of printFloor) {
+      const { tiles, info, box } = shownAt('print', size, printing());
+      expect(tiles.map(t => t.label), `${size.w}x${size.h}`).toEqual(['{data.stateLabel}']);
+      expect(tiles[0].value).toBe('{data.progressPct}');
+      expect(tiles[0].bar).toBe('{data.progressPct}');
+      // The tile is the whole width: the longest state label ("Cancelled") must fit it without clipping.
+      expect(tileMinWidth(9), 'the framework agrees a full-width tile holds the longest state').toBeLessThanOrEqual(box.width);
+      // The file name leads the bottom line; the rest follows in the order of importance.
+      expect(info.map(pair => pair.label)).toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
+    }
+    // The default size has one tile per number, in the order of importance, the temperatures included; only the layer
+    // waits for a taller widget.
+    const print = shownAt('print', declared.default_size, printing());
+    expect(print.box).toMatchObject({ heightSize: 'md' });
+    expect(print.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed']);
+    expect(print.tiles[4].value).toBe('{data.bed.temp}');
+    expect(shownAt('print', { w: 10, h: 6 }, printing()).tiles.map(t => t.label))
+      .toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed', 'Layer']);
+
+    // Compact: one tile in every state, never two, and the state is always on it.
+    const compactFloor = lookFloors('compact');
+    expect(compactFloor).toEqual([{ w: 3, h: 2 }]);
+    for (const [name, data] of states) {
+      const { tiles, box } = shownAt('compact', compactFloor[0], data);
+      expect(tiles, name).toHaveLength(1);
+      const tile = tiles[0];
+      const stateShown = tile.label === '{data.stateLabel}' || tile.value === '{data.stateLabel}';
+      expect(stateShown, `${name}: the state is on the tile`).toBe(true);
+      // The longest state label fits one full-width tile.
+      expect(tileMinWidth(9), name).toBeLessThanOrEqual(box.width);
+      if (data.state === 'printing' || data.state === 'paused') {
+        expect(tile.value, name).toBe('{data.progressPct}');
+        expect(tile.bar, name).toBe('{data.progressPct}');
+      }
+    }
+
+    // Temperatures: the heaters table alone at the smallest sizes, so the nozzle and the bed always show; the other
+    // two tables only appear with rows and with the height to show them.
+    expect(lookFloors('temperatures')).toEqual([{ w: 4, h: 3 }]);
+    for (const size of lookFloors('temperatures')) {
+      expect(shownAt('temperatures', size, printing()).tables, `${size.w}x${size.h}`).toEqual(['heaters']);
+    }
+    // A taller widget gets the other two, and only when they have rows.
+    expect(shownAt('temperatures', { w: 6, h: 5 }, printing()).tables).toEqual(['heaters', 'sensors', 'filament']);
+    expect(shownAt('temperatures', { w: 6, h: 5 }, { ...printing(), sensors: [], filament: [] }).tables).toEqual(['heaters']);
+
+    // The two notices of an unread or a stopped printer show at every floor, and nothing else appears twice.
+    const paused = { ...printing(), state: 'paused', stateLabel: 'Paused', flags: { ...printing().flags, printing: 0, paused: 1 } };
+    for (const [look, floors] of [['print', printFloor], ['compact', compactFloor], ['temperatures', lookFloors('temperatures')]] as const) {
+      for (const floor of floors) {
+        expect(shownAt(look, floor, stopped()).notices, `${look}/${floor.w}x${floor.h}: error notice`).toBe(1);
+        expect(shownAt(look, floor, unknown()).notices, `${look}/${floor.w}x${floor.h}: unread notice`).toBe(1);
+        // The two looks built on tiles still draw one; Temperatures is a table and has no tile to draw.
+        if (look !== 'temperatures') {
+          expect(shownAt(look, floor, paused).tiles.length, `${look}: the paused state still draws`).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
+
+  it('lists every heater with its target and the sensors in the temperatures look', () => {
+    const ctx = { data: printing(), config: { look: 'temperatures' } };
+    const tables = blocks.filter(b => b.type === 'view' && evalCond(b.when ?? {}, ctx)) as Extract<Block, { type: 'view' }>[];
+    expect(tables.map(t => (t as { path?: string }).path)).toEqual(['heaters', 'sensors', 'filament']);
+    const heater = tables[0].view as { columns: { title: string; value: string }[] };
+    expect(heater.columns.map(c => c.title)).toEqual(['Heater', 'Temp', 'Target']);
+    // A target of 0 reads "off": the column shows the shaped label, not a formatted 0 °C.
+    expect(heater.columns[2].value).toBe('{targetLabel}');
+  });
+
+  it('leaves out a sensors or filament table that has no rows, so the heaters keep the room', () => {
+    const empty = { ...printing(), sensors: [], filament: [] };
+    const tables = (data: Reading) => blocks
+      .filter(b => b.type === 'view' && evalCond(b.when ?? {}, { data, config: { look: 'temperatures' } }))
+      .map(t => (t as { path?: string }).path);
+    expect(tables(empty)).toEqual(['heaters']);
+    expect(tables(printing())).toEqual(['heaters', 'sensors', 'filament']);
+  });
+});
+
+describe('the Klipper metrics', () => {
+  const manifest = validateManifest(raw);
+  if (!manifest.ok) throw new Error(manifest.error);
+  const metrics = manifest.value.widgets[0].spec?.metrics;
+
+  it('records every number of a printing printer', () => {
+    const data = {
+      available: true, state: 'printing', progressPct: 42.5, diskUsedPct: 41,
+      extruders: [{ name: 'extruder', temp: 210.4, target: 210 }],
+      heaters: [{ name: 'bed', temp: 60.2, target: 60 }, { name: 'chamber', temp: 34.9, target: 35 }],
+      flags: { printing: 1, paused: 0, failed: 0, ready: 1, filamentOut: 0 },
+    };
+    expect(extractMetrics(metrics as never, data)).toEqual({
+      'klipper.extruder_temp': 210.4, 'klipper.bed_temp': 60.2, 'klipper.progress': 42.5,
+      'klipper.printing': 1, 'klipper.paused': 0, 'klipper.failed': 0, 'klipper.ready': 1, 'klipper.disk_used_pct': 41,
+    });
+  });
+
+  it('omits a number it does not know instead of storing a fake 0', () => {
+    // An idle printer with cold heaters: no progress, no temperatures, no disk figure yet.
+    const data = {
+      available: true, state: 'standby', extruders: [{ name: 'extruder', target: 0 }], heaters: [{ name: 'bed', target: 0 }],
+      flags: { printing: 0, paused: 0, failed: 0, ready: 1, filamentOut: 0 },
+    };
+    const recorded = extractMetrics(metrics as never, data);
+    expect(recorded).toEqual({ 'klipper.printing': 0, 'klipper.paused': 0, 'klipper.failed': 0, 'klipper.ready': 1 });
+    expect('klipper.progress' in recorded).toBe(false);
+    expect('klipper.extruder_temp' in recorded).toBe(false);
+    expect('klipper.bed_temp' in recorded).toBe(false);
+  });
+
+  it('records no print flag when the state could not be read', () => {
+    const recorded = extractMetrics(metrics as never, { available: true, state: 'unknown', flags: { ready: 0 } });
+    expect(recorded).toEqual({ 'klipper.ready': 0 });
+    expect('klipper.printing' in recorded).toBe(false);
+    expect('klipper.paused' in recorded).toBe(false);
+    expect('klipper.failed' in recorded).toBe(false);
+  });
+
+  it('records nothing at all when Moonraker could not be read', () => {
+    expect(extractMetrics(metrics as never, { available: false, notice: 'Moonraker is not reachable.' })).toEqual({});
+  });
+});
+
+describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonraker', () => {
+  it('reads an idle printer: state, versions, temperatures and the disk', async () => {
+    const status = printingStatus({ filename: '', state: 'standby', print_duration: 0, total_duration: 0 });
+    (status as Obj).virtual_sdcard = { path: '', progress: 0, is_active: false };
+    (status as Obj).display_status = { progress: 0, message: null };
+    const { data, requests } = await collect(world({ status }));
+    expectAllowed(requests);
+    expect(data.available).toBe(true);
+    expect(data.notice).toBe('');
+    expect(data.state).toBe('standby');
+    expect(data.stateLabel).toBe('Idle');
+    expect(data.tone).toBe('');
+    expect(data.klipperState).toBe('ready');
+    expect(data.filename).toBeUndefined();
+    expect(data.progressPct).toBeUndefined();
+    expect(data.remainingSec).toBeUndefined();
+    expect(data.layer).toBeUndefined();
+    expect(data.layers).toBeUndefined();
+    expect(data.extruders).toEqual([{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' }]);
+    expect(data.bed).toEqual({ name: 'bed', label: 'Bed', temp: 60.2, target: 60, targetLabel: '60 °C' });
+    expect(data.fanPct).toBe(75);
+    // `/printer/info` reports `software_version`; there is no `klippy_version` in a real answer.
+    expect(data.klipperVersion).toBe('v0.13.0-311-g6c2d0c0b');
+    expect(data.moonrakerVersion).toBe('v0.10.0-42');
+    expect(data.memAvailMb).toBe(512);
+    expect(data.load).toBe(0.42);
+    expect(data.diskFreeBytes).toBe(59e9);
+    expect(data.diskUsedPct).toBe(41);
+    expect(data.flags).toEqual({ printing: 0, paused: 0, failed: 0, ready: 1, filamentOut: 0 });
+    // The gcodes folder is listed for the disk figure when there is no file to ask about.
+    expect(requests.some(r => r.path.startsWith('/server/files/directory?path=gcodes'))).toBe(true);
+  });
+
+  it('reads a heating printer: the targets are there, the temperatures are still low', async () => {
+    const status = printingStatus({ filename: '', state: 'standby' });
+    (status as Obj).extruder = { temperature: 148.6, target: 210 };
+    (status as Obj).heater_bed = { temperature: 31.2, target: 60 };
+    const { data, requests } = await collect(world({ status }));
+    expectAllowed(requests);
+    expect(data.stateLabel).toBe('Idle');
+    expect(data.extruders?.[0]).toMatchObject({ temp: 148.6, target: 210 });
+    expect(data.bed).toMatchObject({ temp: 31.2, target: 60 });
+    expect(data.progressPct).toBeUndefined();
+  });
+
+  it('reads a print: progress, elapsed, time left from the slicer estimate and the layer count from the metadata', async () => {
+    const { data, requests } = await collect(world());
+    expectAllowed(requests);
+    expect(data.state).toBe('printing');
+    expect(data.stateLabel).toBe('Printing');
+    expect(data.tone).toBe('success');
+    expect(data.filename).toBe('benchy.gcode');
+    expect(data.progressPct).toBe(42);
+    expect(data.elapsedSec).toBe(600);
+    expect(data.remainingSec).toBe(3000);
+    expect(data.layers).toBe(120);
+    expect(data.layer).toBeUndefined();
+    expect(data.nozzle).toEqual({ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' });
+    expect(data.flags).toEqual({ printing: 1, paused: 0, failed: 0, ready: 1, filamentOut: 0 });
+    expect(requests.some(r => r.path.startsWith('/server/files/metadata?filename=benchy.gcode'))).toBe(true);
+    expect(requests.some(r => r.path.startsWith('/server/files/directory'))).toBe(true);
+    // The bed is asked for: without `heater_bed` in the object list there is no bed temperature at all.
+    expect(requests.find(r => r.path.startsWith('/printer/objects/query'))!.path).toContain('heater_bed');
+  });
+
+  it('reads a paused print, and the remaining time from the progress when there is no estimate', async () => {
+    const status = printingStatus({ state: 'paused' });
+    const { data, requests } = await collect(world({ status, over: { '/server/files/metadata': { status: 200 } }, metadata: metadataAnswer({ estimated_time: null, layer_count: null }) }));
+    expectAllowed(requests);
+    expect(data.stateLabel).toBe('Paused');
+    expect(data.tone).toBe('warning');
+    expect(data.flags?.paused).toBe(1);
+    // 42 % after 600 s: about 828 s left, from the progress instead of a missing estimate.
+    expect(data.remainingSec).toBe(829);
+    expect(data.layers).toBeUndefined();
+  });
+
+  it('reports nothing left to wait for a complete print', async () => {
+    const status = printingStatus({ state: 'complete', print_duration: 3600 });
+    (status as Obj).virtual_sdcard = { progress: 1, is_active: false };
+    const { data, requests } = await collect(world({ status }));
+    expectAllowed(requests);
+    expect(data.stateLabel).toBe('Complete');
+    expect(data.progressPct).toBe(100);
+    expect(data.remainingSec).toBeUndefined();
+    expect(data.layers).toBe(120);
+    expect(data.flags).toEqual({ printing: 0, paused: 0, failed: 0, ready: 1, filamentOut: 0 });
+  });
+
+  it('reports a print error with Klipper’s own message', async () => {
+    const status = printingStatus({ state: 'error', message: 'Print halted due to heater error' });
+    const { data, requests } = await collect(world({ status }));
+    expectAllowed(requests);
+    expect(data.state).toBe('error');
+    expect(data.stateLabel).toBe('Error');
+    expect(data.tone).toBe('danger');
+    expect(data.message).toBe('Print halted due to heater error');
+    expect(data.notice).toContain('The print stopped with an error');
+    expect(data.flags?.failed).toBe(1);
+    expect(data.flags?.ready).toBe(1);
+  });
+
+  it('the fake Moonraker answers like the real one, so a wrong field name cannot pass', async () => {
+    // The three bugs this fake was built to catch: a field the script never asked for, a wrapped document read as a
+    // plain one, and a version under the wrong name.
+    const fake = await startFake(world());
+    fakes.push(fake);
+    const info = await (await fetch(`${fake.url}/printer/info`)).json();
+    expect(info.result.software_version).toBe('v0.13.0-311-g6c2d0c0b');
+    expect(info.result.klippy_version).toBeUndefined();
+    const server = await (await fetch(`${fake.url}/server/info`)).json();
+    expect(server.result.moonraker_version).toBe('v0.10.0-42');
+    // The query returns only the objects it was asked for, and refuses one this printer does not have.
+    const asked = await (await fetch(`${fake.url}/printer/objects/query?print_stats&extruder`)).json();
+    expect(Object.keys(asked.result.status).sort()).toEqual(['extruder', 'print_stats']);
+    expect((await fetch(`${fake.url}/printer/objects/query?print_stats&does_not_exist`)).status).toBe(400);
+    // The disk usage sits beside `result`, which is a list of files: reading it as the result loses it.
+    const directory = await (await fetch(`${fake.url}/server/files/directory?path=gcodes&extended=false`)).json();
+    expect(directory.result).toEqual([{ path: 'benchy.gcode', modified: 1700000000, size: 1048576, permissions: 'rw' }]);
+    expect(directory.disk_usage.total).toBe(100e9);
+    const metadata = await (await fetch(`${fake.url}/server/files/metadata?filename=benchy.gcode`)).json();
+    expect(metadata.result.layer_count).toBe(120);
+  });
+
+  it('says the print state is unknown, not idle, when the object query fails', async () => {
+    const { data, requests } = await collect(world({ over: { '/printer/objects/query': { status: 500 } } }));
+    expectAllowed(requests);
+    expect(data.available).toBe(true);
+    expect(data.state).toBe('unknown');
+    expect(data.stateLabel).toBe('State unknown');
+    expect(data.tone).toBe('warning');
+    expect(data.notice).toContain('does not know whether the printer is idle or printing');
+    expect(data.notice).toContain('HTTP 500');
+    // Nothing says the printer is idle, and the metrics that would say so are left out.
+    expect(data.flags).toEqual({ ready: 1 });
+    expect(data.progressPct).toBeUndefined();
+  });
+
+  it('says the print state is unknown when Klipper reports no print_stats', async () => {
+    const { data } = await collect(world({ objects: ['webhooks', 'extruder', 'fan'] }));
+    expect(data.state).toBe('unknown');
+    expect(data.stateLabel).toBe('State unknown');
+    // `ready` is known from /printer/info; whether a print runs is not.
+    expect(data.flags).toEqual({ ready: 1, filamentOut: 0 });
+    expect(data.extruders).toHaveLength(1);
+  });
+
+  it('says the print state is unknown when even the object list failed', async () => {
+    const { data, requests } = await collect(world({ over: { '/printer/objects/list': { status: 500 } } }));
+    expectAllowed(requests);
+    expect(data.state).toBe('unknown');
+    expect(data.notice).toContain('HTTP 500');
+    expect(data.flags).toEqual({ ready: 1 });
+  });
+
+  it('lists one entry per sensor when Klipper reports the same sensor twice', async () => {
+    const status = printingStatus();
+    (status as Obj)['temperature_host mcu'] = { temperature: 55.5 };
+    (status as Obj)['temperature_sensor mcu'] = { temperature: 54.4 };
+    const { data } = await collect(world({
+      status, objects: ['webhooks', 'print_stats', 'heater_bed', 'temperature_host mcu', 'temperature_sensor mcu'],
+    }));
+    expect(data.sensors).toEqual([{ name: 'mcu', label: 'Mcu', temp: 54.4 }]);
+  });
+
+  it('ignores a filament sensor that is turned off', async () => {
+    const status = printingStatus();
+    (status as Obj)['filament_switch_sensor runout'] = { filament_detected: false, enabled: false };
+    const { data } = await collect(world({ status, objects: [...DEFAULT_OBJECTS, 'filament_switch_sensor runout'] }));
+    expect(data.filament).toEqual([{ name: 'runout', label: 'Runout', detected: false, enabled: false }]);
+    expect(data.flags?.filamentOut).toBe(0);
+  });
+
+  it('reads the disk in every state where Klipper answers, so the metric has no holes', async () => {
+    const cases: [string, World][] = [
+      ['idle', world({ status: printingStatus({ filename: '', state: 'standby' }) })],
+      ['printing', world()],
+      ['paused', world({ status: printingStatus({ state: 'paused' }) })],
+      ['print error', world({ status: printingStatus({ state: 'error' }) })],
+      ['shutdown', world({ info: { state: 'shutdown' } })],
+      ['unknown', world({ over: { '/printer/objects/query': { status: 500 } } })],
+    ];
+    for (const [name, one] of cases) {
+      const { data, requests } = await collect(one);
+      expect(data.diskUsedPct, name).toBe(41);
+      expect(data.diskFreeBytes, name).toBe(59e9);
+      const call = requests.find(r => r.path.startsWith('/server/files/directory'));
+      expect(call?.path, name).toBe('/server/files/directory?path=gcodes&extended=false');
+    }
+  });
+
+  it('says Klipper is not connected when Moonraker answers 503 for the printer endpoints', async () => {
+    const fake = await startFake(world({
+      server: { klippy_connected: false, klippy_state: 'shutdown' },
+      over: { '/printer/info': { status: 503 }, '/printer/objects/list': { status: 503 } },
+    }));
+    fakes.push(fake);
+    const run = await runScript('status', { moonraker_url: fake.url });
+    expect(run.code, run.stderr).toBe(0);
+    const data = JSON.parse(run.stdout);
+    expectAllowed(fake.requests);
+    expect(data.available).toBe(true);
+    expect(data.state).toBe('disconnected');
+    expect(data.stateLabel).toBe('Klipper not connected');
+    expect(data.tone).toBe('warning');
+    expect(data.notice).toContain('Klipper is not connected');
+    expect(data.notice).toContain('Start Klipper');
+    expect(data.moonrakerVersion).toBe('v0.10.0-42');
+    // Klipper is not connected, so whether a print is running is unknown, not 0.
+    expect(data.flags).toEqual({ ready: 0 });
+  });
+
+  it('says Klipper stopped with an error on a shutdown, and still reads the temperatures', async () => {
+    const { data, requests } = await collect(world({
+      info: { state: 'shutdown', state_message: 'Klipper reports: SHUTDOWN after MCU shutdown' },
+      status: printingStatus({ state: 'printing' }),
+    }));
+    expectAllowed(requests);
+    expect(data.available).toBe(true);
+    expect(data.state).toBe('error');
+    expect(data.stateLabel).toBe('Klipper shutdown');
+    expect(data.klipperState).toBe('shutdown');
+    expect(data.tone).toBe('danger');
+    expect(data.message).toBe('Klipper reports: SHUTDOWN after MCU shutdown');
+    expect(data.notice).toContain('FIRMWARE_RESTART');
+    expect(data.flags?.failed).toBe(1);
+    expect(data.flags?.ready).toBe(0);
+    expect(data.flags?.printing).toBe(0);
+    expect(data.extruders?.[0].temp).toBe(210.4);
+    expect(data.progressPct).toBeUndefined();
+  });
+
+  it('says a login is required when Moonraker answers 401', async () => {
+    const fake = await startFake(world({ over: { '/server/info': { status: 401 } } }));
+    fakes.push(fake);
+    const run = await runScript('status', { moonraker_url: fake.url });
+    expect(run.code, run.stderr).toBe(0);
+    const data = JSON.parse(run.stdout);
+    expectAllowed(fake.requests);
+    expect(data.available).toBe(false);
+    expect(data.notice).toContain('login');
+    expect(data.notice).toContain('trusted_clients');
+    expect(data.state).toBeUndefined();
+  });
+
+  it('still shows the print when Moonraker protects the file endpoints', async () => {
+    const { data, requests } = await collect(world({ over: { '/server/files/metadata': { status: 401 } } }));
+    expectAllowed(requests);
+    expect(data.available).toBe(true);
+    expect(data.stateLabel).toBe('Printing');
+    expect(data.progressPct).toBe(42);
+    // No slicer estimate, so the time left comes from the progress; the layer count is simply left out.
+    expect(data.remainingSec).toBe(829);
+    expect(data.layers).toBeUndefined();
+  });
+
+  it('says Moonraker is not reachable when nothing listens there', async () => {
+    const fake = await startFake(world());
+    const url = fake.url;
+    await fake.close();
+    const run = await runScript('status', { moonraker_url: url });
+    expect(run.code, run.stderr).toBe(0);
+    const data = JSON.parse(run.stdout);
+    expect(data.available).toBe(false);
+    expect(data.notice).toContain('not reachable');
+    expect(data.notice).toContain('address and port');
+  }, 20000);
+
+  it('gives up after 4 seconds on a Moonraker that does not answer', async () => {
+    const fake = await startFake({ ...world(), delayMs: 8000 });
+    fakes.push(fake);
+    const started = Date.now();
+    const run = await runScript('status', { moonraker_url: fake.url });
+    const elapsed = Date.now() - started;
+    expect(run.code, run.stderr).toBe(0);
+    const data = JSON.parse(run.stdout);
+    expect(data.available).toBe(false);
+    expect(data.notice).toContain('4 seconds');
+    expect(elapsed).toBeGreaterThanOrEqual(3800);
+    expect(elapsed).toBeLessThan(9000);
+  }, 20000);
+
+  it('refuses a redirect instead of following it', async () => {
+    const fake = await startFake(world({ over: { '/server/info': { status: 302, location: 'http://example.invalid/moonraker' } } }));
+    fakes.push(fake);
+    const run = await runScript('status', { moonraker_url: fake.url });
+    expect(run.code, run.stderr).toBe(0);
+    const data = JSON.parse(run.stdout);
+    expect(data.available).toBe(false);
+    expect(data.notice).toContain('redirect');
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it('reads no answer larger than 1 MB', async () => {
+    const fake = await startFake(world({ over: { '/server/info': { big: true } } }));
+    fakes.push(fake);
+    const run = await runScript('status', { moonraker_url: fake.url });
+    expect(run.code, run.stderr).toBe(0);
+    const data = JSON.parse(run.stdout);
+    expect(data.available).toBe(false);
+    expect(data.notice).toContain('1 MB');
+  });
+
+  it('carries on when only the optional disk answer is oversized', async () => {
+    const status = printingStatus({ filename: '', state: 'standby' });
+    const { data } = await collect(world({ status, over: { '/server/files/directory': { big: true } } }));
+    expect(data.available).toBe(true);
+    expect(data.diskUsedPct).toBeUndefined();
+    expect(data.diskFreeBytes).toBeUndefined();
+    expect(data.stateLabel).toBe('Idle');
+  });
+
+  it('derives the layers from the metadata when Klipper reports no layer numbers', async () => {
+    const status = printingStatus();
+    (status.print_stats as Obj).info = { total_layer: null, current_layer: null };
+    const { data } = await collect(world({ status }));
+    expect(data.layer).toBeUndefined();
+    expect(data.layers).toBe(120);
+  });
+
+  it('uses Klipper’s own layer numbers when it has them', async () => {
+    const status = printingStatus();
+    (status.print_stats as Obj).info = { total_layer: 120, current_layer: 44 };
+    const { data } = await collect(world({ status, metadata: metadataAnswer({ layer_count: null }) }));
+    expect(data.layer).toBe(44);
+    expect(data.layers).toBe(120);
+  });
+
+  it('works on a printer without a heated bed', async () => {
+    const status = printingStatus();
+    delete (status as Obj).heater_bed;
+    const { data } = await collect(world({ status, objects: ['webhooks', 'print_stats', 'virtual_sdcard', 'display_status', 'extruder', 'fan'] }));
+    expect(data.bed).toBeUndefined();
+    expect(data.heaters).toEqual([{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' }]);
+    expect(data.extruders).toHaveLength(1);
+    expect(data.stateLabel).toBe('Printing');
+  });
+
+  it('reads every extruder, heater, sensor and filament sensor, and asks for nothing else', async () => {
+    const objects = [
+      'webhooks', 'print_stats', 'virtual_sdcard', 'display_status', 'system_stats', 'fan',
+      'extruder', 'extruder1', 'extruder2', 'heater_bed', 'heater_generic chamber', 'heater_generic dry_box',
+      'temperature_sensor board', 'temperature_host pi', 'temperature_fan exhaust',
+      'filament_switch_sensor runout', 'filament_motion_sensor motion', 'toolhead', 'gcode_move', 'idle_timeout',
+    ];
+    const status = printingStatus();
+    Object.assign(status, {
+      extruder1: { temperature: 200.2, target: 200 },
+      extruder2: { temperature: null, target: 0 },
+      'heater_generic chamber': { temperature: 34.9, target: 35 },
+      'heater_generic dry_box': { temperature: 45.5, target: 45 },
+      'temperature_sensor board': { temperature: 41.3 },
+      'temperature_host pi': { temperature: 52.1 },
+      'temperature_fan exhaust': { temperature: 30.1, target: 30, speed: 0.5 },
+      'filament_switch_sensor runout': { filament_detected: false, enabled: true },
+      'filament_motion_sensor motion': { filament_detected: true, enabled: false },
+    });
+    const { data, requests } = await collect(world({ status, objects }));
+    expectAllowed(requests);
+    expect(data.extruders?.map(e => e.label)).toEqual(['Nozzle', 'Nozzle 1', 'Nozzle 2']);
+    expect(data.extruders?.[2].temp).toBeUndefined();
+    // A cold heater says so in words: a target of 0 is "off", not "0 °C".
+    expect(data.extruders?.[2].targetLabel).toBe('off');
+    // Every heater in one list, the nozzles first: that is what the Temperatures look shows.
+    expect(data.heaters?.map(h => h.name)).toEqual(['extruder', 'extruder1', 'extruder2', 'bed', 'chamber', 'dry_box', 'exhaust']);
+    expect(data.heaters?.map(h => h.label)).toEqual(['Nozzle', 'Nozzle 1', 'Nozzle 2', 'Bed', 'Chamber', 'Dry box', 'Exhaust']);
+    expect(data.sensors?.map(x => x.name)).toEqual(['board', 'pi']);
+    // In the order Moonraker lists the objects (a stable order, not the order they were asked for).
+    expect(data.filament).toEqual([
+      { name: 'motion', label: 'Motion', detected: true, enabled: false },
+      { name: 'runout', label: 'Runout', detected: false, enabled: true },
+    ]);
+    expect(data.flags?.filamentOut).toBe(1);
+    const query = requests.find(r => r.path.startsWith('/printer/objects/query'))!.path;
+    for (const name of ['heater_generic%20chamber', 'temperature_sensor%20board', 'filament_switch_sensor%20runout']) {
+      expect(query).toContain(name);
+    }
+    // The objects this printer does not need are never asked for.
+    for (const name of ['toolhead', 'gcode_move', 'idle_timeout']) expect(query).not.toContain(name);
+  });
+
+  it('URL-encodes a file name with spaces, +, quotes and unicode', async () => {
+    const filename = 'my box+1 "x" ünïcode.gcode';
+    const status = printingStatus({ filename });
+    const { data, requests } = await collect(world({ status, metadata: metadataAnswer({ filename }) }));
+    expectAllowed(requests);
+    expect(data.filename).toBe(filename);
+    const metadata = requests.find(r => r.path.startsWith('/server/files/metadata'))!.path;
+    expect(metadata).toBe('/server/files/metadata?filename=my%20box%2B1%20%22x%22%20%C3%BCn%C3%AFcode.gcode');
+  });
+
+  it('keeps hostile values as data: HTML and newlines are not stripped, run or re-shaped', async () => {
+    const filename = '<img src=x onerror=alert(1)>.gcode';
+    const status = printingStatus({ filename, state: 'error', message: '<b>heater</b>\nMCU shutdown' });
+    const { data, requests } = await collect(world({
+      status,
+      info: { state: 'shutdown', state_message: '<script>alert(1)</script>\nKlipper reports: SHUTDOWN' },
+    }));
+    expectAllowed(requests);
+    expect(data.filename).toBe(filename);
+    expect(data.message).toBe('<script>alert(1)</script>\nKlipper reports: SHUTDOWN');
+    expect(data.stateLabel).toBe('Klipper shutdown');
+  });
+
+  it('refuses an address that is not a bare Moonraker address, without sending anything', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    for (const bad of [`${fake.url}/gcodes`, 'http://user:pw@127.0.0.1:7125', 'ftp://printer', 'not a url']) {
+      const run = await runScript('status', { moonraker_url: bad });
+      expect(run.code, run.stderr).toBe(0);
+      const data = JSON.parse(run.stdout);
+      expect(data.available, bad).toBe(false);
+      expect(data.notice, bad).toContain('not valid');
+    }
+    expect(fake.requests).toEqual([]);
+  });
+
+  it('keeps proxy variables in the environment out of the request', async () => {
+    const { data, requests } = await collect(world(), {
+      env: { HTTP_PROXY: 'http://127.0.0.1:9', http_proxy: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9' },
+    });
+    expectAllowed(requests);
+    expect(data.available).toBe(true);
+    expect(data.state).toBe('printing');
+  });
+
+  it('says so when python3 is missing instead of failing', async () => {
+    // A PATH with sh and the usual tools but no python3.
+    const empty = fs.mkdtempSync(path.join(process.cwd(), '.klipper-no-python-'));
+    try {
+      for (const tool of ['sh', 'cat', 'mktemp', 'rm']) {
+        const found = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+        if (found) fs.symlinkSync(found, path.join(empty, tool));
+      }
+      const run = await runScript('status', { moonraker_url: 'http://127.0.0.1:7125' }, { PATH: empty });
+      expect(run.code, run.stderr).toBe(0);
+      const data = JSON.parse(run.stdout);
+      expect(data.available).toBe(false);
+      expect(data.notice).toContain('python3');
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it('the summary dataset is small, and says the same as the full data', async () => {
+    const full = await collect(world());
+    const compact = await collect(world(), { mode: 'summary' });
+    expectAllowed(compact.requests);
+    expect(Object.keys(compact.data).sort()).toEqual([
+      'available', 'bed', 'elapsedSec', 'filename', 'flags', 'klipperState', 'klipperVersion', 'layers', 'message',
+      'moonrakerVersion', 'notice', 'nozzle', 'progressPct', 'remainingLabel', 'remainingSec', 'state', 'stateLabel',
+      'tone',
+    ]);
+    expect(compact.data.state).toBe(full.data.state);
+    expect(compact.data.progressPct).toBe(full.data.progressPct);
+    expect(compact.data.remainingSec).toBe(full.data.remainingSec);
+    expect(compact.data.nozzle).toEqual(full.data.nozzle);
+    expect(compact.data.bed).toEqual(full.data.bed);
+    expect(compact.data.flags).toEqual(full.data.flags);
+    expect(compact.data.extruders).toBeUndefined();
+    expect(compact.data.heaters).toBeUndefined();
+  });
+
+  it('only ever sends GET, only to the fixed paths, and at most six requests per run', async () => {
+    const worlds: World[] = [
+      world(),
+      world({ status: printingStatus({ filename: '', state: 'standby' }) }),
+      world({ status: printingStatus({ state: 'paused' }) }),
+      world({ objects: ['webhooks', 'print_stats'] }),
+      world({ info: { state: 'shutdown' } }),
+    ];
+    for (const one of worlds) {
+      const { requests } = await collect(one);
+      expectAllowed(requests);
+    }
+  });
+});
+
+describe('the Klipper scripts are read-only', () => {
+  /** The scripts without their comments: what actually runs. */
+  const code = (id: string) => composed(id).split('\n').filter(line => !/^\s*#/.test(line)).join('\n');
+
+  it('never writes, never sends G-code and never touches a service', () => {
+    for (const id of ['status', 'summary', 'guard']) {
+      const text = code(id);
+      // No command that changes the host, and no other HTTP client than the reader itself.
+      for (const forbidden of [/\bsudo\b/, /\bsystemctl\b/, /\bcurl\b/, /\bwget\b/, /\bmkdir\b/, /\btee\b/,
+        /\brm\s+-/]) {
+        expect(text, `${id}: ${forbidden}`).not.toMatch(forbidden);
+      }
+      // Every path the reader asks for is a read below the configured address.
+      expect(text).toContain('"/server/info"');
+      expect(text).toContain('"/printer/info"');
+      expect(text).toContain('"/printer/objects/list"');
+      expect(text).toContain('"/printer/objects/query?"');
+      expect(text).toContain('"/server/files/metadata?filename="');
+      expect(text).toContain('"/server/files/directory?path=gcodes&extended=false"');
+      expect(text).not.toContain('/printer/gcode');
+      expect(text).not.toContain('/printer/print');
+      expect(text).not.toContain('/machine/');
+      expect(text).not.toContain('/server/files/upload');
+      expect(text).not.toContain('/access/');
+    }
+  });
+
+  it('makes no request that is not a GET', () => {
+    for (const id of ['status', 'summary', 'guard']) {
+      const text = code(id);
+      expect(text).toContain('method="GET"');
+      for (const method of ['"POST"', '"PUT"', '"PATCH"', '"DELETE"']) expect(text).not.toContain(method);
+    }
+  });
+
+  it('ignores proxy variables, refuses redirects, caps an answer at 1 MB and keeps a 4 s / 10 s budget', () => {
+    const text = code('status');
+    expect(text).toContain('ProxyHandler({})');
+    expect(text).toContain('HTTPRedirectHandler');
+    expect(text).toContain('MAX_ANSWER_BYTES = 1024 * 1024');
+    expect(text).toContain('REQUEST_TIMEOUT = 4.0');
+    expect(text).toContain('TOTAL_BUDGET = 10.0');
+  });
+});
+
+describe.skipIf(!hasSh || !hasPython)('the Klipper busy guard', () => {
+  /** The status of a printer that is idle and cold: nothing to protect. */
+  const idleStatus = (over: Obj = {}): Obj => {
+    const status = printingStatus({ filename: '', state: 'standby', print_duration: 0, total_duration: 0, ...over });
+    (status as Obj).virtual_sdcard = { path: '', progress: 0, is_active: false };
+    (status as Obj).extruder = { temperature: 22.1, target: 0 };
+    (status as Obj).heater_bed = { temperature: 21.4, target: 0 };
+    return status;
+  };
+
+  /** Run the guard script against one fake Moonraker: its single JSON line, and the requests the fake saw. */
+  async function askBusy(one: World, params: Record<string, string> = {}) {
+    const fake = await startFake(one);
+    fakes.push(fake);
+    const run = await runScript('guard', { moonraker_url: fake.url, ...params });
+    expect(run.code, run.stderr).toBe(0);
+    const lines = run.stdout.trim().split('\n');
+    expect(lines, run.stdout).toHaveLength(1);
+    const answer = JSON.parse(lines[0]) as { busy: boolean | null; label: string; reason: string };
+    expect(Object.keys(answer).sort()).toEqual(['busy', 'label', 'reason']);
+    expect(answer.reason.length, run.stdout).toBeGreaterThan(0);
+    expectAllowed(fake.requests, 4);
+    return { answer, requests: fake.requests };
+  }
+
+  /** The same script, asked the way Bosun asks it: through `askGuard`, with the host run pointed at this machine. */
+  async function askThroughBosun(url: string, title = '') {
+    const spec = raw.widgets[0].spec as { guard: GuardSpec; scripts: Record<string, ScriptSpec> };
+    hostRun.answer = async args => {
+      const run = await runScript('guard', args as Record<string, string>);
+      return { exitCode: run.code ?? 1, stdout: run.stdout, stderr: run.stderr, timedOut: false };
+    };
+    const instance = {
+      state: 'ask', widgetType: 'klipper', displayName: 'Klipper printer', instanceId: 'w1',
+      config: { moonraker_url: url, title },
+      guard: spec.guard, loaded: { type: 'klipper', packageId: 'klipper', spec, network: [], credentials: [] },
+      script: spec.scripts.guard, args: { moonraker_url: url, ...(title ? { title } : {}) }, platform: 'linux',
+    } as unknown as ActiveGuard;
+    try {
+      return await askGuard('srv-1', instance);
+    } finally {
+      hostRun.answer = null;
+    }
+  }
+
+  it('is free on an idle, cold printer, and says so in three requests', async () => {
+    const { answer, requests } = await askBusy(world({ status: idleStatus() }));
+    expect(answer.busy).toBe(false);
+    expect(answer.label).toBe('Klipper printer');
+    expect(answer.reason).toContain('no print is running and no heater is on');
+    expect(requests.map(r => new URL(r.path, 'http://127.0.0.1').pathname))
+      .toEqual(['/server/info', '/printer/objects/list', '/printer/objects/query']);
+  });
+
+  it('is busy while a print runs, and says what is left', async () => {
+    const { answer } = await askBusy(world());
+    expect(answer.busy).toBe(true);
+    // 42 % after 600 s: about 829 s left, from the progress (the slicer's estimate is not read here).
+    expect(answer.reason).toBe('printing benchy.gcode, 42%, about 14 min left');
+  });
+
+  it('leaves out what it does not know instead of guessing it', async () => {
+    const status = printingStatus({ filename: '' });
+    delete (status as Obj).virtual_sdcard;
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toBe('a print is running');
+  });
+
+  it('is busy while a print is paused', async () => {
+    const { answer } = await askBusy(world({ status: printingStatus({ state: 'paused' }) }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toBe('a print is paused: benchy.gcode, 42%');
+  });
+
+  it('is busy when the printer is running commands (a calibration, a macro or a manual move)', async () => {
+    const status = idleStatus();
+    (status as Obj).idle_timeout = { state: 'Printing', printing_time: 12 };
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toContain('the printer is running commands');
+  });
+
+  it('is busy when a heater has a target, because cutting power to a hot nozzle can clog it', async () => {
+    const status = idleStatus();
+    (status as Obj).extruder = { temperature: 200.4, target: 200 };
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toBe('a heater is on (Nozzle 200 °C)');
+  });
+
+  it('names every heater that is on, up to three', async () => {
+    const objects = [...DEFAULT_OBJECTS, 'heater_generic chamber', 'heater_generic dry_box'];
+    const status = idleStatus();
+    Object.assign(status, {
+      extruder: { temperature: 200.4, target: 200 },
+      heater_bed: { temperature: 60.2, target: 60 },
+      'heater_generic chamber': { temperature: 34.9, target: 35 },
+      'heater_generic dry_box': { temperature: 45.5, target: 45 },
+    });
+    const { answer } = await askBusy(world({ status, objects }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toBe('a heater is on (Nozzle 200 °C, Bed 60 °C, Chamber 35 °C and 1 more)');
+  });
+
+  it('is free when the print is finished', async () => {
+    const { answer } = await askBusy(world({ status: idleStatus({ state: 'complete' }) }));
+    expect(answer.busy).toBe(false);
+  });
+
+  it('is free when Klipper is shut down: the print is already lost', async () => {
+    for (const state of ['shutdown', 'error']) {
+      const { answer } = await askBusy(world({ server: { klippy_state: state }, status: printingStatus({ state: 'printing' }) }));
+      expect(answer.busy, state).toBe(false);
+      expect(answer.reason, state).toContain(`Klipper is in ${state}`);
+    }
+  });
+
+  it('asks /printer/info for the state only when /server/info does not give it', async () => {
+    const { answer, requests } = await askBusy(world({
+      server: { klippy_state: undefined }, info: { state: 'shutdown' }, status: printingStatus({ state: 'printing' }),
+    }));
+    expect(answer.busy).toBe(false);
+    expect(requests.map(r => new URL(r.path, 'http://127.0.0.1').pathname))
+      .toEqual(['/server/info', '/printer/info']);
+
+    // A 503 there is the "Klipper is not connected" answer, which is "cannot tell", not "free".
+    const disconnected = await askBusy(world({
+      server: { klippy_state: undefined }, over: { '/printer/info': { status: 503 } },
+    }));
+    expect(disconnected.answer.busy).toBeNull();
+    expect(disconnected.answer.reason).toContain('not connected');
+  });
+
+  it('cannot tell when Klipper is disconnected, starting, or in a state it does not know', async () => {
+    const cases: [string, World][] = [
+      ['disconnected', world({ server: { klippy_connected: false } })],
+      ['startup', world({ server: { klippy_state: 'startup' } })],
+      ['odd', world({ server: { klippy_state: 'cancelling' } })],
+    ];
+    for (const [name, one] of cases) {
+      const { answer } = await askBusy(one);
+      expect(answer.busy, name).toBeNull();
+    }
+  });
+
+  it('cannot tell when Moonraker is unreachable, wants a login, or answers an error', async () => {
+    const fake = await startFake(world());
+    const url = fake.url;
+    await fake.close();
+    const gone = await runScript('guard', { moonraker_url: url });
+    expect(gone.code, gone.stderr).toBe(0);
+    const unreachable = JSON.parse(gone.stdout);
+    expect(unreachable.busy).toBeNull();
+    expect(unreachable.reason).toContain('not reachable');
+
+    const login = await askBusy(world({ over: { '/server/info': { status: 401 } } }));
+    expect(login.answer.busy).toBeNull();
+    expect(login.answer.reason).toContain('login');
+
+    const broken = await askBusy(world({ over: { '/printer/objects/list': { status: 500 } } }));
+    expect(broken.answer.busy).toBeNull();
+    expect(broken.answer.reason).toContain('HTTP 500');
+  }, 20000);
+
+  it('cannot tell when the answer is not JSON, or not the shape it asked for', async () => {
+    const html = await askBusy(world({ over: { '/server/info': { status: 200, raw: '<html>not moonraker</html>' } } }));
+    expect(html.answer.busy).toBeNull();
+    expect(html.answer.reason).toContain('not JSON');
+
+    const noList = await askBusy(world({ over: { '/printer/objects/list': { status: 200, raw: '{"result":{}}' } } }));
+    expect(noList.answer.busy).toBeNull();
+    expect(noList.answer.reason).toContain('did not list');
+  });
+
+  it('cannot tell when an object the printer listed is missing from the answer', async () => {
+    const status = idleStatus();
+    (status as Obj).idle_timeout = null;
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBeNull();
+    expect(answer.reason).toContain('did not report Idle timeout');
+  });
+
+  it('cannot tell when a heater does not report its target', async () => {
+    const status = idleStatus();
+    (status as Obj).heater_bed = { temperature: 21.4, target: null };
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBeNull();
+    expect(answer.reason).toContain('did not say whether Bed is heating');
+  });
+
+  it('cannot tell when Klipper does not report print_stats, or the state is one it does not know', async () => {
+    const noStats = await askBusy(world({ objects: ['webhooks', 'idle_timeout', 'extruder', 'heater_bed'] }));
+    expect(noStats.answer.busy).toBeNull();
+    expect(noStats.answer.reason).toContain('does not report print_stats');
+
+    const odd = await askBusy(world({ status: idleStatus({ state: 'cancelling' }) }));
+    expect(odd.answer.busy).toBeNull();
+    expect(odd.answer.reason).toContain('does not know');
+  });
+
+  it('answers free without a single request when the printer is on another machine', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    const port = new URL(fake.url).port;
+    const started = Date.now();
+    // TEST-NET-1: a valid address that is never this machine's, so the answer needs no request at all.
+    const run = await runScript('guard', { moonraker_url: `http://192.0.2.1:${port}` });
+    expect(run.code, run.stderr).toBe(0);
+    const answer = JSON.parse(run.stdout);
+    expect(answer.busy).toBe(false);
+    expect(answer.reason).toContain('another machine');
+    expect(answer.reason).toContain('192.0.2.1');
+    expect(fake.requests).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(4000);
+  }, 20000);
+
+  it('cannot tell when the printer name does not resolve', async () => {
+    const run = await runScript('guard', { moonraker_url: 'http://printer.invalid:7125' });
+    expect(run.code, run.stderr).toBe(0);
+    const answer = JSON.parse(run.stdout);
+    expect(answer.busy).toBeNull();
+    expect(answer.reason).toContain('does not resolve');
+  }, 20000);
+
+  it('refuses an address that is not a bare Moonraker address, without sending anything', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    for (const bad of [`${fake.url}/gcodes`, 'http://user:pw@127.0.0.1:7125', 'not a url']) {
+      const run = await runScript('guard', { moonraker_url: bad });
+      expect(run.code, run.stderr).toBe(0);
+      const answer = JSON.parse(run.stdout);
+      expect(answer.busy, bad).toBeNull();
+      expect(answer.reason, bad).toContain('not valid');
+    }
+    expect(fake.requests).toEqual([]);
+  });
+
+  it('gives up within its own budget on a Moonraker that does not answer, well under the 12 s cap', async () => {
+    const fake = await startFake({ ...world(), delayMs: 8000 });
+    fakes.push(fake);
+    const started = Date.now();
+    const run = await runScript('guard', { moonraker_url: fake.url });
+    const elapsed = Date.now() - started;
+    expect(run.code, run.stderr).toBe(0);
+    const answer = JSON.parse(run.stdout);
+    expect(answer.busy).toBeNull();
+    expect(answer.reason).toContain('4 seconds');
+    expect(elapsed).toBeGreaterThanOrEqual(3800);
+    expect(elapsed).toBeLessThan(12000);
+  }, 20000);
+
+  it('cannot tell when python3 is missing', async () => {
+    const empty = fs.mkdtempSync(path.join(process.cwd(), '.klipper-guard-no-python-'));
+    try {
+      for (const tool of ['sh', 'cat', 'mktemp', 'rm']) {
+        const found = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+        if (found) fs.symlinkSync(found, path.join(empty, tool));
+      }
+      const run = await runScript('guard', { moonraker_url: 'http://127.0.0.1:7125' }, { PATH: empty });
+      expect(run.code, run.stderr).toBe(0);
+      const answer = JSON.parse(run.stdout);
+      expect(answer.busy).toBeNull();
+      expect(answer.label).toBe('Klipper printer');
+      expect(answer.reason).toContain('python3');
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the printer name as its label, on one line, and the package name when there is none', async () => {
+    const named = await askBusy(world(), { title: 'Voron 2.4' });
+    expect(named.answer.label).toBe('Voron 2.4');
+    // A hostile name stays data: the line breaks are collapsed, nothing else is changed.
+    const hostile = await askBusy(world(), { title: '<b>Voron</b>\n2.4' });
+    expect(hostile.answer.label).toBe('<b>Voron</b> 2.4');
+    const empty = await askBusy(world(), { title: '' });
+    expect(empty.answer.label).toBe('Klipper printer');
+    const long = await askBusy(world(), { title: 'x'.repeat(200) });
+    expect(long.answer.label.length).toBeLessThanOrEqual(60);
+  });
+
+  it('never asks for a file or the disk, and only ever sends a GET to the fixed paths', async () => {
+    const objects = [...DEFAULT_OBJECTS, 'heater_generic chamber', 'filament_switch_sensor runout'];
+    for (const one of [world(), world({ status: idleStatus() }), world({ objects })]) {
+      const { requests } = await askBusy(one);
+      expect(requests.some(r => r.path.startsWith('/server/files/'))).toBe(false);
+    }
+  });
+
+  it('reaches Bosun through askGuard as busy, free and cannot-tell', async () => {
+    const printing = await startFake(world());
+    fakes.push(printing);
+    const busy = await askThroughBosun(printing.url);
+    expect(busy).toEqual({
+      state: 'busy', widgetType: 'klipper', label: 'Klipper printer',
+      reason: 'printing benchy.gcode, 42%, about 14 min left',
+    });
+
+    const idle = await startFake(world({ status: idleStatus() }));
+    fakes.push(idle);
+    expect(await askThroughBosun(idle.url)).toEqual({
+      state: 'free', widgetType: 'klipper', label: 'Klipper printer', reason: null,
+    });
+
+    const named = await startFake(world());
+    fakes.push(named);
+    const labelled = await askThroughBosun(named.url, 'Voron 2.4');
+    expect(labelled.state).toBe('busy');
+    expect(labelled.label).toBe('Voron 2.4');
+
+    const closed = await startFake(world({ over: { '/server/info': { status: 401 } } }));
+    fakes.push(closed);
+    const unknown = await askThroughBosun(closed.url);
+    expect(unknown.state).toBe('unknown');
+    expect(unknown.widgetType).toBe('klipper');
+    // Bosun passes on the check's own sentence for a `null` answer.
+    expect(unknown.reason).toContain('Moonraker wants a login');
+  });
+});
