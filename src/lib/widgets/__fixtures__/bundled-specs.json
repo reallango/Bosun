@@ -1532,7 +1532,8 @@
                 "type": "text",
                 "maxLength": 20000,
                 "maxLines": 400,
-                "linePattern": "^(#.*|[a-z_]+=.*)$"
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "description": "The container settings, one key=value per line (see the docs). shm_size is the size of /dev/shm (512m, 2g or bytes); absent on a recreate keeps the old container's value."
               }
             },
             "timeoutSec": 30,
@@ -1570,7 +1571,8 @@
                 "type": "text",
                 "maxLength": 20000,
                 "maxLines": 400,
-                "linePattern": "^(#.*|[a-z_]+=.*)$"
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "description": "The container settings, one key=value per line (see the docs). shm_size is the size of /dev/shm (512m, 2g or bytes); absent on a recreate keeps the old container's value."
               }
             },
             "timeoutSec": 30,
@@ -1610,7 +1612,8 @@
                 "type": "text",
                 "maxLength": 20000,
                 "maxLines": 400,
-                "linePattern": "^(#.*|[a-z_]+=.*)$"
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "description": "The container settings, one key=value per line (see the docs). shm_size is the size of /dev/shm (512m, 2g or bytes); absent on a recreate keeps the old container's value."
               },
               "restore_id": {
                 "type": "string",
@@ -1699,7 +1702,8 @@
                 "type": "text",
                 "maxLength": 20000,
                 "maxLines": 400,
-                "linePattern": "^(#.*|[a-z_]+=.*)$"
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "description": "The container settings, one key=value per line (see the docs). shm_size is the size of /dev/shm (512m, 2g or bytes); absent on a recreate keeps the old container's value."
               }
             },
             "timeoutSec": 30,
@@ -4089,7 +4093,8 @@
                 "type": "text",
                 "maxLength": 20000,
                 "maxLines": 400,
-                "linePattern": "^(#.*|[a-z_]+=.*)$"
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "description": "The container settings, one key=value per line (see the docs). shm_size is the size of /dev/shm (512m, 2g or bytes); absent on a recreate keeps the old container's value."
               },
               "allow_risky": {
                 "type": "string",
@@ -4125,7 +4130,8 @@
                 "type": "text",
                 "maxLength": 20000,
                 "maxLines": 400,
-                "linePattern": "^(#.*|[a-z_]+=.*)$"
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "description": "The container settings, one key=value per line (see the docs). shm_size is the size of /dev/shm (512m, 2g or bytes); absent on a recreate keeps the old container's value."
               },
               "allow_risky": {
                 "type": "string",
@@ -5806,6 +5812,16 @@
                     "validate": "cpus"
                   },
                   {
+                    "name": "shm_size",
+                    "label": "Shared memory",
+                    "input": "text",
+                    "value": "datasets.cur.settings.shm_size",
+                    "placeholder": "512m",
+                    "help": "Size of /dev/shm (bytes when no unit is given). Empty: the container keeps its current value; Docker's default is 64 MB.",
+                    "tab": "resources",
+                    "validate": "memory"
+                  },
+                  {
                     "name": "gpus",
                     "label": "GPUs",
                     "input": "select",
@@ -6270,6 +6286,7 @@
                       "hostname": "--hostname",
                       "memory": "--memory",
                       "cpus": "--cpus",
+                      "shm_size": "--shm-size",
                       "gpus": "--gpus",
                       "pid": "--pid",
                       "ipc": "--ipc",
@@ -6774,6 +6791,15 @@
                     "validate": "cpus"
                   },
                   {
+                    "name": "shm_size",
+                    "label": "Shared memory",
+                    "input": "text",
+                    "placeholder": "512m",
+                    "help": "Size of /dev/shm (bytes when no unit is given). Empty: Docker's default (64 MB).",
+                    "tab": "resources",
+                    "validate": "memory"
+                  },
+                  {
                     "name": "gpus",
                     "label": "GPUs",
                     "input": "select",
@@ -7200,6 +7226,7 @@
                       "hostname": "--hostname",
                       "memory": "--memory",
                       "cpus": "--cpus",
+                      "shm_size": "--shm-size",
                       "gpus": "--gpus",
                       "pid": "--pid",
                       "ipc": "--ipc",

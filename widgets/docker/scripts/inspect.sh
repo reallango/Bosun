@@ -443,6 +443,13 @@ if is_int "$NANO" && [ "$NANO" -gt 0 ]; then
   cw=$((NANO / 1000000000)); cf=$((NANO % 1000000000))
   if [ "$cf" -eq 0 ]; then cpus=$cw; else cf=$(printf '%09d' "$cf"); cf=${cf%"${cf##*[!0]}"}; cpus="$cw.$cf"; fi
 fi
+# The shared memory size is a normal setting; a container that uses Docker's default (64 MB) keeps the field empty.
+shm_size=''
+if is_int "$SHM" && [ "$SHM" -gt 0 ] && [ "$SHM" -ne 67108864 ]; then
+  if [ $((SHM % 1073741824)) -eq 0 ]; then shm_size="$((SHM / 1073741824))g"
+  elif [ $((SHM % 1048576)) -eq 0 ]; then shm_size="$((SHM / 1048576))m"
+  else shm_size="${SHM}b"; fi
+fi
 # logging (the default json-file driver without options is not shown)
 unq "$LOGT"; logdriver=$u
 [ -z "$LOGO" ] && [ "$logdriver" = json-file ] && logdriver=''
@@ -478,7 +485,6 @@ PRES_OUT=''
 [ -z "$PRES" ] || PRES_OUT=$(j "$PRES_OUT" "$PRES")
 [ -z "$UNR_ENV" ] || PRES_OUT=$(j "$PRES_OUT" "$UNR_ENV")
 if [ "$rpname" = on-failure ] && is_int "$RPN" && [ "$RPN" -gt 0 ]; then PRES_OUT=$(j "$PRES_OUT" "\"restart on-failure max retries $RPN\""); fi
-is_int "$SHM" && [ "$SHM" -gt 0 ] && [ "$SHM" -ne 67108864 ] && PRES_OUT=$(j "$PRES_OUT" "\"--shm-size=$SHM\"")
 case "$OOM" in 0|''|*[!0-9-]*) ;; *) PRES_OUT=$(j "$PRES_OUT" "\"--oom-score-adj=$OOM\"") ;; esac
 unq "$CGP"; [ -z "$u" ] || PRES_OUT=$(j "$PRES_OUT" "\"--cgroup-parent=$u\"")
 unq "$RT"; case "$u" in ''|runc|null) ;; *) PRES_OUT=$(j "$PRES_OUT" "\"--runtime=$u\"") ;; esac
@@ -511,8 +517,8 @@ EOF
 printf '{"name":%s,"image":%s,"state":%s,' "$NAME" "$IMAGE" "$STATE"
 printf '"settings":{"name":%s,"image":%s,"cmd":[%s],"entrypoint":[%s],"env":[%s],"port":[%s],"volume":[%s],"tmpfs":[%s],"label":[%s],' \
   "$NAME" "$IMAGE" "$CMD_OUT" "$EP_OUT" "$ENVS" "$PORTS" "$VOLS" "$TMPFS" "$LABELS"
-printf '"network":%s,"network_alias":[%s],"restart":"%s","hostname":%s,"user":%s,"workdir":%s,"memory":"%s","cpus":"%s",' \
-  "$NETMODE" "$ALIAS_OUT" "$restart" "$HOSTNAME_OUT" "$USER_OUT" "$WORKDIR_OUT" "$memory" "$cpus"
+printf '"network":%s,"network_alias":[%s],"restart":"%s","hostname":%s,"user":%s,"workdir":%s,"memory":"%s","cpus":"%s","shm_size":"%s",' \
+  "$NETMODE" "$ALIAS_OUT" "$restart" "$HOSTNAME_OUT" "$USER_OUT" "$WORKDIR_OUT" "$memory" "$cpus" "$shm_size"
 printf '"dns":[%s],"add_host":[%s],"log_driver":"%s","log_opt":[%s],"stop_signal":%s,"stop_timeout":%s,' \
   "$DNS" "$EXTRAH" "$logdriver" "$LOGO" "$STOPSIG_OUT" "$STOPTO_OUT"
 printf '"tty":"%s","interactive":"%s","init":"%s","read_only":"%s",' "$tty" "$interactive" "$init" "$readonly"

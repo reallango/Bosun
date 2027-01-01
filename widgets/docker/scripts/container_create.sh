@@ -14,6 +14,7 @@ fail() { printf 'ERROR: %s\n' "$*"; exit 0; }
 valid_name() { case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 1 ;; esac; [ "${#1}" -le 128 ]; }
 valid_ref() { case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._/:@-]*) return 1 ;; esac; [ "${#1}" -le 255 ]; }
 is_num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 9 ]; }
+is_bytes() { case "$1" in ''|*[!0-9bkmgBKMG]*) return 1 ;; esac; _bd=${1%[bkmgBKMG]}; case "$_bd" in ''|*[!0-9]*) return 1 ;; esac; [ "${#_bd}" -le 18 ]; }
 is_abs() { case "$1" in /*) ;; *) return 1 ;; esac; case "$1" in *[[:cntrl:]]*|*:*) return 1 ;; esac; return 0; }
 valid_dur() { d1=${1%%[a-z]*}; d2=${1#"$d1"}; is_num "$d1" || return 1; case "$d2" in ns|us|ms|s|m|h) return 0 ;; esac; return 1; }
 valid_portnum() { case "$1" in ''|*[!0-9-]*|-*|*-|*-*-*) return 1 ;; esac; [ "${#1}" -le 11 ]; }
@@ -172,7 +173,7 @@ ident_resolve() {
 }
 ident_resolve
 # <<< file identity
-S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0; OWN_VOL_NAMES=''
+S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; S_SHM_SET=0; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0; OWN_VOL_NAMES=''
 set --
 while IFS= read -r line; do
   lineno=$((lineno + 1))
@@ -264,6 +265,9 @@ while IFS= read -r line; do
         *) is_num "$v" || fail 'cpus: use a decimal number, e.g. 1.5' ;;
       esac
       set -- "$@" "--cpus=$v" ;;
+    shm_size) once shm_size; S_SHM_SET=1
+      # An empty value means Docker's default (64 MB): no flag, and on a recreate the old value is not copied.
+      [ -z "$v" ] || { is_bytes "$v" || fail 'shm_size: use a number with an optional unit, e.g. 512m or 2g'; set -- "$@" "--shm-size=$v"; } ;;
     dns) [ -n "$v" ] || continue
       case "$v" in *[!0-9A-Fa-f:.]*) fail 'dns: use an IP address' ;; esac
       set -- "$@" "--dns=$v" ;;

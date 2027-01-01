@@ -46,6 +46,7 @@ Lines are at most 1000 characters; a blank line and a line starting with `#` are
 | `hostname`, `user`, `workdir` | as in `docker run` |
 | `memory` | e.g. `512m`, `2g` (a plain number is MB); empty = unlimited |
 | `cpus` | decimal, e.g. `1.5`; empty = unlimited |
+| `shm_size` | size of `/dev/shm`: e.g. `512m`, `2g`, or bytes (`2097152000`); empty = Docker's default (64 MB); absent on a recreate = the old container's value |
 | `dns`*, `add_host`* | as in `docker run` (`--dns`, `--add-host host:ip`) |
 | `log_driver`, `log_opt`* | `--log-driver`, `--log-opt key=value` |
 | `stop_signal`, `stop_timeout` | |
@@ -84,8 +85,12 @@ Remove the old container only when the new one is running. Settings Bosun does n
 the old container so an edit never silently drops them.
 
 Preserved settings (copied by `recreate`, not editable): labels starting with `com.docker.compose.` (keeps stack membership),
-`--device-cgroup-rule`, `--ulimit`, `--shm-size`, `--group-add`, `--oom-score-adj`, `--mac-address`, `--ip`, `--ip6`, `--cgroup-parent`,
+`--device-cgroup-rule`, `--ulimit`, `--group-add`, `--oom-score-adj`, `--mac-address`, `--ip`, `--ip6`, `--cgroup-parent`,
 `--runtime`, `--stop-signal`, `--storage-opt`. The inspect output lists them under `"preserved"` so the dialog can say what stays.
+The shared memory size is a normal setting (`shm_size`) and is listed there instead; a `recreate` whose settings do not mention
+`shm_size` copies the old container's value, and `shm_size=` (empty) asks for Docker's default. The edit form leaves an empty
+field out of the blob, so clearing it keeps the current value rather than resetting it: a caller that wants the default sends
+the empty key itself.
 
 ### Actions (write)
 
