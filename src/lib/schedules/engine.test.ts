@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NextResponse } from 'next/server';
 
 const db = vi.hoisted(() => ({ query: vi.fn(), execute: vi.fn(), getStatus: vi.fn() }));
 vi.mock('@/lib/db/rqlite-client', () => ({
@@ -227,6 +228,66 @@ describe('the engine tick', () => {
     });
     expect(await tickSchedules(new Date('2026-01-01T12:30:00Z'))).toBe(0);
     expect(db.execute.mock.calls.some(c => (c[1] as unknown[]).includes('skipped'))).toBe(true);
+  });
+});
+
+/** A schedule kind that runs a disruptive action, and the refusal the busy guard returns. */
+function actionLoaded() {
+  const l = loaded();
+  (l.spec as { schedules: unknown[] }).schedules = [{ id: 'install', label: 'Install updates', run: { action: 'install' } }];
+  (l.spec as { actions: unknown[] }).actions = [{
+    id: 'install', label: 'Install updates', permission: 'pkg.install', kind: 'script', disruptive: true,
+    as: 'service', command: '', params: {}, timeoutSec: 60, result: 'toast', after: 'none',
+  }];
+  return l;
+}
+
+const busyRefusal = (code: string, message: string) => NextResponse.json({ error: { message, code } }, { status: 409 });
+
+describe('a schedule whose action the busy guard refuses', () => {
+  beforeEach(() => {
+    loadWidgetSpec.mockResolvedValue(actionLoaded());
+    db.query.mockImplementation(async (sql: string) => {
+      if (sql.startsWith('SELECT * FROM schedules')) return { rows: [row({ schedule_kind: 'install' })] };
+      if (sql.startsWith('SELECT name FROM servers')) return { values: [['alpha']] };
+      return { rows: [], values: [] };
+    });
+  });
+
+  it('records a skipped run with the reason and raises its notice once, not a crash', async () => {
+    runWidgetAction.mockResolvedValue(busyRefusal('HOST_BUSY', 'Parity check is busy: The check has 40 minutes left.'));
+    const out = await executeScheduleRun('s1', { trigger: 'schedule' });
+    expect(out).toMatchObject({ started: true, status: 'skipped', message: 'Parity check is busy: The check has 40 minutes left.' });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][0]).toMatchObject({
+      kind: 'alert', severity: 'warning', title: 'Scheduled run skipped: Nightly',
+      message: 'Parity check is busy: The check has 40 minutes left.', data: { scheduleId: 's1', skipped: true },
+    });
+    expect(db.execute.mock.calls.some(c => (c[1] as unknown[]).includes('skipped'))).toBe(true);
+    expect(db.execute.mock.calls.some(c => String(c[0]).includes('paused_reason'))).toBe(false);
+    expect(logAudit.mock.calls.some(c => c[0].action === 'schedule.execute' && c[0].details?.includes('"skipped":true'))).toBe(true);
+  });
+
+  it('treats an unknown answer the same way, with the widget named in the reason', async () => {
+    runWidgetAction.mockResolvedValue(busyRefusal('HOST_BUSY_UNKNOWN', 'Parity check could not tell whether the host is busy: the check timed out.'));
+    const out = await executeScheduleRun('s1', { trigger: 'schedule' });
+    expect(out.status).toBe('skipped');
+    expect(notify.mock.calls[0][0].message).toMatch(/could not tell whether the host is busy/);
+  });
+
+  it('cannot override it: the action is asked with no override', async () => {
+    runWidgetAction.mockResolvedValue(NextResponse.json({ data: { success: true } }));
+    await executeScheduleRun('s1', { trigger: 'schedule', ip: '10.0.0.9' });
+    expect(runWidgetAction).toHaveBeenCalledTimes(1);
+    expect(runWidgetAction.mock.calls[0][5]).toEqual({ ip: '10.0.0.9' });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('still records any other refusal as a failure', async () => {
+    runWidgetAction.mockResolvedValue(NextResponse.json({ error: { message: 'The host refused', code: 'ACTION_FAILED' } }, { status: 502 }));
+    const out = await executeScheduleRun('s1', { trigger: 'schedule' });
+    expect(out.status).toBe('failed');
+    expect(notify.mock.calls[0][0]).toMatchObject({ kind: 'task_failed', title: 'Scheduled run failed: Nightly' });
   });
 });
 

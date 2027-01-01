@@ -158,6 +158,8 @@ function widgetLevel(w: Obj): number {
   }
   if (given(spec, 'setup')) bump(3);
   if (given(spec, 'density')) bump(8);
+  // Level 35: the busy guard a disruptive action (or a restart) asks before it runs.
+  if (isObj(spec.guard)) bump(35);
 
   const widgetDefault = size(w.default_size);
   const specLooks = isObj(spec.looks) ? spec.looks : null;
@@ -185,6 +187,7 @@ function widgetLevel(w: Obj): number {
       if (isObj(a.display) && (a.display.type === 'snapshot' || given(a.display, 'screenshot') || given(a.display, 'input'))) bump(22);
     }
     if (a.stores === 'config' || given(a, 'configMap')) bump(20);
+    if (a.disruptive === true) bump(35);
     if (Array.isArray(a.variants)) for (const v of a.variants) if (isObj(v) && given(v, 'before')) bump(9);
     if (isObj(a.params)) for (const p of Object.values(a.params)) {
       if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
@@ -244,8 +247,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 31 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(31);
+      // Derived from the README's history table; 35 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(35);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -264,6 +267,13 @@ describe('every bundled package declares the API level it uses', () => {
     expect(manifestLevel(icon)).toBe(30);
     const link = { widgets: [{ type: 'sample', spec: { version: 1, view: { type: 'list', row: { title: '{name}', link: { url: '{webui}', label: 'Open WebUI' }, actions: [] } } } }] };
     expect(manifestLevel(link)).toBe(30);
+  });
+
+  it('asks for level 35 for a busy guard or a disruptive action', () => {
+    const guard = { widgets: [{ type: 'sample', spec: { version: 2, guard: { script: 'busy' } } }] };
+    expect(manifestLevel(guard)).toBe(35);
+    const disruptive = { widgets: [{ type: 'sample', spec: { version: 2, actions: [{ id: 'go', label: 'Go', kind: 'script', permission: 'p.go', disruptive: true }] } }] };
+    expect(manifestLevel(disruptive)).toBe(35);
   });
 
   it('asks for level 31 for a boot mapping or an explicit-only permission', () => {

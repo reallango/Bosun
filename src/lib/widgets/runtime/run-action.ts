@@ -8,13 +8,13 @@ import type { TokenPayload } from '@/lib/auth/jwt';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { instanceDetail, instanceIdProblem } from '@/lib/audit/instance';
 import { ok, fail } from '@/lib/api/response';
-import { runAction, runRegistryAction, runScript, prepareScriptAction, loadInstance, type LoadedSpec } from '@/lib/widgets/runtime/execute';
+import { runAction, runRegistryAction, runScript, prepareScriptAction, loadInstance, loadServer, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { startJob } from '@/lib/widgets/jobs/runtime';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { storeActionData } from '@/lib/widgets/runtime/store-data';
 import { storeActionConfig } from '@/lib/widgets/runtime/store-config';
-import { ParamError } from '@/lib/widgets/runtime/command';
+import { ParamError, validateParams } from '@/lib/widgets/runtime/command';
 import { decryptOrigin, editorFieldsOf, encryptOrigin, maskValues, resolveTokens, sanitizeOrigin } from '@/lib/widgets/jobs/origin';
 import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
@@ -28,6 +28,7 @@ import { resolveSecretRef, SecretError } from '@/lib/secrets/store';
 import { hasPermission } from '@/lib/permissions/authorize';
 import { principalInfo } from '@/lib/auth/principal';
 import { performServerPower } from '@/lib/servers/power';
+import { guardHostBusy } from '@/lib/servers/busy-guard';
 import { endpointForDisplay, parseDisplayEndpoint } from '@/lib/display/endpoint';
 import { connectTtlSec, createDisplaySession, idleTimeoutMs } from '@/lib/display/session';
 
@@ -83,14 +84,32 @@ export interface ActionBody {
   params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown;
   /** An optional test-lab instance label, stamped on the audit entries of this run. */
   instance_id?: unknown;
+  /** The busy-guard override: honoured only from the REST action route, for a signed-in person with Full access. */
+  override_busy?: unknown;
+  override_text?: unknown;
 }
 
 /** A restart command returns before the host goes down; give it time to come back before the forced poll. */
 const POWER_RESTART_SETTLE_MS = 15_000;
 
+/**
+ * Ask the server's busy guards before a disruptive action runs. Called after the permission, confirmation, validation
+ * and rate limit and immediately before the command or job starts; a power action is covered by performServerPower.
+ */
+async function busyGuardRefusal(
+  auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody,
+  opts: { ip?: string; allowOverride?: boolean },
+): Promise<NextResponse | null> {
+  if (!action.disruptive || action.kind === 'power') return null;
+  return guardHostBusy(auth, serverId, {
+    action: action.id, auditAction: AuditActions.WIDGET_ACTION, widgetType: loaded.type, permission: action.permission, ip: opts.ip,
+    allowOverride: opts.allowOverride === true, overrideBusy: body.override_busy, overrideText: body.override_text,
+  });
+}
+
 export async function runWidgetAction(
   auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody,
-  opts: { ip?: string; approvedBy?: string; requestId?: string; secrets?: Record<string, string>; followUp?: boolean; ownMode?: boolean } = {},
+  opts: { ip?: string; approvedBy?: string; requestId?: string; secrets?: Record<string, string>; followUp?: boolean; ownMode?: boolean; allowOverride?: boolean } = {},
 ): Promise<NextResponse> {
   const widgetType = loaded.type;
   const actionId = action.id;
@@ -205,7 +224,9 @@ export async function runWidgetAction(
     // Version 2 power action: Bosun's own restart/shutdown, with the same permission, confirmation, rate limit,
     // sudo check and audit entry as the server power menu. Nothing of the package runs.
     if (action.kind === 'power') {
-      const outcome = await performServerPower(auth, serverId, action.power, body.confirm, ip);
+      const outcome = await performServerPower(auth, serverId, action.power, body.confirm, ip, {
+        allowOverride: opts.allowOverride === true, overrideBusy: body.override_busy, overrideText: body.override_text,
+      });
       if (!outcome.ok) return outcome.response;
       await logAudit({
         userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'success',
@@ -302,6 +323,9 @@ export async function runWidgetAction(
         const instance = await loadInstance(serverId, widgetType, body.widgetId);
         if (action.stores === 'config' && !instance) return fail('This action saves settings, so it must run from a widget on a dashboard', 400, 'WIDGET_REQUIRED');
         const prepared = await prepareScriptAction(serverId, loaded, action, body.params, instance);
+        // Validated and permitted: ask the server's guards now, before the job or the first script starts.
+        const busy = await busyGuardRefusal(auth, serverId, loaded, action, body, opts);
+        if (busy) return busy;
         if (action.job) {
           // Keep where it came from, with the secrets taken out and encrypted, so the screen can be reopened to correct it.
           let originEnc: string | null = null;
@@ -419,6 +443,10 @@ export async function runWidgetAction(
       }
     }
     try {
+      // A command action is validated here before the guard is asked, so an invalid request costs no check on the host.
+      if (action.disruptive) validateParams(action, body.params, (await loadServer(serverId)).platform);
+      const busy = await busyGuardRefusal(auth, serverId, loaded, action, body, opts);
+      if (busy) return busy;
       const r = await runAction(serverId, action, body.params);
       if (r.success) await invalidateActionDatasets(serverId, widgetType, action);
       await logAudit({

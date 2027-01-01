@@ -62,7 +62,11 @@ function actionBody(action: ActionSpec, args: Record<string, unknown>): ActionBo
   if (action.kind === 'terminal') return { ref: args.ref };
   const params: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) {
-    if (k !== 'server_id' && k !== 'confirm' && k !== 'widget_id' && k !== 'instance_id') params[k] = v;
+    if (k === 'server_id' || k === 'confirm' || k === 'widget_id' || k === 'instance_id') continue;
+    // A busy-guard override is a person's decision in the web UI, never an MCP argument: it would otherwise become a
+    // package parameter. It is not advertised in the tool schema either.
+    if (k === 'override_busy' || k === 'override_text') continue;
+    params[k] = v;
   }
   return {
     params,
@@ -206,7 +210,10 @@ export async function callWidgetAction(
   try { json = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) {
     const error = json && typeof json === 'object' ? (json as { error?: Record<string, unknown> }).error : undefined;
-    return errorResult(toolErrorFromBody(json, `Action failed (HTTP ${response.status})`), error ? { error } : undefined);
+    const text = toolErrorFromBody(json, `Action failed (HTTP ${response.status})`);
+    // The busy guard's two answers are worth naming: an agent must not retry them as a transient failure.
+    const code = typeof error?.code === 'string' ? error.code : '';
+    return errorResult(/^HOST_BUSY/.test(code) ? `${text} (${code})` : text, error ? { error } : undefined);
   }
   const data: Record<string, unknown> = json && typeof json === 'object' && 'data' in json
     ? (json as { data?: Record<string, unknown> }).data ?? {}

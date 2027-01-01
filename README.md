@@ -271,6 +271,36 @@ Windows hosts use `shutdown.exe`. The action is scheduled a few seconds out so t
 returns before the host drops the connection. A shut-down server stays off until it is woken
 (Wake-on-LAN) or started at the machine.
 
+### Busy guard: do not interrupt work in progress
+
+A host can be in the middle of something a restart or an update would destroy. A widget package can offer a
+read-only guard script (widget API level 35, `spec.guard`) and mark the actions that must not run while the host is
+busy (`disruptive: true`). Bosun asks every guard that applies to the server, in parallel, immediately before a
+restart, a shut down or a disruptive action starts, and refuses when one of them says the host is busy
+(`409 HOST_BUSY`, with the package's own reason) or cannot tell (`409 HOST_BUSY_UNKNOWN`: no answer, unreadable
+output, a non-zero exit, a timeout or a lost connection). Nothing runs on the host in either case.
+
+A definite "busy" outranks a "cannot tell" answer: when several guards block, the refusal is `409 HOST_BUSY` and
+names every one of them with its own reason, so a check that cannot answer never hides a reason a person can act on.
+The same widget placed on two dashboards of one server is asked once, and only when its settings differ is the host
+asked twice. An enabled widget whose stored check cannot be loaded (an unreadable spec, or one this Bosun version
+refuses after a rollback) counts as "cannot tell" and blocks rather than silently disappearing; a disabled widget, or
+one that declares no guard, costs nothing.
+
+The check is asked at that moment, never read from a stored snapshot, so it sees what is running now. It runs after
+the permission, confirmation, validation and rate limit, so an invalid or unauthorised request costs no check on the
+host, and it is the same for every caller: a schedule, an approved access request and an MCP call cannot skip it. A
+signed-in person with Full access and the action's own permission can override one refusal from the UI: a separate
+"Do it anyway" step that requires typing the server's name. The API honours the same thing with `override_busy: true`
+and `override_text` equal to the server's name; an API key that sends it gets `403 OVERRIDE_NOT_ALLOWED`. Every
+refusal and every override is audited, and a refused schedule is recorded as skipped with its reason and raises its
+usual notice once.
+
+It protects work that is already running: something that starts after the check is not covered, and raw commands are
+not covered either (a terminal, `server_command` through MCP, or a shell started by a person). With no guard on a
+server, nothing changes: no extra SSH command, and the same latency as before. See
+[Creating a widget](docs/create-your-own-widget.md#busy-guard-level-35) for the package side.
+
 ### Custom widgets
 
 Some widget types are defined in the database (`custom_widgets`) rather than compiled

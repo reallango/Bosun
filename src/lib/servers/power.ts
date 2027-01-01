@@ -14,6 +14,7 @@ import { isPowerAction, powerCommand, NO_SUDO_MARKER, type PowerAction } from '@
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { fail, failFrom } from '@/lib/api/response';
+import { guardHostBusy } from '@/lib/servers/busy-guard';
 
 export const POWER_PERMISSION: Record<PowerAction, string> = {
   shutdown: 'power.shutdown',
@@ -22,9 +23,17 @@ export const POWER_PERMISSION: Record<PowerAction, string> = {
 
 export type PowerOutcome = { ok: true; action: PowerAction } | { ok: false; response: NextResponse };
 
+/** The busy-guard override a person may send with a power request (see lib/servers/busy-guard.ts). */
+export interface PowerOverride {
+  /** Set only by the REST power route; any other caller leaves it unset, so none of them can skip the guard. */
+  allowOverride?: boolean;
+  overrideBusy?: unknown;
+  overrideText?: unknown;
+}
+
 /** Shut down or restart a server. Returns the success action, or the error response to send back. */
 export async function performServerPower(
-  auth: TokenPayload, serverId: string, action: unknown, confirm: unknown, ip?: string,
+  auth: TokenPayload, serverId: string, action: unknown, confirm: unknown, ip?: string, override: PowerOverride = {},
 ): Promise<PowerOutcome> {
   if (!isPowerAction(action)) return { ok: false, response: fail('action must be shutdown or restart') };
   const denied = await requirePermission(auth, POWER_PERMISSION[action], serverId);
@@ -42,6 +51,12 @@ export async function performServerPower(
   try {
     const srv = await rqlite.query('SELECT platform FROM servers WHERE id = ?', [serverId]);
     if (!srv.values?.length) return { ok: false, response: fail('Server not found', 404, 'NOT_FOUND') };
+    // The busy guard is asked last, right before the command runs: a live answer, never a stored one.
+    const busy = await guardHostBusy(auth, serverId, {
+      action: String(action), auditAction: AuditActions.SERVER_POWER, permission: POWER_PERMISSION[action], ip,
+      allowOverride: override.allowOverride === true, overrideBusy: override.overrideBusy, overrideText: override.overrideText,
+    });
+    if (busy) return { ok: false, response: busy };
     // runOnServerId wraps the command in PowerShell for Windows hosts; the report keeps shutdown.exe's own code.
     const platform = getAdapter(typeof srv.values[0][0] === 'string' ? srv.values[0][0] : null).id;
     const r = await runOnServerId(serverId, hostExecCommand(platform, powerCommand(platform, action)), { timeoutMs: 20_000 });

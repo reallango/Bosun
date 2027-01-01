@@ -98,7 +98,7 @@ export async function POST(
     const limit = consumeActionRateLimit(auth.userId);
     if (!limit.allowed) return fail('Too many actions, slow down', 429, 'RATE_LIMITED');
 
-    return await runWidgetAction(auth, serverId, loaded, action, body, { ip: clientIp(request) ?? undefined, ownMode });
+    return await runWidgetAction(auth, serverId, loaded, action, body, { ip: clientIp(request) ?? undefined, ownMode, allowOverride: true });
   } catch (error) {
     if (error instanceof RuntimeError) return fail(error.message, error.status, error.code);
     return failFrom(error);

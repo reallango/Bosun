@@ -77,3 +77,15 @@ describe('widget action route and own mode', () => {
     expect(state.runs[0].ownMode).toBe(false);
   });
 });
+
+describe('widget action route and the busy guard', () => {
+  beforeEach(() => { state.granted = new Set(['docker.containers.control']); state.runs = []; });
+
+  it('tells the runtime that the override fields came from the REST API, and leaves the caller check to the guard', async () => {
+    const res = await POST(request(), { params });
+    expect(res!.status).toBe(200);
+    // The guard itself refuses an API key (this caller), an operator or a missing permission; MCP, schedules and access
+    // requests never set this flag at all.
+    expect(state.runs[0].allowOverride).toBe(true);
+  });
+});
