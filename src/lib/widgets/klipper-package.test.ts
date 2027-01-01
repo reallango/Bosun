@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -14,6 +14,28 @@ import { extractMetrics } from './runtime/data';
 import { WIDGET_API_LEVEL } from './api-level';
 import { supportsPlatform } from '@/components/widgets/registry-loader';
 import type { WidgetDefinition } from '@/types/widget';
+import { askGuard, type ActiveGuard } from '@/lib/servers/busy-guard';
+import type { GuardSpec } from './runtime/spec';
+import type { ScriptSpec } from './runtime/spec-v2';
+
+/**
+ * `askGuard` asks a guard by running its script on the server. That host run is the only thing faked here: it runs this
+ * package's real `guard` script, composed as the host receives it, against the fake Moonraker below, so what `askGuard`
+ * reads is a real answer from the real script.
+ */
+const hostRun = {
+  answer: null as null | ((args: Record<string, unknown>) => Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>),
+};
+vi.mock('@/lib/widgets/runtime/execute', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/widgets/runtime/execute')>();
+  return {
+    ...actual,
+    runScript: async (_serverId: string, _loaded: unknown, _scriptId: string, args: Record<string, unknown>) =>
+      (hostRun.answer
+        ? hostRun.answer(args)
+        : { exitCode: 1, stdout: '', stderr: 'the host run is not faked here', timedOut: false }),
+  };
+});
 
 const pkg = path.join(process.cwd(), 'widgets', 'klipper');
 const raw = JSON.parse(fs.readFileSync(path.join(pkg, 'manifest.json'), 'utf8'));
@@ -240,6 +262,9 @@ function widgetLevel(w: Obj): number {
     }
   }
 
+  // Level 35: the busy guard a disruptive action (or a restart) asks before it runs.
+  if (isObj(spec.guard)) bump(35);
+
   // Metrics read by a dotted key (`{data.metrics.cpu.usage}`) are level 10; a metric declared with a dotted name is not.
   const templates = JSON.stringify(spec.view ?? {});
   if (/\{metrics\.[a-z0-9_]+\.[a-z0-9_.]+\}/i.test(templates)) bump(10);
@@ -298,7 +323,7 @@ interface Reading {
 }
 
 /** An answer a test forces instead of the one the fake printer would give: a status code, a redirect, an oversized body. */
-interface Answer { status?: number; location?: string; big?: boolean }
+interface Answer { status?: number; location?: string; big?: boolean; raw?: string }
 type Endpoint = '/server/info' | '/printer/info' | '/printer/objects/list' | '/printer/objects/query'
   | '/server/files/metadata' | '/server/files/directory';
 
@@ -346,7 +371,10 @@ function plainAnswer(world: World, url: URL): { status: number; body: Obj } {
           // A real Moonraker refuses the whole query when it names an object this printer does not have.
           return { status: 400, body: { error: { code: 400, message: `Unknown object: ${name}` } } };
         }
-        status[name] = (world.status ?? printingStatus())[name] ?? {};
+        const props = (world.status ?? printingStatus())[name];
+        // A `null` in the world's status is an object Klipper did not report, so the answer leaves it out.
+        if (props === null) continue;
+        status[name] = props ?? {};
       }
       return { status: 200, body: { result: { status, eventtime: 1234.5 } } };
     }
@@ -388,7 +416,7 @@ async function startFake(world: World): Promise<Fake> {
           'Content-Type': 'application/json',
           ...(forced?.location ? { Location: forced.location } : {}),
         });
-        res.end(JSON.stringify(answer.body));
+        res.end(forced?.raw ?? JSON.stringify(answer.body));
       } catch {
         // The script stopped reading (a timeout test): the answer goes nowhere.
       }
@@ -413,8 +441,8 @@ async function startFake(world: World): Promise<Fake> {
   };
 }
 
-const DEFAULT_OBJECTS = ['webhooks', 'print_stats', 'virtual_sdcard', 'display_status', 'extruder', 'heater_bed',
-  'fan', 'system_stats', 'toolhead', 'gcode_move'];
+const DEFAULT_OBJECTS = ['webhooks', 'print_stats', 'idle_timeout', 'virtual_sdcard', 'display_status', 'extruder',
+  'heater_bed', 'fan', 'system_stats', 'toolhead', 'gcode_move'];
 
 function serverInfo(over: Obj = {}): Obj {
   return { klippy_connected: true, klippy_state: 'ready', moonraker_version: 'v0.10.0-42', components: ['file_manager', 'history'], ...over };
@@ -447,6 +475,7 @@ function printingStatus(over: Obj = {}): Obj {
       filename: 'benchy.gcode', total_duration: 1200.5, print_duration: 600, filament_used: 1234.5,
       state: 'printing', message: '', info: { total_layer: null, current_layer: null }, ...over,
     },
+    idle_timeout: { state: 'Idle', printing_time: 0 },
     virtual_sdcard: { path: 'benchy.gcode', progress: 0.42, is_active: true, file_position: 420, file_size: 1000 },
     display_status: { progress: 0.42, message: null },
     extruder: { temperature: 210.4, target: 210, power: 0.4 },
@@ -508,9 +537,9 @@ async function collect(one: World, options: { mode?: 'status' | 'summary'; env?:
 }
 
 /** Every request the script made is a GET of one of the fixed paths below the configured address. */
-function expectAllowed(requests: Req[]) {
+function expectAllowed(requests: Req[], max = 6) {
   expect(requests.length).toBeGreaterThan(0);
-  expect(requests.length).toBeLessThanOrEqual(6);
+  expect(requests.length).toBeLessThanOrEqual(max);
   for (const request of requests) {
     expect(request.method).toBe('GET');
     const pathname = new URL(request.path, 'http://127.0.0.1').pathname;
@@ -522,24 +551,36 @@ describe('the Klipper package', () => {
   const manifest = validateManifest(raw);
   const widget = raw.widgets[0];
 
-  it('is a valid package at widget API level 29, the lowest level its keys need', () => {
+  it('is a valid package at widget API level 35, the lowest level its keys need', () => {
     expect(manifest.ok, manifest.ok ? '' : manifest.error).toBe(true);
     if (!manifest.ok) return;
     expect(manifest.value.id).toBe('klipper');
     expect(manifest.value.name).toBe('Klipper printer');
-    expect(manifest.value.version).toBe('1.0.0');
-    expect(manifest.value.requires?.api).toBe(29);
+    expect(manifest.value.version).toBe('1.1.0');
+    expect(manifest.value.requires?.api).toBe(35);
     expect(manifest.value.requires?.api).toBeLessThanOrEqual(WIDGET_API_LEVEL);
-    // 29 is the level of `datasets.<id>.args` (the summary reads the widget's own Moonraker address); the rest of the
-    // spec (layout blocks, looks, an included fragment) stays below it.
+    // 35 is the level of `spec.guard` (the busy check a restart asks); the rest of the spec (`datasets.<id>.args` at
+    // 29, layout blocks, looks, an included fragment) stays below it.
     for (const dataset of Object.values(widget.spec.datasets as Record<string, { args?: Obj }>)) {
       expect(dataset.args).toEqual({ moonraker_url: 'config.moonraker_url' });
     }
   });
 
-  it('declares exactly the API level its keys need: 29, the level of `datasets.<id>.args`', () => {
-    expect(manifestLevel(raw)).toBe(29);
-    expect(raw.requires).toEqual({ api: 29 });
+  it('declares exactly the API level its keys need: 35, the level of `spec.guard`', () => {
+    expect(manifestLevel(raw)).toBe(35);
+    expect(raw.requires).toEqual({ api: 35 });
+  });
+
+  it('offers a read-only busy guard that takes the printer from its own settings', () => {
+    const guard = widget.spec.guard as { script: string; args?: Obj; timeoutSec?: number };
+    expect(guard.script).toBe('guard');
+    expect(guard.args).toEqual({ moonraker_url: 'config.moonraker_url', title: 'config.title' });
+    expect(guard.timeoutSec).toBe(12);
+    // The guard is asked with no caller input, so every parameter it takes comes from `args` or has a default.
+    const script = (widget.spec.scripts as Record<string, { params?: Obj; as?: string }>).guard;
+    expect(script.as).toBe('shell');
+    for (const name of Object.keys(script.params ?? {})) expect(guard.args, name).toHaveProperty(name);
+    expect((script.params?.title as Obj).default).toBe('Klipper printer');
   });
 
   it('ships every script and fragment it names', () => {
@@ -550,7 +591,7 @@ describe('the Klipper package', () => {
     const scripts = validateScriptFiles(manifest.value, files.value);
     expect(scripts.ok, scripts.ok ? '' : scripts.error).toBe(true);
     expect(Object.keys(files.value).sort()).toEqual([
-      'README.md', 'scripts/lib/moonraker.sh', 'scripts/status.sh', 'scripts/summary.sh',
+      'README.md', 'scripts/guard.sh', 'scripts/lib/moonraker.sh', 'scripts/status.sh', 'scripts/summary.sh',
     ]);
   });
 
@@ -587,7 +628,7 @@ describe('the Klipper package', () => {
 
   it('runs every script as the shell account, with a Linux script only', () => {
     const scripts = widget.spec.scripts as Record<string, { as?: string; files?: Record<string, string>; params?: Obj }>;
-    expect(Object.keys(scripts).sort()).toEqual(['status', 'summary']);
+    expect(Object.keys(scripts).sort()).toEqual(['guard', 'status', 'summary']);
     for (const [id, script] of Object.entries(scripts)) {
       expect(script.as, id).toBe('shell');
       expect(Object.keys(script.files ?? {}), id).toEqual(['linux']);
@@ -1306,7 +1347,7 @@ describe('the Klipper scripts are read-only', () => {
   const code = (id: string) => composed(id).split('\n').filter(line => !/^\s*#/.test(line)).join('\n');
 
   it('never writes, never sends G-code and never touches a service', () => {
-    for (const id of ['status', 'summary']) {
+    for (const id of ['status', 'summary', 'guard']) {
       const text = code(id);
       // No command that changes the host, and no other HTTP client than the reader itself.
       for (const forbidden of [/\bsudo\b/, /\bsystemctl\b/, /\bcurl\b/, /\bwget\b/, /\bmkdir\b/, /\btee\b/,
@@ -1329,7 +1370,7 @@ describe('the Klipper scripts are read-only', () => {
   });
 
   it('makes no request that is not a GET', () => {
-    for (const id of ['status', 'summary']) {
+    for (const id of ['status', 'summary', 'guard']) {
       const text = code(id);
       expect(text).toContain('method="GET"');
       for (const method of ['"POST"', '"PUT"', '"PATCH"', '"DELETE"']) expect(text).not.toContain(method);
@@ -1343,5 +1384,326 @@ describe('the Klipper scripts are read-only', () => {
     expect(text).toContain('MAX_ANSWER_BYTES = 1024 * 1024');
     expect(text).toContain('REQUEST_TIMEOUT = 4.0');
     expect(text).toContain('TOTAL_BUDGET = 10.0');
+  });
+});
+
+describe.skipIf(!hasSh || !hasPython)('the Klipper busy guard', () => {
+  /** The status of a printer that is idle and cold: nothing to protect. */
+  const idleStatus = (over: Obj = {}): Obj => {
+    const status = printingStatus({ filename: '', state: 'standby', print_duration: 0, total_duration: 0, ...over });
+    (status as Obj).virtual_sdcard = { path: '', progress: 0, is_active: false };
+    (status as Obj).extruder = { temperature: 22.1, target: 0 };
+    (status as Obj).heater_bed = { temperature: 21.4, target: 0 };
+    return status;
+  };
+
+  /** Run the guard script against one fake Moonraker: its single JSON line, and the requests the fake saw. */
+  async function askBusy(one: World, params: Record<string, string> = {}) {
+    const fake = await startFake(one);
+    fakes.push(fake);
+    const run = await runScript('guard', { moonraker_url: fake.url, ...params });
+    expect(run.code, run.stderr).toBe(0);
+    const lines = run.stdout.trim().split('\n');
+    expect(lines, run.stdout).toHaveLength(1);
+    const answer = JSON.parse(lines[0]) as { busy: boolean | null; label: string; reason: string };
+    expect(Object.keys(answer).sort()).toEqual(['busy', 'label', 'reason']);
+    expect(answer.reason.length, run.stdout).toBeGreaterThan(0);
+    expectAllowed(fake.requests, 4);
+    return { answer, requests: fake.requests };
+  }
+
+  /** The same script, asked the way Bosun asks it: through `askGuard`, with the host run pointed at this machine. */
+  async function askThroughBosun(url: string, title = '') {
+    const spec = raw.widgets[0].spec as { guard: GuardSpec; scripts: Record<string, ScriptSpec> };
+    hostRun.answer = async args => {
+      const run = await runScript('guard', args as Record<string, string>);
+      return { exitCode: run.code ?? 1, stdout: run.stdout, stderr: run.stderr, timedOut: false };
+    };
+    const instance = {
+      state: 'ask', widgetType: 'klipper', displayName: 'Klipper printer', instanceId: 'w1',
+      config: { moonraker_url: url, title },
+      guard: spec.guard, loaded: { type: 'klipper', packageId: 'klipper', spec, network: [], credentials: [] },
+      script: spec.scripts.guard, args: { moonraker_url: url, ...(title ? { title } : {}) }, platform: 'linux',
+    } as unknown as ActiveGuard;
+    try {
+      return await askGuard('srv-1', instance);
+    } finally {
+      hostRun.answer = null;
+    }
+  }
+
+  it('is free on an idle, cold printer, and says so in three requests', async () => {
+    const { answer, requests } = await askBusy(world({ status: idleStatus() }));
+    expect(answer.busy).toBe(false);
+    expect(answer.label).toBe('Klipper printer');
+    expect(answer.reason).toContain('no print is running and no heater is on');
+    expect(requests.map(r => new URL(r.path, 'http://127.0.0.1').pathname))
+      .toEqual(['/server/info', '/printer/objects/list', '/printer/objects/query']);
+  });
+
+  it('is busy while a print runs, and says what is left', async () => {
+    const { answer } = await askBusy(world());
+    expect(answer.busy).toBe(true);
+    // 42 % after 600 s: about 829 s left, from the progress (the slicer's estimate is not read here).
+    expect(answer.reason).toBe('printing benchy.gcode, 42%, about 14 min left');
+  });
+
+  it('leaves out what it does not know instead of guessing it', async () => {
+    const status = printingStatus({ filename: '' });
+    delete (status as Obj).virtual_sdcard;
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toBe('a print is running');
+  });
+
+  it('is busy while a print is paused', async () => {
+    const { answer } = await askBusy(world({ status: printingStatus({ state: 'paused' }) }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toBe('a print is paused: benchy.gcode, 42%');
+  });
+
+  it('is busy when the printer is running commands (a calibration, a macro or a manual move)', async () => {
+    const status = idleStatus();
+    (status as Obj).idle_timeout = { state: 'Printing', printing_time: 12 };
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toContain('the printer is running commands');
+  });
+
+  it('is busy when a heater has a target, because cutting power to a hot nozzle can clog it', async () => {
+    const status = idleStatus();
+    (status as Obj).extruder = { temperature: 200.4, target: 200 };
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toBe('a heater is on (Nozzle 200 °C)');
+  });
+
+  it('names every heater that is on, up to three', async () => {
+    const objects = [...DEFAULT_OBJECTS, 'heater_generic chamber', 'heater_generic dry_box'];
+    const status = idleStatus();
+    Object.assign(status, {
+      extruder: { temperature: 200.4, target: 200 },
+      heater_bed: { temperature: 60.2, target: 60 },
+      'heater_generic chamber': { temperature: 34.9, target: 35 },
+      'heater_generic dry_box': { temperature: 45.5, target: 45 },
+    });
+    const { answer } = await askBusy(world({ status, objects }));
+    expect(answer.busy).toBe(true);
+    expect(answer.reason).toBe('a heater is on (Nozzle 200 °C, Bed 60 °C, Chamber 35 °C and 1 more)');
+  });
+
+  it('is free when the print is finished', async () => {
+    const { answer } = await askBusy(world({ status: idleStatus({ state: 'complete' }) }));
+    expect(answer.busy).toBe(false);
+  });
+
+  it('is free when Klipper is shut down: the print is already lost', async () => {
+    for (const state of ['shutdown', 'error']) {
+      const { answer } = await askBusy(world({ server: { klippy_state: state }, status: printingStatus({ state: 'printing' }) }));
+      expect(answer.busy, state).toBe(false);
+      expect(answer.reason, state).toContain(`Klipper is in ${state}`);
+    }
+  });
+
+  it('asks /printer/info for the state only when /server/info does not give it', async () => {
+    const { answer, requests } = await askBusy(world({
+      server: { klippy_state: undefined }, info: { state: 'shutdown' }, status: printingStatus({ state: 'printing' }),
+    }));
+    expect(answer.busy).toBe(false);
+    expect(requests.map(r => new URL(r.path, 'http://127.0.0.1').pathname))
+      .toEqual(['/server/info', '/printer/info']);
+
+    // A 503 there is the "Klipper is not connected" answer, which is "cannot tell", not "free".
+    const disconnected = await askBusy(world({
+      server: { klippy_state: undefined }, over: { '/printer/info': { status: 503 } },
+    }));
+    expect(disconnected.answer.busy).toBeNull();
+    expect(disconnected.answer.reason).toContain('not connected');
+  });
+
+  it('cannot tell when Klipper is disconnected, starting, or in a state it does not know', async () => {
+    const cases: [string, World][] = [
+      ['disconnected', world({ server: { klippy_connected: false } })],
+      ['startup', world({ server: { klippy_state: 'startup' } })],
+      ['odd', world({ server: { klippy_state: 'cancelling' } })],
+    ];
+    for (const [name, one] of cases) {
+      const { answer } = await askBusy(one);
+      expect(answer.busy, name).toBeNull();
+    }
+  });
+
+  it('cannot tell when Moonraker is unreachable, wants a login, or answers an error', async () => {
+    const fake = await startFake(world());
+    const url = fake.url;
+    await fake.close();
+    const gone = await runScript('guard', { moonraker_url: url });
+    expect(gone.code, gone.stderr).toBe(0);
+    const unreachable = JSON.parse(gone.stdout);
+    expect(unreachable.busy).toBeNull();
+    expect(unreachable.reason).toContain('not reachable');
+
+    const login = await askBusy(world({ over: { '/server/info': { status: 401 } } }));
+    expect(login.answer.busy).toBeNull();
+    expect(login.answer.reason).toContain('login');
+
+    const broken = await askBusy(world({ over: { '/printer/objects/list': { status: 500 } } }));
+    expect(broken.answer.busy).toBeNull();
+    expect(broken.answer.reason).toContain('HTTP 500');
+  }, 20000);
+
+  it('cannot tell when the answer is not JSON, or not the shape it asked for', async () => {
+    const html = await askBusy(world({ over: { '/server/info': { status: 200, raw: '<html>not moonraker</html>' } } }));
+    expect(html.answer.busy).toBeNull();
+    expect(html.answer.reason).toContain('not JSON');
+
+    const noList = await askBusy(world({ over: { '/printer/objects/list': { status: 200, raw: '{"result":{}}' } } }));
+    expect(noList.answer.busy).toBeNull();
+    expect(noList.answer.reason).toContain('did not list');
+  });
+
+  it('cannot tell when an object the printer listed is missing from the answer', async () => {
+    const status = idleStatus();
+    (status as Obj).idle_timeout = null;
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBeNull();
+    expect(answer.reason).toContain('did not report Idle timeout');
+  });
+
+  it('cannot tell when a heater does not report its target', async () => {
+    const status = idleStatus();
+    (status as Obj).heater_bed = { temperature: 21.4, target: null };
+    const { answer } = await askBusy(world({ status }));
+    expect(answer.busy).toBeNull();
+    expect(answer.reason).toContain('did not say whether Bed is heating');
+  });
+
+  it('cannot tell when Klipper does not report print_stats, or the state is one it does not know', async () => {
+    const noStats = await askBusy(world({ objects: ['webhooks', 'idle_timeout', 'extruder', 'heater_bed'] }));
+    expect(noStats.answer.busy).toBeNull();
+    expect(noStats.answer.reason).toContain('does not report print_stats');
+
+    const odd = await askBusy(world({ status: idleStatus({ state: 'cancelling' }) }));
+    expect(odd.answer.busy).toBeNull();
+    expect(odd.answer.reason).toContain('does not know');
+  });
+
+  it('answers free without a single request when the printer is on another machine', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    const port = new URL(fake.url).port;
+    const started = Date.now();
+    // TEST-NET-1: a valid address that is never this machine's, so the answer needs no request at all.
+    const run = await runScript('guard', { moonraker_url: `http://192.0.2.1:${port}` });
+    expect(run.code, run.stderr).toBe(0);
+    const answer = JSON.parse(run.stdout);
+    expect(answer.busy).toBe(false);
+    expect(answer.reason).toContain('another machine');
+    expect(answer.reason).toContain('192.0.2.1');
+    expect(fake.requests).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(4000);
+  }, 20000);
+
+  it('cannot tell when the printer name does not resolve', async () => {
+    const run = await runScript('guard', { moonraker_url: 'http://printer.invalid:7125' });
+    expect(run.code, run.stderr).toBe(0);
+    const answer = JSON.parse(run.stdout);
+    expect(answer.busy).toBeNull();
+    expect(answer.reason).toContain('does not resolve');
+  }, 20000);
+
+  it('refuses an address that is not a bare Moonraker address, without sending anything', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    for (const bad of [`${fake.url}/gcodes`, 'http://user:pw@127.0.0.1:7125', 'not a url']) {
+      const run = await runScript('guard', { moonraker_url: bad });
+      expect(run.code, run.stderr).toBe(0);
+      const answer = JSON.parse(run.stdout);
+      expect(answer.busy, bad).toBeNull();
+      expect(answer.reason, bad).toContain('not valid');
+    }
+    expect(fake.requests).toEqual([]);
+  });
+
+  it('gives up within its own budget on a Moonraker that does not answer, well under the 12 s cap', async () => {
+    const fake = await startFake({ ...world(), delayMs: 8000 });
+    fakes.push(fake);
+    const started = Date.now();
+    const run = await runScript('guard', { moonraker_url: fake.url });
+    const elapsed = Date.now() - started;
+    expect(run.code, run.stderr).toBe(0);
+    const answer = JSON.parse(run.stdout);
+    expect(answer.busy).toBeNull();
+    expect(answer.reason).toContain('4 seconds');
+    expect(elapsed).toBeGreaterThanOrEqual(3800);
+    expect(elapsed).toBeLessThan(12000);
+  }, 20000);
+
+  it('cannot tell when python3 is missing', async () => {
+    const empty = fs.mkdtempSync(path.join(process.cwd(), '.klipper-guard-no-python-'));
+    try {
+      for (const tool of ['sh', 'cat', 'mktemp', 'rm']) {
+        const found = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+        if (found) fs.symlinkSync(found, path.join(empty, tool));
+      }
+      const run = await runScript('guard', { moonraker_url: 'http://127.0.0.1:7125' }, { PATH: empty });
+      expect(run.code, run.stderr).toBe(0);
+      const answer = JSON.parse(run.stdout);
+      expect(answer.busy).toBeNull();
+      expect(answer.label).toBe('Klipper printer');
+      expect(answer.reason).toContain('python3');
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the printer name as its label, on one line, and the package name when there is none', async () => {
+    const named = await askBusy(world(), { title: 'Voron 2.4' });
+    expect(named.answer.label).toBe('Voron 2.4');
+    // A hostile name stays data: the line breaks are collapsed, nothing else is changed.
+    const hostile = await askBusy(world(), { title: '<b>Voron</b>\n2.4' });
+    expect(hostile.answer.label).toBe('<b>Voron</b> 2.4');
+    const empty = await askBusy(world(), { title: '' });
+    expect(empty.answer.label).toBe('Klipper printer');
+    const long = await askBusy(world(), { title: 'x'.repeat(200) });
+    expect(long.answer.label.length).toBeLessThanOrEqual(60);
+  });
+
+  it('never asks for a file or the disk, and only ever sends a GET to the fixed paths', async () => {
+    const objects = [...DEFAULT_OBJECTS, 'heater_generic chamber', 'filament_switch_sensor runout'];
+    for (const one of [world(), world({ status: idleStatus() }), world({ objects })]) {
+      const { requests } = await askBusy(one);
+      expect(requests.some(r => r.path.startsWith('/server/files/'))).toBe(false);
+    }
+  });
+
+  it('reaches Bosun through askGuard as busy, free and cannot-tell', async () => {
+    const printing = await startFake(world());
+    fakes.push(printing);
+    const busy = await askThroughBosun(printing.url);
+    expect(busy).toEqual({
+      state: 'busy', widgetType: 'klipper', label: 'Klipper printer',
+      reason: 'printing benchy.gcode, 42%, about 14 min left',
+    });
+
+    const idle = await startFake(world({ status: idleStatus() }));
+    fakes.push(idle);
+    expect(await askThroughBosun(idle.url)).toEqual({
+      state: 'free', widgetType: 'klipper', label: 'Klipper printer', reason: null,
+    });
+
+    const named = await startFake(world());
+    fakes.push(named);
+    const labelled = await askThroughBosun(named.url, 'Voron 2.4');
+    expect(labelled.state).toBe('busy');
+    expect(labelled.label).toBe('Voron 2.4');
+
+    const closed = await startFake(world({ over: { '/server/info': { status: 401 } } }));
+    fakes.push(closed);
+    const unknown = await askThroughBosun(closed.url);
+    expect(unknown.state).toBe('unknown');
+    expect(unknown.widgetType).toBe('klipper');
+    // Bosun says so itself for a `null` answer; the guard's own sentence is in the JSON it printed.
+    expect(unknown.reason).toContain('null');
   });
 });

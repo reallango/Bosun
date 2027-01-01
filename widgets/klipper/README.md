@@ -5,7 +5,7 @@ the printer is doing — printing, paused, idle, done, stopped — with the prog
 every temperature and the filament sensors. It works for a printer on the same machine and for one on another machine.
 
 ```jsonc
-"requires": { "api": 29 }
+"requires": { "api": 35 }
 ```
 
 ## It only reads
@@ -14,9 +14,15 @@ There are no actions and no settings that run anything. The package has one perm
 which covers the widget and its `summary` dataset. There is nothing to grant beyond that, and nothing to confirm at
 install: no command, no `service` account, no sudo, no secret and no credential.
 
-- The data script runs as the **shell** account (the non-admin one), never as the service account and never with sudo.
+The one thing Bosun asks this package is a **busy check** before it restarts the server or runs a disruptive action
+([Busy guard](#busy-guard)). It never runs on its own, it sends nothing but the same read-only GETs, and it answers "cannot
+tell" — which blocks — whenever it is not sure.
+
+- The data script and the busy check run as the **shell** account (the non-admin one), never as the service account and
+  never with sudo.
 - Every request is a **GET** of one of six fixed paths below the Moonraker address you configure. No other path, no other
-  method, no URL taken from an answer.
+  method, no URL taken from an answer. The busy check uses four of those paths at most, and none at all for a printer on
+  another machine.
 - **No G-code is ever sent.** There is no `printer/gcode/script`, no `printer/print/start|pause|resume|cancel`, no
   temperature target, no file upload and no service restart anywhere in the package. A print is started and stopped in
   Mainsail, Fluidd or KlipperScreen; this widget only watches.
@@ -31,7 +37,7 @@ install: no command, no `service` account, no sudo, no secret and no credential.
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `moonraker_url` | `http://127.0.0.1:7125` | The printer's Moonraker address. The pattern is strict: `http` or `https`, a host name or an IPv4 address, an optional port, and **nothing else** — no path, no trailing slash, no user or password. `http://192.168.1.50:7125` is a printer on another machine. |
-| `title` | empty | An optional name for this printer, shown in the widget. |
+| `title` | empty | An optional name for this printer, shown in the widget and used as the label of its busy check ("Voron 2.4 is busy: …"). Without it the check is called "Klipper printer". |
 
 A Moonraker that wants a login cannot be read: the widget sends no credentials, so allow unauthenticated access to these
 read-only endpoints in Moonraker's `[authorization] trusted_clients` (or turn the forced login off). The widget says so
@@ -50,6 +56,10 @@ Klipper host has it), no loops and no sleeps. It refreshes every 15 seconds and 
 | 4 | `/printer/objects/query?...` | one query for `webhooks`, `print_stats`, `virtual_sdcard`, `display_status`, `system_stats`, `fan`, every `extruder`/`extruder1..`, `heater_bed`, every `heater_generic *` and `temperature_fan *`, every `temperature_sensor *` and `temperature_host *`, every `filament_switch_sensor *` and `filament_motion_sensor *` |
 | 5 | `/server/files/metadata?filename=...` | the slicer's `estimated_time` and `layer_count`, only while a file is printing, paused or done (the name is URL-encoded: spaces, `+`, quotes and unicode are fine) |
 | 6 | `/server/files/directory?path=gcodes&extended=false` | the free space and used percentage, in every state where Klipper answers |
+
+The busy check is a separate script and asks at most **four** of these paths: `/server/info`, `/printer/info` only when
+the first does not say what Klipper is doing, `/printer/objects/list` and one query. It never asks for a file's metadata
+or the disk, because it is about what is happening now.
 
 The disk is read on every run, not only when the printer is idle: a disk fills up over a project of many prints, and a
 figure that is only sampled while idle leaves holes in the history. `extended=false` keeps that answer small — no list of
@@ -74,6 +84,55 @@ next refresh.
 A refused redirect, an answer over 1 MB, an answer that is not JSON, a run that takes more than 10 seconds in total and
 a print that stopped with an error get their own plain sentence each. The temperatures of a shut-down Klipper are still
 read and shown, because Klipper answers the object query in that state.
+
+## Busy guard
+
+Bosun asks this package one read-only question before it restarts the server or runs a disruptive action: **is the
+printer busy right now?** The answer is a script (`scripts/guard.sh`, declared as `spec.guard`, level 35) that prints
+exactly one JSON line:
+
+```json
+{"busy": true, "label": "Voron 2.4", "reason": "printing benchy.gcode, 42%, about 14 min left"}
+```
+
+`busy` is `true`, `false` or `null`; `null` means "cannot tell" and blocks in Bosun exactly like `true`. The rules, in
+this order:
+
+| The check finds | `busy` | Reason it prints |
+| --- | --- | --- |
+| the address resolves only to addresses that are **not this host's** (the printer is on another machine) | `false` | "The printer is on another machine (192.168.1.50), so restarting this server does not stop it." — **no request is sent at all** |
+| the address does not resolve to an IP address | `null` | "The printer's address does not resolve to an IP address, so Bosun cannot tell whether the printer is this machine." |
+| the address is not a bare Moonraker address | `null` | the same sentence the widget shows for a bad setting |
+| Moonraker does not answer, wants a login (401), answers an HTTP error, sends more than 1 MB, sends something that is not JSON, or the run takes more than 10 s | `null` | the widget's own sentence for that case |
+| `python3` is missing | `null` | "python3 is not installed on this server, so the Klipper busy check cannot run." |
+| Klipper is `disconnected` or `startup` | `null` | the widget's "Klipper is not connected" / "Klipper is starting" sentence |
+| Klipper is in `shutdown` or `error` | `false` | "Klipper is in shutdown, so no print is running." — the print is already lost |
+| `print_stats.state` is `printing` | `true` | "printing benchy.gcode, 42%, about 14 min left" (the file, the percentage and the time left, each only when it is known) |
+| `print_stats.state` is `paused` | `true` | "a print is paused: benchy.gcode, 42%" |
+| no print, but `idle_timeout.state` is `Printing` | `true` | "the printer is running commands (a calibration, a macro or a manual move)" |
+| no print, but an extruder, the bed or a `heater_generic` has a target above 0 | `true` | "a heater is on (Nozzle 200 °C)" — cutting power to a hot nozzle's fan can clog it |
+| nothing running and nothing heating, with a known print state (`standby`, `complete`, `cancelled`, `error`) | `false` | "no print is running and no heater is on." |
+| `print_stats` is missing, the state is one it does not know, an object the printer listed is missing from the answer, or a heater does not report its target | `null` | "Klipper did not say whether Nozzle is heating, so Bosun cannot tell whether a heater is on." |
+
+**It is never free on missing data.** Everything it cannot read is `null`, which blocks: a printer that was not read is
+not the same as an idle printer, and a restart that silently kills a four-hour print is exactly what this check is for.
+
+The check is small: at most four requests, one `python3`, no loops and no sleeps, 4 s per request and a 10 s budget
+under a 12 s cap, so it always prints an answer. It also has these honest limits:
+
+- **What it cannot see.** A print started through a raw G-code stream that Klipper does not track in `print_stats`, a
+  heater a macro turned on without a target, or anything that begins *after* the check ran. The check is a snapshot taken
+  immediately before the action, not a lock.
+- **The time left is an estimate.** It does not read the slicer's metadata (that would be a fifth request), so the reason
+  says the estimate from the progress — the same one the widget shows — and leaves it out when that cannot be said.
+- **"This host" is decided by the address.** A name is this machine's when it resolves to loopback or to an address a
+  socket here can bind to. A printer behind NAT that reports a public address, or a host that holds the printer's
+  address through a bridge, is not recognised as remote — the check then asks Moonraker, which is harmless.
+- **A `null` answer is Bosun's sentence, not this one's.** Bosun refuses with `409 HOST_BUSY_UNKNOWN` and its own words
+  ("could not tell whether the host is busy: answered busy: null instead of true or false"); the reason this check
+  printed is in the JSON line and in the widget's stderr, not in that refusal in this version.
+- **No override from this package.** Bosun's override is a person's decision in Bosun (Full access, the server's name
+  typed); nothing here can skip or weaken the check.
 
 ## Looks
 
@@ -163,6 +222,7 @@ answer as the screen without repeating the address. Over MCP it is the read-only
 | --- | --- |
 | `scripts/status.sh` | the data script: checks for `python3`, runs the reader in `status` mode |
 | `scripts/summary.sh` | the dataset script: the same reader in `summary` mode |
+| `scripts/guard.sh` | the busy check: the same reader in `guard` mode, one JSON line |
 | `scripts/lib/moonraker.sh` | the reader itself, a Python program (standard library only) in a heredoc, prepended to both scripts by `include` |
 
 The reader is one program in one place so the data script and the dataset cannot drift apart. It needs no file on the
@@ -179,5 +239,14 @@ host: it travels with the script text.
   in Moonraker's shape, refuses an object it does not have and wraps every answer in `result`). Klipper objects a
   particular printer does not have beyond the ones the tests cover are unverified, and so are Moonraker versions older
   than v0.10.
+- **The busy check has not stopped a real restart.** It has been run against the fake Moonraker for every rule, and
+  read-only against two printers, but the package is not installed in Bosun yet, so neither the refusal a person sees nor
+  Bosun's override flow has been exercised with it. The override is Bosun's own (Full access, the server's name typed);
+  nothing in this package can skip the check.
+- **"Another machine" is tested with addresses, not with a second machine.** The remote rule is covered with a TEST-NET
+  address (which no host holds) and an unresolvable `.invalid` name; a printer on a real second machine was not part of
+  the tests.
+- **A Moonraker that is slow but not dead** (each request answering in just under 4 s, so the 10 s budget runs out) is
+  covered by the budget code and the timeout test, not by a real printer.
 - `https` with a self-signed certificate: the reader uses the system certificate store and will refuse an unknown one.
 - A host without `python3` beyond the message the wrapper prints, and Windows (the widget is Linux-only).

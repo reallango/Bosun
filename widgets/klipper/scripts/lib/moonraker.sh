@@ -602,8 +602,238 @@ def emit(document):
     sys.stdout.buffer.flush()
 
 
+GUARD_OBJECTS = ("print_stats", "idle_timeout", "virtual_sdcard", "heater_bed")
+# The print states this check understands. Anything else is unknown, which blocks.
+KNOWN_PRINT_STATES = ("standby", "printing", "paused", "complete", "cancelled", "error")
+DEFAULT_LABEL = "Klipper printer"
+
+
+def guard_label(raw):
+    """The label Bosun shows for this check: the printer's name from the settings, or the package's own."""
+    text = " ".join(clean_text(raw, MAX_LABEL).split())
+    return text or DEFAULT_LABEL
+
+
+def guard_answer(label, busy, reason):
+    """The one object the busy check prints. `busy` is true, false, or None when this check cannot tell."""
+    return {"busy": busy, "label": label, "reason": reason}
+
+
+def address_addresses(url):
+    """The IP addresses the configured host resolves to, or None when the name does not resolve at all."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return None
+    return sorted({info[4][0] for info in infos if info[4] and info[4][0]})
+
+
+def is_own_address(address):
+    """Whether this machine holds `address`: loopback, or an address a socket here can bind to."""
+    if address.startswith("127.") or address in ("::1", "0:0:0:0:0:0:0:1"):
+        return True
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind((address, 0))
+        return True
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            sock.close()
+
+
+def human_duration(seconds):
+    """A duration a person reads at a glance: "2 h 10 min", "45 min", "less than a minute"."""
+    minutes = int(round(seconds / 60.0))
+    if minutes < 1:
+        return "less than a minute"
+    hours, rest = divmod(minutes, 60)
+    if hours and rest:
+        return "%d h %d min" % (hours, rest)
+    if hours:
+        return "%d h" % hours
+    return "%d min" % rest
+
+
+def guard_objects(names):
+    """The objects the busy check asks for: what says whether a print, a macro or a heater is running."""
+    chosen = [name for name in GUARD_OBJECTS if name in names]
+    extruders = [name for name in names if EXTRUDER_RE.match(name)]
+    extruders.sort(key=lambda name: int(EXTRUDER_RE.match(name).group(1) or -1))
+    chosen.extend(extruders)
+    chosen.extend(full for _short, full in sorted(objects_with_prefix(names, ("heater_generic ",)),
+                                                 key=lambda pair: pair[1]))
+    return chosen
+
+
+def heater_name(name):
+    """A readable name for a heater object: "Nozzle", "Nozzle 1", "Bed", "Chamber"."""
+    if EXTRUDER_RE.match(name):
+        return extruder_label(name)
+    if name == "heater_bed":
+        return "Bed"
+    if name.startswith("heater_generic "):
+        return label_of(name[len("heater_generic "):])
+    return label_of(name)
+
+
+def print_facts(stats, progress):
+    """The file and the percentage of a print, each only when it is known."""
+    parts = []
+    filename = clean_text(stats.get("filename"), 120)
+    if filename:
+        parts.append(filename)
+    if progress is not None:
+        parts.append("%d%%" % round(progress * 100))
+    return parts
+
+
+def printing_reason(stats, progress):
+    """Why a running print is worth waiting for. The slicer's estimate is not read here, so the time left is the
+    estimate from the progress (the same one the widget shows), and it is left out when that cannot be said."""
+    parts = print_facts(stats, progress)
+    left = remaining_seconds(None, num(stats.get("print_duration")), progress, "printing")
+    if left is not None:
+        parts.append("about %s left" % human_duration(left))
+    return "printing " + ", ".join(parts) if parts else "a print is running"
+
+
+def guard(label):
+    """The busy check: whether stopping this host now would destroy work in progress on the printer.
+
+    The rules, in order: a printer on another machine is not affected (no request at all); Moonraker or Klipper trouble
+    is `None` (cannot tell, which blocks); a shut-down Klipper has already lost the print; a running or paused print is
+    busy; a printer running commands or holding a heater at a target is busy; otherwise it is free. Nothing is ever
+    reported free on missing data.
+    """
+    url = (os.environ.get("BOSUN_PARAM_moonraker_url") or "").strip() or DEFAULT_URL
+    if not URL_RE.match(url):
+        return guard_answer(label, None, NOTICE_BAD_URL)
+
+    # a. A printer on another machine keeps printing when this server restarts: nothing to ask, nothing to send.
+    addresses = address_addresses(url)
+    if not addresses:
+        return guard_answer(label, None, "The printer's address does not resolve to an IP address, so Bosun cannot "
+                            "tell whether the printer is this machine.")
+    if not any(is_own_address(address) for address in addresses):
+        return guard_answer(label, False, "The printer is on another machine (%s), so restarting this server does not "
+                            "stop it." % addresses[0])
+
+    deadline = time.monotonic() + TOTAL_BUDGET
+    opener = make_opener()
+
+    # b. Moonraker itself, then the state of Klipper.
+    try:
+        server = result_of(get_json(opener, url, "/server/info", deadline))
+    except FetchError as err:
+        return guard_answer(label, None, failure(err)["notice"])
+    if server.get("klippy_connected") is False:
+        return guard_answer(label, None, NOTICE_DISCONNECTED)
+    klippy_state = clean_text(server.get("klippy_state"), 20).lower()
+    if not klippy_state:
+        # Moonraker did not say: Klipper's own answer decides. This is the only time a second request is needed here.
+        try:
+            printer = result_of(get_json(opener, url, "/printer/info", deadline))
+        except FetchError as err:
+            if err.kind == "unavailable":
+                return guard_answer(label, None, NOTICE_DISCONNECTED)
+            return guard_answer(label, None, failure(err)["notice"])
+        klippy_state = clean_text(printer.get("state"), 20).lower()
+
+    # c. A shut-down Klipper has already lost the print: nothing left to protect.
+    if klippy_state in ("shutdown", "error"):
+        return guard_answer(label, False, "Klipper is in %s, so no print is running." % klippy_state)
+    if klippy_state in ("disconnected", "startup"):
+        return guard_answer(label, None, NOTICE_DISCONNECTED if klippy_state == "disconnected" else NOTICE_STARTUP)
+    if klippy_state != "ready":
+        return guard_answer(label, None, "Klipper reported the state \"%s\", which this check does not know."
+                            % klippy_state)
+
+    # The objects this printer has, then one query for them. No file metadata and no disk: this check is about now.
+    try:
+        listing = result_of(get_json(opener, url, "/printer/objects/list", deadline))
+    except FetchError as err:
+        return guard_answer(label, None, failure(err)["notice"])
+    names = listing.get("objects")
+    if not isinstance(names, list):
+        return guard_answer(label, None, "Moonraker did not list this printer's objects, so Bosun cannot tell what it "
+                            "is doing.")
+    objects = guard_objects([name for name in names if isinstance(name, str)])
+    if "print_stats" not in objects:
+        return guard_answer(label, None, "Klipper does not report print_stats, so Bosun cannot tell whether a print is "
+                            "running.")
+    query = "/printer/objects/query?" + "&".join(urllib.parse.quote(name, safe="") for name in objects)
+    try:
+        status = result_of(get_json(opener, url, query, deadline)).get("status")
+    except FetchError as err:
+        return guard_answer(label, None, failure(err)["notice"])
+    if not isinstance(status, dict):
+        return guard_answer(label, None, "Moonraker did not answer the object query, so Bosun cannot tell what the "
+                            "printer is doing.")
+    for name in objects:
+        if not isinstance(status.get(name), dict):
+            return guard_answer(label, None, "Klipper did not report %s, so Bosun cannot tell what the printer is "
+                                "doing." % heater_name(name))
+
+    # d. A print that is running or paused is work in progress.
+    stats = dict_of(status.get("print_stats"))
+    print_state = clean_text(stats.get("state"), 20).lower()
+    if not print_state:
+        return guard_answer(label, None, "Klipper did not report the print state, so Bosun cannot tell whether a "
+                            "print is running.")
+    progress = progress_of(status)
+    if print_state == "printing":
+        return guard_answer(label, True, printing_reason(stats, progress))
+    if print_state == "paused":
+        parts = print_facts(stats, progress)
+        return guard_answer(label, True, "a print is paused" + (": " + ", ".join(parts) if parts else ""))
+    if print_state not in KNOWN_PRINT_STATES:
+        return guard_answer(label, None, "Klipper reported the print state \"%s\", which this check does not know."
+                            % print_state)
+
+    # e. No print, but Klipper is running commands: a calibration, a macro, a manual move.
+    if "idle_timeout" in objects:
+        idle_state = clean_text(dict_of(status.get("idle_timeout")).get("state"), 20).lower()
+        if idle_state == "printing":
+            return guard_answer(label, True, "the printer is running commands (a calibration, a macro or a manual "
+                                "move)")
+
+    # f. A heater with a target: cutting power to a hot nozzle's fan can clog it. The nozzles lead, as everywhere else.
+    heaters = [name for name in objects if EXTRUDER_RE.match(name)]
+    heaters += [name for name in objects if name == "heater_bed"]
+    heaters += [name for name in objects if name.startswith("heater_generic ")]
+    hot = []
+    for name in heaters:
+        target = num(dict_of(status.get(name)).get("target"))
+        if target is None:
+            return guard_answer(label, None, "Klipper did not say whether %s is heating, so Bosun cannot tell whether "
+                                "a heater is on." % heater_name(name))
+        if target > 0:
+            hot.append("%s %d \u00b0C" % (heater_name(name), round(target)))
+    if hot:
+        listed = ", ".join(hot[:3]) + (" and %d more" % (len(hot) - 3) if len(hot) > 3 else "")
+        return guard_answer(label, True, "a heater is on (%s)" % listed)
+
+    # g. Nothing running, nothing heating, and every answer read.
+    return guard_answer(label, False, "no print is running and no heater is on.")
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else "status"
+    if mode == "guard":
+        label = guard_label(os.environ.get("BOSUN_PARAM_title"))
+        try:
+            answer = guard(label)
+        except Exception:
+            # Nothing of the failure text reaches the output: it can hold the address or an answer's content.
+            import traceback
+            traceback.print_exc()
+            answer = guard_answer(label, None, NOTICE_FAILED)
+        emit(answer)
+        return 0
     try:
         full = collect()
     except Exception:

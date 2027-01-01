@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "klipper",
   "name": "Klipper printer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "The state of a Klipper 3D printer through Moonraker: print state, progress, time left, layers, temperatures, filament sensors and disk space. Read-only: it never writes, never sends G-code and never touches a service.",
   "author": "Bosun",
   "requires": {
-    "api": 29
+    "api": 35
   },
   "permissions": [
     {
@@ -102,6 +102,34 @@
                 "maxLength": 280,
                 "default": "http://127.0.0.1:7125",
                 "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125."
+              }
+            }
+          },
+          "guard": {
+            "as": "shell",
+            "timeoutSec": 12,
+            "files": {
+              "linux": "scripts/guard.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "maxLength": 280,
+                "default": "http://127.0.0.1:7125",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125."
+              },
+              "title": {
+                "type": "string",
+                "pattern": "^[^\\u0000-\\u001f\\u007f]{1,60}$",
+                "maxLength": 60,
+                "default": "Klipper printer",
+                "description": "The printer's name, used as the label of this busy check in Bosun's refusal."
               }
             }
           }
@@ -216,6 +244,14 @@
             }
           }
         ],
+        "guard": {
+          "script": "guard",
+          "args": {
+            "moonraker_url": "config.moonraker_url",
+            "title": "config.title"
+          },
+          "timeoutSec": 12
+        },
         "looks": {
           "default": "print",
           "options": [
