@@ -2221,16 +2221,16 @@ describe('the Klipper controls on the screens', () => {
     const columns = blocks.find(block => block.type === 'columns') as Extract<Block, { type: 'columns' }>;
     expect(columns.columns.map(column => column.width)).toEqual([2, 1]);
     const left = columns.columns[0].blocks.map(block => block.type);
-    expect(left).toEqual(['camera', 'notice', 'camera']);
+    expect(left).toEqual(['camera', 'notice']);
     expect((columns.columns[0].blocks[0] as { mode: string }).mode).toBe('live');
-    expect(columns.columns[0].blocks[2] as { mode: string; history: boolean }).toMatchObject({ mode: 'latest', history: true });
-    // The tiles: the state, the progress with its bar, what is left, the file, the layer, and both temperatures.
+    // The tiles: the state, the progress with its bar and both temperatures; the longer texts are one line below.
     const stats = blocks.filter(block => block.type === 'stat') as Extract<Block, { type: 'stat' }>[];
-    expect(stats[0].items.map(tile => tile.label)).toEqual(['State', 'Progress', 'Left', 'File', 'Layer']);
+    expect(stats[0].items.map(tile => tile.label)).toEqual(['State', 'Progress', '{datasets.summary.nozzle.label}', '{datasets.summary.bed.label}']);
+    const info = blocks.find(block => block.type === 'info') as Extract<Block, { type: 'info' }>;
+    expect(info.items.map(item => item.label)).toEqual(['File', 'Left', 'Layer']);
     expect(stats[0].items[1]).toMatchObject({ value: '{datasets.summary.progressPct}', unit: '%', bar: '{datasets.summary.progressPct}' });
-    expect(stats[1].items.map(tile => tile.label)).toEqual(['{datasets.summary.nozzle.label}', '{datasets.summary.bed.label}']);
-    expect(stats[1].items[0]).toMatchObject({ value: '{datasets.summary.nozzle.temp}', format: 'temp' });
-    expect(stats[1].items[1]).toMatchObject({ value: '{datasets.summary.bed.temp}', format: 'temp' });
+    expect(stats[0].items[2]).toMatchObject({ value: '{datasets.summary.nozzle.temp}', format: 'temp' });
+    expect(stats[0].items[3]).toMatchObject({ value: '{datasets.summary.bed.temp}', format: 'temp' });
     // The buttons of the page are the print controls, and the page only offers them while control is allowed.
     const buttons = blocks.filter(block => block.type === 'buttons') as Extract<Block, { type: 'buttons' }>[];
     expect(buttons[0].actions).toEqual(['pause', 'resume', 'cancel']);
@@ -2244,7 +2244,11 @@ describe('the Klipper controls on the screens', () => {
     expect(preheat.submits.map(submit => submit.action)).toEqual(['preheat', 'heaters_off']);
     // The heater field is a select filled from the printer's own heaters, never a list this package writes itself.
     expect(setTemperature.fields[0]).toMatchObject({ input: 'select', optionsFrom: { path: 'datasets.summary.heaters', value: 'name' } });
-    for (const editor of editors) expect(editor.when).toEqual({ field: 'config.control', equals: 'control' });
+    expect(setTemperature.when).toEqual({ field: 'config.control', equals: 'control' });
+    // Preheating is only offered while nothing prints.
+    const offered = (state: string, control = 'control') => evalCond(preheat.when!, { config: { control }, datasets: { summary: { state } } });
+    expect(['standby', 'complete', 'cancelled'].map(state => offered(state))).toEqual([true, true, true]);
+    expect([offered('printing'), offered('paused'), offered('standby', 'status')]).toEqual([false, false, false]);
     const heaters = blocks.filter(block => block.type === 'view')
       .map(block => (block as { path?: string }).path).filter(p => p === 'datasets.summary.heaters');
     expect(heaters).toHaveLength(1);
@@ -2253,11 +2257,12 @@ describe('the Klipper controls on the screens', () => {
     expect(jobs).toHaveLength(1);
     // Below the columns, over the full width: the upload block and the Files table, then the history and the rest.
     expect(control.blocks.map(block => block.type)).toEqual([
-      'notice', 'notice', 'notice', 'columns', 'upload', 'notice', 'notice', 'view', 'view', 'section', 'section',
+      'notice', 'notice', 'notice', 'columns', 'section', 'upload', 'notice', 'notice', 'view', 'view', 'section', 'section',
     ]);
-    // The two closed sections hold the history and the leftovers ("More"), so the page stays one screen long.
+    // The closed sections hold the kept camera pictures, the history and the leftovers ("More"), so the page stays one screen long.
     const sections = control.blocks.filter(block => block.type === 'section') as Extract<Block, { type: 'section' }>[];
-    expect(sections.map(section => section.title)).toEqual(['Recent prints', 'More']);
+    expect(sections.map(section => section.title)).toEqual(['Pictures of this printer', 'Recent prints', 'More']);
+    expect(sections[0].blocks[0]).toMatchObject({ type: 'camera', mode: 'latest', history: true });
     for (const section of sections) expect(section.defaultOpen).toBe(false);
     // Nothing is on the page twice: one live camera, one pause/resume/cancel row, one table of each list.
     expect(blocks.filter(block => block.type === 'camera' && (block as { mode: string }).mode === 'live')).toHaveLength(1);

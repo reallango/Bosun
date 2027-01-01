@@ -449,7 +449,8 @@ def upload():
 
     entries, disk, err = listed_files(opener, base, folder, deadline)
     if err is not None:
-        if err.kind == "http" and err.detail == "404" and folder:
+        # Moonraker answers 400 for a folder that is not there; newer versions may say 404.
+        if err.kind == "http" and err.detail in ("400", "404") and folder:
             return refuse(FILE_NOTICES["no_folder"])
         return refuse(files_failure(err))
     running = printing_file(opener, base, deadline)
