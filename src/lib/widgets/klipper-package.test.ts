@@ -165,6 +165,16 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
       for (const s of submits) if (isObj(s) && given(s, 'onlyWhenElevated')) bump(14);
       break;
     }
+    // Level 36: the camera of the widget, the columns layout and the upload block.
+    case 'camera': bump(36); break;
+    case 'columns': {
+      bump(36);
+      if (Array.isArray(b.columns)) for (const col of b.columns) {
+        if (isObj(col) && Array.isArray(col.blocks)) for (const inner of col.blocks) if (isObj(inner)) bump(blockLevel(inner, widgetDefault));
+      }
+      break;
+    }
+    case 'upload': bump(36); break;
     case 'credentials': bump(12); break;
     case 'gates': bump(16); break;
     case 'terminal': bump(18); break;
@@ -189,8 +199,14 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
     if (isObj(v.row)) {
       if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
       if (given(v.row, 'icon') || given(v.row, 'link')) bump(30);
+      // Level 36: a small picture in a row, taken from one of the package's own download actions.
+      if (given(v.row, 'image')) bump(36);
     }
-    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
+    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) {
+      if (given(c, 'sort')) bump(4);
+      if (given(c, 'tones')) bump(19);
+      if (given(c, 'image')) bump(36);
+    }
     if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'hideBelowHeight')) bump(25); if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
     if (v.gauge && isObj(v.gauge)) { bump(7); if (given(v.gauge, 'format')) bump(10); }
   };
@@ -252,11 +268,15 @@ function widgetLevel(w: Obj): number {
       if (isObj(p) && p.format === 'rate') bump(10);
       if (isObj(p) && given(p, 'hash')) bump(23);
     }
+    // Level 36: a stream action whose script parameters come from the widget's own settings.
+    if (isObj(a.stream) && given(a.stream, 'args')) bump(36);
   }
   for (const ds of isObj(spec.datasets) ? Object.values(spec.datasets) : []) {
     if (isObj(ds) && isObj(ds.target) && given(ds.target, 'byKind')) bump(9);
     // Level 29: a dataset fills a script parameter from the widget's stored settings.
     if (isObj(ds) && isObj(ds.args) && Object.keys(ds.args).length) bump(29);
+    // Level 36: a dataset argument the caller may no longer send.
+    if (isObj(ds) && given(ds, 'lockedArgs')) bump(36);
     if (isObj(ds) && isObj(ds.params)) for (const p of Object.values(ds.params)) if (isObj(p) && p.format === 'rate') bump(10);
   }
   for (const s of isObj(spec.scripts) ? Object.values(spec.scripts) : []) {
@@ -270,6 +290,8 @@ function widgetLevel(w: Obj): number {
 
   // Level 35: the busy guard a disruptive action (or a restart) asks before it runs.
   if (isObj(spec.guard)) bump(35);
+  // Level 36: the camera the widget offers.
+  if (isObj(spec.camera)) bump(36);
 
   // Metrics read by a dotted key (`{data.metrics.cpu.usage}`) are level 10; a metric declared with a dotted name is not.
   const templates = JSON.stringify(spec.view ?? {});
@@ -379,6 +401,8 @@ interface World {
   disk?: Obj;
   /** Answers a test forces, by path. */
   over?: Partial<Record<Endpoint, Answer>>;
+  /** The webcams Moonraker reports (`/server/webcams/list`). */
+  webcams?: Obj[];
   /** Milliseconds before every answer, for the time-limit test. */
   delayMs?: number;
   /** The live printer (created from the defaults when a test does not need to steer it). */
@@ -394,7 +418,7 @@ interface Fake { url: string; requests: Req[]; close: () => Promise<void> }
 
 const ALLOWED_PATHS = [
   '/server/info', '/printer/info', '/printer/objects/list', '/printer/objects/query',
-  '/server/files/metadata', '/server/files/directory',
+  '/server/files/metadata', '/server/files/directory', '/server/webcams/list',
 ];
 
 const DEFAULT_OBJECTS = ['webhooks', 'print_stats', 'idle_timeout', 'virtual_sdcard', 'display_status', 'extruder',
@@ -555,6 +579,16 @@ function setTarget(world: World, heater: string, target: number): void {
 
 function metadataAnswer(over: Obj = {}): Obj {
   return { filename: 'benchy.gcode', estimated_time: 3600, layer_count: 120, layer_height: 0.2, object_height: 24, ...over };
+}
+
+/** One webcam as Moonraker reports it: the addresses are relative, so they belong to the printer's own web server. */
+function webcam(over: Obj = {}): Obj {
+  return {
+    name: 'webcam', location: 'printer', service: 'mjpegstreamer', enabled: true,
+    stream_url: '/webcam/?action=stream', snapshot_url: '/webcam/?action=snapshot',
+    flip_horizontal: false, flip_vertical: false, rotation: 0, aspect_ratio: '4:3', target_fps: 15, uid: 'webcam-1',
+    ...over,
+  };
 }
 
 const DISK_USAGE = { used: 41e9, free: 59e9, total: 100e9 };
@@ -722,6 +756,8 @@ function plainAnswer(world: World, url: URL): { status: number; body: Obj } {
           disk_usage: world.disk ?? DISK_USAGE } },
       };
     }
+    case '/server/webcams/list':
+      return { status: 200, body: { result: { webcams: world.webcams ?? [webcam()] } } };
     case '/server/history/list':
       return { status: 200, body: { result: { count: historyOf(world).length, jobs: historyOf(world) } } };
     default:
@@ -825,24 +861,25 @@ describe('the Klipper package', () => {
   const manifest = validateManifest(raw);
   const widget = raw.widgets[0];
 
-  it('is a valid package at widget API level 35, the lowest level its keys need', () => {
+  it('is a valid package at widget API level 36, the lowest level its keys need', () => {
     expect(manifest.ok, manifest.ok ? '' : manifest.error).toBe(true);
     if (!manifest.ok) return;
     expect(manifest.value.id).toBe('klipper');
     expect(manifest.value.name).toBe('Klipper printer');
-    expect(manifest.value.version).toBe('1.2.0');
-    expect(manifest.value.requires?.api).toBe(35);
+    expect(manifest.value.version).toBe('1.4.0');
+    expect(manifest.value.requires?.api).toBe(36);
     expect(manifest.value.requires?.api).toBeLessThanOrEqual(WIDGET_API_LEVEL);
-    // 35 is the level of `spec.guard` (the busy check a restart asks); the rest of the spec (`datasets.<id>.args` at
-    // 29, layout blocks, looks, an included fragment) stays below it.
+    // 36 is the level of the camera (`spec.camera`, the `camera` block), of the `columns` and `upload` blocks and of
+    // `lockedArgs`; the rest of the spec (`spec.guard` at 35, `datasets.<id>.args` at 29, layout blocks, looks, an
+    // included fragment) stays below it.
     for (const dataset of Object.values(widget.spec.datasets as Record<string, { args?: Obj }>)) {
       expect(dataset.args).toEqual({ moonraker_url: 'config.moonraker_url' });
     }
   });
 
-  it('declares exactly the API level its keys need: 35, the level of `spec.guard`', () => {
-    expect(manifestLevel(raw)).toBe(35);
-    expect(raw.requires).toEqual({ api: 35 });
+  it('declares exactly the API level its keys need: 36, the level of its camera', () => {
+    expect(manifestLevel(raw)).toBe(36);
+    expect(raw.requires).toEqual({ api: 36 });
   });
 
   it('offers a read-only busy guard that takes the printer from its own settings', () => {
@@ -865,9 +902,11 @@ describe('the Klipper package', () => {
     const scripts = validateScriptFiles(manifest.value, files.value);
     expect(scripts.ok, scripts.ok ? '' : scripts.error).toBe(true);
     expect(Object.keys(files.value).sort()).toEqual([
-      'README.md', 'scripts/command.sh', 'scripts/delete_file.sh', 'scripts/files.sh', 'scripts/guard.sh',
-      'scripts/history.sh', 'scripts/lib/moonraker-control.sh', 'scripts/lib/moonraker.sh', 'scripts/preheat.sh',
-      'scripts/start.sh', 'scripts/status.sh', 'scripts/summary.sh', 'scripts/temperature.sh',
+      'README.md', 'scripts/camera_frames.sh', 'scripts/command.sh', 'scripts/delete_file.sh',
+      'scripts/download_file.sh', 'scripts/files.sh', 'scripts/guard.sh', 'scripts/history.sh',
+      'scripts/lib/moonraker-camera.sh', 'scripts/lib/moonraker-control.sh', 'scripts/lib/moonraker-files.sh',
+      'scripts/lib/moonraker.sh', 'scripts/preheat.sh', 'scripts/start.sh', 'scripts/status.sh', 'scripts/summary.sh',
+      'scripts/temperature.sh', 'scripts/thumbnail.sh', 'scripts/upload_file.sh',
     ]);
   });
 
@@ -886,12 +925,16 @@ describe('the Klipper package', () => {
     if (!manifest.ok) return;
     expect(manifest.value.permissions.map(p => p.id)).toEqual([
       'klipper.view', 'klipper.start', 'klipper.pause', 'klipper.cancel', 'klipper.temperature', 'klipper.files',
-      'klipper.update', 'klipper.estop', 'klipper.admin',
+      'klipper.update', 'klipper.estop', 'klipper.admin', 'klipper.camera',
     ]);
-    const [view, ...rest] = manifest.value.permissions;
-    expect(view.defaultLevel).toBe('viewer');
-    expect(view.risk).toBe('low');
-    expect(view.scope).toBe('server');
+    const reads = manifest.value.permissions.filter(p => p.id === 'klipper.view' || p.id === 'klipper.camera');
+    expect(reads.map(p => p.id)).toEqual(['klipper.view', 'klipper.camera']);
+    const rest = manifest.value.permissions.filter(p => !reads.includes(p));
+    for (const read of reads) {
+      expect(read.defaultLevel, read.id).toBe('viewer');
+      expect(read.risk, read.id).toBe('low');
+      expect(read.scope, read.id).toBe('server');
+    }
     // Everything that changes the printer is admin by default: an administrator may still grant it to a user or a key.
     for (const permission of rest) {
       expect(permission.defaultLevel, permission.id).toBe('admin');
@@ -915,7 +958,8 @@ describe('the Klipper package', () => {
       files_open: 'klipper.view', control_open: 'klipper.view', start: 'klipper.start', pause: 'klipper.pause',
       resume: 'klipper.pause', cancel: 'klipper.cancel', emergency_stop: 'klipper.estop',
       firmware_restart: 'klipper.update', set_temperature: 'klipper.temperature', preheat: 'klipper.temperature',
-      heaters_off: 'klipper.temperature', delete_file: 'klipper.files',
+      heaters_off: 'klipper.temperature', delete_file: 'klipper.files', upload_file: 'klipper.files',
+      download_file: 'klipper.view', thumbnail: 'klipper.view',
     };
     expect(actions.map(a => a.id).sort()).toEqual(Object.keys(expected).sort());
     for (const action of actions) expect(action.permission, action.id).toBe(expected[action.id]);
@@ -932,7 +976,8 @@ describe('the Klipper package', () => {
   it('runs every script as the shell account, with a Linux script only', () => {
     const scripts = widget.spec.scripts as Record<string, { as?: string; files?: Record<string, string>; params?: Obj }>;
     expect(Object.keys(scripts).sort()).toEqual([
-      'command', 'delete_file', 'files', 'guard', 'history', 'preheat', 'start', 'status', 'summary', 'temperature',
+      'camera_frames', 'command', 'delete_file', 'download_file', 'files', 'guard', 'history', 'preheat', 'start',
+      'status', 'summary', 'temperature', 'thumbnail', 'upload_file',
     ]);
     for (const [id, script] of Object.entries(scripts)) {
       expect(script.as, id).toBe('shell');
@@ -941,12 +986,16 @@ describe('the Klipper package', () => {
     }
     expect(widget.spec.data.as).toBe('shell');
     // Every script that can change the printer includes the control program after the shared core, and the read-only
-    // ones include the core alone.
+    // ones include the core alone or the fragment of what they read (the camera, the files).
     const writes = ['command', 'delete_file', 'preheat', 'start', 'temperature'];
+    const camera = ['camera_frames', 'summary'];
+    const files = ['download_file', 'thumbnail', 'upload_file'];
     for (const [id, script] of Object.entries(scripts)) {
       const include = ((script as unknown as { include: Record<string, string[]> }).include).linux;
       expect(include[0], id).toBe('scripts/lib/moonraker.sh');
       if (writes.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-control.sh']);
+      else if (camera.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-camera.sh']);
+      else if (files.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-files.sh']);
       else expect(include, id).toEqual(['scripts/lib/moonraker.sh']);
     }
   });
@@ -958,13 +1007,14 @@ describe('the Klipper package', () => {
     const settings = widget.config_schema as { key: string; default?: unknown; requires_permission?: string }[];
     expect(settings.map(s => s.key)).toEqual([
       'moonraker_url', 'title', 'control', 'pla_nozzle', 'petg_nozzle', 'abs_nozzle', 'tpu_nozzle', 'pla_bed',
-      'petg_bed', 'abs_bed', 'tpu_bed',
+      'petg_bed', 'abs_bed', 'tpu_bed', 'camera', 'camera_name', 'camera_url', 'camera_every_sec',
+      'camera_keep_every_sec', 'camera_keep_days', 'camera_max_mb',
     ]);
     // The control switch, the address and every preset are guarded by the admin permission of this package: pointing
     // the widget at another printer, or changing what "preheat" heats to, is an admin's decision, not a viewer's.
     expect(settings.filter(s => s.requires_permission).map(s => s.key)).toEqual([
       'moonraker_url', 'control', 'pla_nozzle', 'petg_nozzle', 'abs_nozzle', 'tpu_nozzle', 'pla_bed', 'petg_bed',
-      'abs_bed', 'tpu_bed',
+      'abs_bed', 'tpu_bed', 'camera_url',
     ]);
     for (const setting of settings.filter(s => s.requires_permission)) {
       expect(setting.requires_permission, setting.key).toBe('klipper.admin');
@@ -1830,12 +1880,17 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
   it('the summary dataset is small, and says the same as the full data', async () => {
     const full = await collect(world());
     const compact = await collect(world(), { mode: 'summary' });
-    expectAllowed(compact.requests);
+    // One request more than the full data: the summary also asks Moonraker which webcam the printer has, so the Control
+    // page can turn its picture the way the camera asks for. The status poll itself asks nothing extra.
+    expectAllowed(compact.requests, 7);
     expect(Object.keys(compact.data).sort()).toEqual([
-      'available', 'bed', 'elapsedSec', 'filename', 'flags', 'heaters', 'klipperState', 'klipperVersion', 'layers',
-      'message', 'moonrakerVersion', 'notice', 'nozzle', 'progressPct', 'remainingLabel', 'remainingSec', 'state',
-      'stateLabel', 'tone',
+      'available', 'bed', 'camera', 'elapsedSec', 'filename', 'flags', 'heaters', 'klipperState', 'klipperVersion',
+      'layers', 'message', 'moonrakerVersion', 'notice', 'nozzle', 'progressPct', 'remainingLabel', 'remainingSec',
+      'state', 'stateLabel', 'tone',
     ]);
+    // The camera the printer has, and how its picture is to be drawn: no request per picture, and none for the status.
+    expect(compact.data.camera).toEqual({ configured: true, name: 'webcam', rotation: 0, flipHorizontal: false,
+      flipVertical: false });
     expect(compact.data.state).toBe(full.data.state);
     expect(compact.data.progressPct).toBe(full.data.progressPct);
     expect(compact.data.remainingSec).toBe(full.data.remainingSec);
@@ -1906,6 +1961,19 @@ describe('the Klipper scripts are read-only', () => {
     expect(text).toContain('TOTAL_BUDGET = 10.0');
   });
 });
+
+/** Every block of a screen, the ones inside `columns`, `section` and `tabs` included, in the order a page draws them. */
+function walkBlocks(blocks: Block[]): Block[] {
+  const out: Block[] = [];
+  for (const block of blocks) {
+    out.push(block);
+    const nested = block as { blocks?: Block[]; tabs?: { blocks: Block[] }[]; columns?: { blocks: Block[] }[] };
+    if (Array.isArray(nested.blocks)) out.push(...walkBlocks(nested.blocks));
+    if (Array.isArray(nested.tabs)) for (const tab of nested.tabs) out.push(...walkBlocks(tab.blocks));
+    if (Array.isArray(nested.columns)) for (const column of nested.columns) out.push(...walkBlocks(column.blocks));
+  }
+  return out;
+}
 
 describe('the Klipper controls on the screens', () => {
   const manifest = validateManifest(raw);
@@ -2011,20 +2079,25 @@ describe('the Klipper controls on the screens', () => {
     // On the Control page it is a red notice of its own, not a section somebody has to open first: the warning and the
     // button are the same line, right under the print buttons and above everything that changes a temperature.
     const control = spec.screens.control;
-    const index = control.blocks.findIndex(block => block.type === 'notice'
+    const blocks = walkBlocks(control.blocks);
+    const index = blocks.findIndex(block => block.type === 'notice'
       && (block as { action?: string }).action === 'emergency_stop');
     expect(index).toBeGreaterThan(0);
-    const notice = control.blocks[index] as Extract<Block, { type: 'notice' }>;
+    const notice = blocks[index] as Extract<Block, { type: 'notice' }>;
     expect(notice.level).toBe('error');
     expect(notice.actionLabel).toBe('Emergency stop');
     expect(notice.text).toMatch(/firmware restart/);
     expect(notice.when).toEqual({ field: 'config.control', equals: 'control' });
-    // Nothing on the page hides it behind a state, a look or a tab.
-    expect(control.blocks.filter(block => block.type === 'section')).toHaveLength(0);
-    const buttonsAt = control.blocks.findIndex(block => block.type === 'buttons');
+    // Nothing on the page hides it behind a state, a look or a tab: it is not inside a closed section.
+    const inSection = control.blocks.some(block => block.type === 'section'
+      && walkBlocks((block as Extract<Block, { type: 'section' }>).blocks).includes(notice));
+    expect(inSection).toBe(false);
+    const buttonsAt = blocks.findIndex(block => block.type === 'buttons');
     expect(index).toBeGreaterThan(buttonsAt);
-    expect(control.blocks.findIndex(block => block.type === 'editor')).toBeGreaterThan(index);
-    expect(control.blocks.findIndex(block => block.type === 'view'
+    expect(blocks.findIndex(block => block.type === 'editor'
+      && (block as Extract<Block, { type: 'editor' }>).submits.some(submit => submit.action === 'set_temperature')))
+      .toBeGreaterThan(index);
+    expect(blocks.findIndex(block => block.type === 'view'
       && String((block as { path?: string }).path).includes('history'))).toBeGreaterThan(index);
     // The menu opens that page, so the stop is one tap from the menu.
     expect(spec.menu.map(entry => entry.screen)).toContain('control');
@@ -2056,9 +2129,10 @@ describe('the Klipper controls on the screens', () => {
     expect(readOnly.columns).toEqual(table.columns);
     expect(readOnly.filter).toEqual(table.filter);
     expect(table.type).toBe('table');
-    expect(table.rowActions).toEqual(['start', 'delete_file']);
+    expect(table.rowActions).toEqual(['start', 'download_file', 'delete_file']);
     expect(table.bulk).toEqual(['delete_file']);
-    expect(readOnly.rowActions).toBeUndefined();
+    // Downloading only reads, so it stays when control is off.
+    expect(readOnly.rowActions).toEqual(['download_file']);
     expect(readOnly.bulk).toBeUndefined();
     // The free space is at the top, and it is the printer's own number.
     const info = files.blocks.find(block => block.type === 'info') as Extract<Block, { type: 'info' }>;
@@ -2066,10 +2140,15 @@ describe('the Klipper controls on the screens', () => {
     expect(info.items!.map(item => item.value)).toEqual([
       '{datasets.files.count}', '{datasets.files.diskFreeBytes}', '{datasets.files.diskUsedPct}',
     ]);
-    // No upload and no download action: the package cannot reach the printer during a file transfer (see the README).
-    expect(spec.actions.some(action => (action as { kind?: string }).kind === 'upload'
-      || (action as { kind?: string }).kind === 'download')).toBe(false);
-    expect(table.rowActions).not.toContain('download_file');
+    // The upload block sits above the table, and it only appears while control is allowed.
+    const upload = files.blocks.find(block => block.type === 'upload') as Extract<Block, { type: 'upload' }>;
+    expect(upload).toMatchObject({ action: 'upload_file', accept: '.gcode,.g,.gco', overwrite: 'overwrite' });
+    expect(upload.when).toEqual({ field: 'config.control', equals: 'control' });
+    // The file transfer itself is a stream action of its own kind (see the upload tests).
+    expect(spec.actions.filter(action => (action as { kind?: string }).kind === 'upload').map(a => a.id))
+      .toEqual(['upload_file']);
+    expect(spec.actions.filter(action => (action as { kind?: string }).kind === 'download').map(a => a.id))
+      .toEqual(['download_file', 'thumbnail']);
   });
 
   it('writes every time as a date the ago format reads, and every length of time as words', () => {
@@ -2092,7 +2171,7 @@ describe('the Klipper controls on the screens', () => {
     ]);
     // Newest first, as the look asks for.
     expect(table.defaultSort).toEqual({ column: 'Changed', dir: 'desc' });
-    const history = (spec.screens.control.blocks.find(block => block.type === 'view'
+    const history = (walkBlocks(spec.screens.control.blocks).find(block => block.type === 'view'
       && String((block as { path?: string }).path) === 'datasets.history.jobs') as Extract<Block, { type: 'view' }>).view as
       { columns: { title: string; value: string; format: string }[] };
     expect(history.columns.find(one => one.title === 'Started')).toMatchObject({ value: '{started}', format: 'ago' });
@@ -2105,8 +2184,8 @@ describe('the Klipper controls on the screens', () => {
     // gate is therefore the table block, which the real evaluation does read with the screen's context.
     const files = spec.screens.files;
     const views = files.blocks.filter(block => block.type === 'view') as Extract<Block, { type: 'view' }>[];
-    const withButtons = views.find(view => (view.view as { rowActions?: string[] }).rowActions?.length)!;
-    const withoutButtons = views.find(view => !(view.view as { rowActions?: string[] }).rowActions?.length)!;
+    const withButtons = views.find(view => (view.view as { rowActions?: string[] }).rowActions?.length === 3)!;
+    const withoutButtons = views.find(view => (view.view as { rowActions?: string[] }).rowActions?.length === 1)!;
     const row = { path: 'benchy.gcode', printable: true };
     const ctx = { data: idle(), config: { look: 'files', control: 'control' }, datasets: { files: { files: [row] } } };
     const drawn = (view: Extract<Block, { type: 'view' }>, control: string) => {
@@ -2115,45 +2194,70 @@ describe('the Klipper controls on the screens', () => {
       const table = view.view as { rowActions?: string[] };
       return (table.rowActions ?? []).map(id => publicAction(id)).filter(a => !a.when || evalCond(a.when, row)).map(a => a.id);
     };
-    expect(drawn(withButtons, 'control')).toEqual(['start', 'delete_file']);
+    expect(drawn(withButtons, 'control')).toEqual(['start', 'download_file', 'delete_file']);
     expect(drawn(withButtons, 'status')).toEqual([]);
+    // Downloading only reads: it is on the read-only table too, and it never carries a setting of its own.
     expect(drawn(withoutButtons, 'control')).toEqual([]);
-    expect(drawn(withoutButtons, 'status')).toEqual([]);
+    expect(drawn(withoutButtons, 'status')).toEqual(['download_file']);
     // So neither action may carry a `when` of its own: it would hide the button for everybody. The table decides, and
     // the script checks the setting and the printer's state again before anything is sent.
     expect(publicAction('start').when).toBeUndefined();
     expect(publicAction('delete_file').when).toBeUndefined();
+    expect(publicAction('download_file').when).toBeUndefined();
   });
 
   it('shows the Control page: state, temperatures with their controls, the print buttons and the history', () => {
     const control = spec.screens.control;
     expect(control.kind).toBe('page');
-    expect(Object.keys(control.load).sort()).toEqual(['history', 'summary']);
-    // The tiles: the state, the progress with its bar, what is left, the layer, and both temperatures with their target.
-    const tiles = (control.blocks.find(block => block.type === 'stat') as Extract<Block, { type: 'stat' }>).items;
-    expect(tiles.map(tile => tile.label)).toEqual(['State', 'Progress', 'Left', 'Layer', 'Nozzle', 'Bed']);
-    expect(tiles[1]).toMatchObject({ value: '{datasets.summary.progressPct}', unit: '%', bar: '{datasets.summary.progressPct}' });
-    expect(tiles[4]).toMatchObject({ value: '{datasets.summary.nozzle.temp}', format: 'temp' });
-    expect(tiles[5]).toMatchObject({ value: '{datasets.summary.bed.temp}', format: 'temp' });
+    expect(Object.keys(control.load).sort()).toEqual(['files', 'history', 'summary']);
+    const blocks = walkBlocks(control.blocks);
+    // The page is two columns: the camera on the left, and everything to press on the right.
+    const columns = blocks.find(block => block.type === 'columns') as Extract<Block, { type: 'columns' }>;
+    expect(columns.columns.map(column => column.width)).toEqual([2, 1]);
+    const left = columns.columns[0].blocks.map(block => block.type);
+    expect(left).toEqual(['camera', 'notice', 'camera']);
+    expect((columns.columns[0].blocks[0] as { mode: string }).mode).toBe('live');
+    expect(columns.columns[0].blocks[2] as { mode: string; history: boolean }).toMatchObject({ mode: 'latest', history: true });
+    // The tiles: the state, the progress with its bar, what is left, the file, the layer, and both temperatures.
+    const stats = blocks.filter(block => block.type === 'stat') as Extract<Block, { type: 'stat' }>[];
+    expect(stats[0].items.map(tile => tile.label)).toEqual(['State', 'Progress', 'Left', 'File', 'Layer']);
+    expect(stats[0].items[1]).toMatchObject({ value: '{datasets.summary.progressPct}', unit: '%', bar: '{datasets.summary.progressPct}' });
+    expect(stats[1].items.map(tile => tile.label)).toEqual(['{datasets.summary.nozzle.label}', '{datasets.summary.bed.label}']);
+    expect(stats[1].items[0]).toMatchObject({ value: '{datasets.summary.nozzle.temp}', format: 'temp' });
+    expect(stats[1].items[1]).toMatchObject({ value: '{datasets.summary.bed.temp}', format: 'temp' });
     // The buttons of the page are the print controls, and the page only offers them while control is allowed.
-    const buttons = control.blocks.filter(block => block.type === 'buttons') as Extract<Block, { type: 'buttons' }>[];
-    expect(buttons[0].actions).toEqual(['pause', 'resume', 'cancel', 'files_open']);
+    const buttons = blocks.filter(block => block.type === 'buttons') as Extract<Block, { type: 'buttons' }>[];
+    expect(buttons[0].actions).toEqual(['pause', 'resume', 'cancel']);
     expect(buttons[0].when).toEqual({ field: 'config.control', equals: 'control' });
     expect(buttons.map(block => block.actions).flat()).toContain('firmware_restart');
     // The temperature controls are editors that submit the temperature action with the heater they hold.
-    const editors = control.blocks.filter(block => block.type === 'editor') as Extract<Block, { type: 'editor' }>[];
+    const editors = blocks.filter(block => block.type === 'editor') as Extract<Block, { type: 'editor' }>[];
     expect(editors.length).toBe(2);
-    expect(editors[0].submits.map(submit => submit.action)).toEqual(['set_temperature']);
-    expect(editors[1].submits.map(submit => submit.action)).toEqual(['preheat', 'heaters_off']);
+    const setTemperature = editors.find(editor => editor.submits.some(submit => submit.action === 'set_temperature'))!;
+    const preheat = editors.find(editor => editor.submits.some(submit => submit.action === 'preheat'))!;
+    expect(preheat.submits.map(submit => submit.action)).toEqual(['preheat', 'heaters_off']);
+    // The heater field is a select filled from the printer's own heaters, never a list this package writes itself.
+    expect(setTemperature.fields[0]).toMatchObject({ input: 'select', optionsFrom: { path: 'datasets.summary.heaters', value: 'name' } });
     for (const editor of editors) expect(editor.when).toEqual({ field: 'config.control', equals: 'control' });
-    const heaters = control.blocks.filter(block => block.type === 'view')
+    const heaters = blocks.filter(block => block.type === 'view')
       .map(block => (block as { path?: string }).path).filter(p => p === 'datasets.summary.heaters');
     expect(heaters).toHaveLength(1);
-    const jobs = control.blocks.filter(block => block.type === 'view')
+    const jobs = blocks.filter(block => block.type === 'view')
       .map(block => (block as { path?: string }).path).filter(p => p === 'datasets.history.jobs');
     expect(jobs).toHaveLength(1);
+    // Below the columns, over the full width: the upload block and the Files table, then the history and the rest.
+    expect(control.blocks.map(block => block.type)).toEqual([
+      'notice', 'notice', 'notice', 'columns', 'upload', 'notice', 'notice', 'view', 'view', 'section', 'section',
+    ]);
+    // The two closed sections hold the history and the leftovers ("More"), so the page stays one screen long.
+    const sections = control.blocks.filter(block => block.type === 'section') as Extract<Block, { type: 'section' }>[];
+    expect(sections.map(section => section.title)).toEqual(['Recent prints', 'More']);
+    for (const section of sections) expect(section.defaultOpen).toBe(false);
+    // Nothing is on the page twice: one live camera, one pause/resume/cancel row, one table of each list.
+    expect(blocks.filter(block => block.type === 'camera' && (block as { mode: string }).mode === 'live')).toHaveLength(1);
+    expect(blocks.filter(block => block.type === 'buttons' && (block as { actions: string[] }).actions.includes('pause'))).toHaveLength(1);
     // The "Status only" notice is on the page, so nobody wonders why nothing can be pressed.
-    const notices = control.blocks.filter(block => block.type === 'notice') as Extract<Block, { type: 'notice' }>[];
+    const notices = blocks.filter(block => block.type === 'notice') as Extract<Block, { type: 'notice' }>[];
     expect(notices.some(notice => JSON.stringify(notice).includes('Status only'))).toBe(true);
     // Every control of the page reads the setting with the real evaluation, and none of them is offered without it.
     const ctx = { data: idle(), config: { look: 'control', control: 'status' }, datasets: {} };

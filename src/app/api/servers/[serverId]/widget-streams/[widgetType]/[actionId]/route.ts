@@ -395,7 +395,12 @@ export async function PUT(request: NextRequest, props: { params: Promise<RoutePa
       const { status, code } = streamErrorStatus(message);
       return fail(message.slice(0, 300), status, code);
     }
-    return ok({ success: true, bytes, result, message: post?.message ?? null });
+    // The post step's own sentence wins; without one, what the script itself said about the upload ("Uploaded
+    // benchy.gcode") is what the person reads, so a package does not need a post step just to report success.
+    const said = result && typeof result === 'object' && typeof (result as { message?: unknown }).message === 'string'
+      ? String((result as { message: string }).message).slice(0, 300)
+      : null;
+    return ok({ success: true, bytes, result, message: post?.message ?? said });
   } catch (error) {
     // Anything that threw after the channel opened must not leave the session to its idle timeout.
     if (openedSession) {

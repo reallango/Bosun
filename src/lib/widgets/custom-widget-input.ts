@@ -38,6 +38,8 @@ function schema(v: any): string | null {
       ...(f.optionsFrom === 'metrics' ? { optionsFrom: 'metrics' } : {}),
       // Changing this setting needs this permission (a package declares it; the manifest check makes sure it exists).
       ...(typeof f.requires_permission === 'string' && /^[a-z][a-z0-9_.]{0,60}$/.test(f.requires_permission) ? { requires_permission: f.requires_permission } : {}),
+      // Settings that belong together are shown under one heading in the settings dialog ("Camera", "Updates" ...).
+      ...(typeof f.group === 'string' && f.group.trim() ? { group: String(f.group).trim().slice(0, 40) } : {}),
     });
   }
   return JSON.stringify(out);

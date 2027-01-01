@@ -341,7 +341,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
             return (
             <li key={i} {...rowProps(row)} className={`flex items-center gap-2 py-1.5 ${clickable ? 'cursor-pointer hover:bg-muted' : ''}`}>
               {r.dot && <span className={`size-2 shrink-0 rounded-full ${DOT[r.dot.colors[String(getPath(row, r.dot.field) ?? '')]] || 'bg-muted-foreground'}`} aria-hidden />}
-              {r.image && pictureActionAllowed(r.image.action) && (
+              {r.image && pictureActionAllowed(r.image.action) && (!r.image.when || evalCond(r.image.when, row)) && (
                 <RowPicture src={pictureUrl(serverId, widgetType, widgetId, r.image.action, r.image.params, row)} />
               )}
               <div className="min-w-0 flex-1">
@@ -422,7 +422,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                   const content = c.format === 'badge'
                     ? (text ? <span className={`inline-block whitespace-nowrap rounded px-1 ${tone ? BADGE_TONE[tone] : 'bg-muted'}`}>{text}</span> : null)
                     : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text;
-                  const picture = c.image && pictureActionAllowed(c.image.action)
+                  const picture = c.image && pictureActionAllowed(c.image.action) && (!c.image.when || evalCond(c.image.when, row))
                     ? <RowPicture src={pictureUrl(serverId, widgetType, widgetId, c.image.action, c.image.params, row)} className="size-6" />
                     : null;
                   const toggle = ci === 0 && hasExpand

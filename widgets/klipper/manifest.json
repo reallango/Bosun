@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "klipper",
   "name": "Klipper printer",
-  "version": "1.2.0",
-  "description": "A Klipper 3D printer through Moonraker: print state, progress, time left, layers, temperatures, filament sensors and disk space, plus control of the printer when the widget's own settings allow it: start, pause, resume, cancel, emergency stop, firmware restart, temperatures and print files. No G-code is ever taken from a caller and no file byte is proxied.",
+  "version": "1.4.0",
+  "description": "A Klipper 3D printer through Moonraker: print state, progress, time left, layers, temperatures, filament sensors, disk space and the camera of the printer, plus control of it when the widget's own settings allow it: start, pause, resume, cancel, emergency stop, firmware restart, temperatures, and print files that can be uploaded, downloaded and deleted. No G-code is ever taken from a caller and no file byte is proxied through Bosun.",
   "author": "Bosun",
   "requires": {
-    "api": 35
+    "api": 36
   },
   "permissions": [
     {
@@ -69,7 +69,7 @@
     {
       "id": "klipper.files",
       "label": "Upload and delete print files",
-      "description": "Delete a print file from the printer's gcodes folder. The file that is printing or paused is refused, and only a name Moonraker itself lists is accepted. An upload cannot be offered safely at this API level; see the README.",
+      "description": "Upload a G-code file to the printer's gcodes folder, download one the printer lists, and delete one. An upload is streamed straight to Moonraker, is refused when it would replace the file that is printing, and is checked against the printer's free disk space; the file that is printing or paused is never deleted.",
       "group": "Klipper",
       "defaultLevel": "admin",
       "risk": "high",
@@ -101,13 +101,22 @@
       "defaultLevel": "admin",
       "risk": "high",
       "scope": "server"
+    },
+    {
+      "id": "klipper.camera",
+      "label": "See the camera of a Klipper printer",
+      "description": "See the live picture of the printer's webcam, the pictures Bosun kept of it and the newest one an agent asks for. Read-only: nothing on the printer changes, and the picture comes from the printer's own web server.",
+      "group": "Klipper",
+      "defaultLevel": "viewer",
+      "risk": "low",
+      "scope": "server"
     }
   ],
   "widgets": [
     {
       "type": "klipper",
       "display_name": "Klipper printer",
-      "description": "Print state, progress, time left, layers and temperatures of a Klipper printer, read through Moonraker",
+      "description": "Print state, progress, time left, layers and temperatures of a Klipper printer, read through Moonraker, with its camera and its print files",
       "icon": "cpu",
       "category": "system",
       "default_size": {
@@ -223,6 +232,65 @@
           "default": 50,
           "description": "The bed target the TPU preheat button sets (0 leaves the bed alone).",
           "requires_permission": "klipper.admin"
+        },
+        {
+          "key": "camera",
+          "label": "Show the camera",
+          "type": "boolean",
+          "default": false,
+          "group": "Camera",
+          "description": "Off by default: a camera in a home is a choice. When on, Bosun shows the printer's webcam live on the Control page, keeps a picture every so often while the printer prints, and lets an agent fetch the newest one."
+        },
+        {
+          "key": "camera_name",
+          "label": "Camera name (optional)",
+          "type": "string",
+          "default": "",
+          "group": "Camera",
+          "placeholder": "webcam",
+          "description": "Which webcam of the printer to watch, by the name Moonraker gives it. Empty takes the first webcam that is enabled."
+        },
+        {
+          "key": "camera_url",
+          "label": "Camera address (optional)",
+          "type": "string",
+          "default": "",
+          "group": "Camera",
+          "placeholder": "http://192.168.1.60/webcam/?action=snapshot",
+          "requires_permission": "klipper.admin",
+          "description": "The address of the picture, when it is not the one Moonraker reports: http or https only. Empty uses what Moonraker says. Changing it needs the permission that changes the Moonraker address, because it points Bosun at another machine."
+        },
+        {
+          "key": "camera_every_sec",
+          "label": "Take a picture every (s)",
+          "type": "number",
+          "default": 5,
+          "group": "Camera",
+          "description": "How often Bosun takes a picture while the printer prints (2 to 300 seconds)."
+        },
+        {
+          "key": "camera_keep_every_sec",
+          "label": "Keep one picture every (s)",
+          "type": "number",
+          "default": 60,
+          "group": "Camera",
+          "description": "How often one of those pictures is kept for the history (10 to 3600 seconds)."
+        },
+        {
+          "key": "camera_keep_days",
+          "label": "Keep pictures for (days)",
+          "type": "number",
+          "default": 7,
+          "group": "Camera",
+          "description": "Kept pictures older than this are deleted (1 to 90 days)."
+        },
+        {
+          "key": "camera_max_mb",
+          "label": "At most (MB of pictures)",
+          "type": "number",
+          "default": 500,
+          "group": "Camera",
+          "description": "Above this, the oldest kept pictures are deleted first (10 to 5000 MB)."
         }
       ],
       "spec": {
@@ -257,7 +325,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/moonraker.sh"
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-camera.sh"
               ]
             },
             "params": {
@@ -596,6 +665,168 @@
                 "description": "The print file's path exactly as Moonraker lists it under gcodes, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
               }
             }
+          },
+          "camera_frames": {
+            "as": "shell",
+            "timeoutSec": 60,
+            "files": {
+              "linux": "scripts/camera_frames.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-camera.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "maxLength": 280,
+                "default": "http://127.0.0.1:7125",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125."
+              },
+              "camera_name": {
+                "type": "string",
+                "maxLength": 80,
+                "default": "",
+                "pattern": "^[^\\u0000-\\u001f\\u007f]{0,80}$",
+                "description": "The name of the webcam to watch, from this widget's settings. Empty takes the first webcam Moonraker has that is enabled."
+              },
+              "camera_url": {
+                "type": "string",
+                "maxLength": 280,
+                "default": "",
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?(?:/[^\\u0000-\\u001f\\u007f]{0,200})?)?$",
+                "description": "A picture address from this widget's settings, when it is not the one Moonraker reports. Empty uses what Moonraker says."
+              },
+              "interval_ms": {
+                "type": "number",
+                "min": 0,
+                "max": 600000,
+                "integer": true,
+                "default": 5000,
+                "description": "How long to wait between pictures. Bosun supplies it (500 for the live view)."
+              },
+              "count": {
+                "type": "number",
+                "min": 0,
+                "max": 1000000,
+                "integer": true,
+                "default": 0,
+                "description": "How many pictures to write. 0 means until Bosun stops the process."
+              }
+            }
+          },
+          "upload_file": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "files": {
+              "linux": "scripts/upload_file.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-files.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "maxLength": 280,
+                "default": "",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses."
+              },
+              "control": {
+                "type": "string",
+                "pattern": "^[a-z]{0,12}$",
+                "maxLength": 12,
+                "default": "",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses."
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f/\\\\]{1,200}$",
+                "description": "The file's name on the printer, for example benchy.gcode. A name with a folder in it, a control character or a leading dot is refused, and so is anything but .gcode, .g or .gco."
+              },
+              "folder": {
+                "type": "string",
+                "maxLength": 200,
+                "default": "",
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,99}(?:/[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,99}){0,4})?$",
+                "description": "The folder under gcodes to put the file in, for example parts. Empty means the gcodes folder itself. It must be a folder the printer already has."
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false,
+                "description": "Replace a file that is already there with the same name. Without it an existing name is refused with a conflict, so nothing is replaced by accident."
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
+                "default": "",
+                "description": "The exact number of bytes the upload carries. Bosun fills it from the request, and a body that is shorter or longer than it is aborted so the printer keeps no partial file."
+              }
+            }
+          },
+          "download_file": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "files": {
+              "linux": "scripts/download_file.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-files.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "maxLength": 280,
+                "default": "http://127.0.0.1:7125",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125."
+              },
+              "file": {
+                "type": "string",
+                "maxLength": 300,
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199})(?:/[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199}){0,4}$",
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+              }
+            }
+          },
+          "thumbnail": {
+            "as": "shell",
+            "timeoutSec": 60,
+            "files": {
+              "linux": "scripts/thumbnail.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-files.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "maxLength": 280,
+                "default": "http://127.0.0.1:7125",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125."
+              },
+              "file": {
+                "type": "string",
+                "maxLength": 300,
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199})(?:/[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199}){0,4}$",
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+              }
+            }
           }
         },
         "data": {
@@ -625,7 +856,10 @@
             "permission": "klipper.view",
             "args": {
               "moonraker_url": "config.moonraker_url"
-            }
+            },
+            "lockedArgs": [
+              "moonraker_url"
+            ]
           },
           "files": {
             "script": "files",
@@ -634,7 +868,10 @@
             "maxOutputKb": 2048,
             "args": {
               "moonraker_url": "config.moonraker_url"
-            }
+            },
+            "lockedArgs": [
+              "moonraker_url"
+            ]
           },
           "history": {
             "script": "history",
@@ -642,7 +879,10 @@
             "permission": "klipper.view",
             "args": {
               "moonraker_url": "config.moonraker_url"
-            }
+            },
+            "lockedArgs": [
+              "moonraker_url"
+            ]
           }
         },
         "metrics": [
@@ -758,6 +998,14 @@
               "min_size": {
                 "w": 3,
                 "h": 2
+              }
+            },
+            {
+              "id": "camera",
+              "label": "Camera",
+              "min_size": {
+                "w": 4,
+                "h": 3
               }
             }
           ]
@@ -1426,6 +1674,116 @@
                   ]
                 }
               ]
+            },
+            {
+              "type": "camera",
+              "mode": "latest",
+              "history": false,
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "camera"
+                  },
+                  {
+                    "field": "config.camera",
+                    "equals": true
+                  }
+                ]
+              }
+            },
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "The camera is off in this widget's settings.",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "camera"
+                  },
+                  {
+                    "field": "config.camera",
+                    "notEquals": true
+                  }
+                ]
+              }
+            },
+            {
+              "type": "stat",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "camera"
+                  },
+                  {
+                    "field": "config.camera",
+                    "equals": true
+                  }
+                ]
+              },
+              "items": [
+                {
+                  "label": "{data.stateLabel}",
+                  "value": "{data.progressPct}",
+                  "unit": "%",
+                  "decimals": 0,
+                  "bar": "{data.progressPct}",
+                  "sub": "{data.remainingLabel}",
+                  "tone": {
+                    "danger": {
+                      "field": "data.state",
+                      "equals": "error"
+                    },
+                    "warning": {
+                      "field": "data.state",
+                      "in": [
+                        "paused",
+                        "unknown",
+                        "disconnected",
+                        "startup"
+                      ]
+                    },
+                    "success": {
+                      "field": "data.state",
+                      "equals": "printing"
+                    }
+                  },
+                  "when": {
+                    "all": [
+                      {
+                        "field": "data.state",
+                        "in": [
+                          "printing",
+                          "paused"
+                        ]
+                      },
+                      {
+                        "field": "data.progressPct",
+                        "exists": true
+                      }
+                    ]
+                  },
+                  "alternatives": [
+                    {
+                      "label": "{data.stateLabel}",
+                      "value": "{data.progressPct}",
+                      "unit": "%",
+                      "decimals": 0,
+                      "sub": "{data.remainingLabel}",
+                      "when": {
+                        "field": "data.progressPct",
+                        "exists": true
+                      }
+                    },
+                    {
+                      "label": "State",
+                      "value": "{data.stateLabel}"
+                    }
+                  ]
+                }
+              ]
             }
           ]
         },
@@ -1851,6 +2209,114 @@
             },
             "result": "toast",
             "after": "refresh"
+          },
+          {
+            "id": "upload_file",
+            "label": "Upload a print file",
+            "description": "Put one G-code file on the printer. It is streamed straight to Moonraker, never kept by Bosun, and refused when the widget is set to status only, when it would replace the file that is printing, when the printer has less than the file plus 500 MB free, or when the file is not G-code.",
+            "icon": "upload",
+            "permission": "klipper.files",
+            "kind": "upload",
+            "stream": {
+              "script": "upload_file",
+              "args": {
+                "moonraker_url": "config.moonraker_url",
+                "control": "config.control"
+              },
+              "maxBytes": 2147483648,
+              "timeoutSec": 3600,
+              "conflictExitCode": 17,
+              "type": "application/octet-stream"
+            },
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f/\\\\]{1,200}$",
+                "description": "The file's name on the printer. A name with a folder, a control character or a leading dot is refused, and so is anything but .gcode, .g or .gco."
+              },
+              "folder": {
+                "type": "string",
+                "maxLength": 200,
+                "default": "",
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,99}(?:/[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,99}){0,4})?$",
+                "description": "The folder under gcodes to put the file in, for example parts. Empty means the gcodes folder itself. It must be a folder the printer already has."
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false,
+                "description": "Replace a file with the same name instead of refusing it with a conflict."
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
+                "default": "",
+                "description": "Filled by Bosun from the request: the exact size of the body."
+              }
+            },
+            "result": "toast",
+            "after": "refresh",
+            "when": {
+              "field": "config.control",
+              "equals": "control"
+            }
+          },
+          {
+            "id": "download_file",
+            "label": "Download",
+            "description": "Save one print file the printer lists to this computer. Only a file Moonraker itself lists is read, and the file that is printing can be downloaded too.",
+            "icon": "download",
+            "permission": "klipper.view",
+            "kind": "download",
+            "stream": {
+              "script": "download_file",
+              "args": {
+                "moonraker_url": "config.moonraker_url"
+              },
+              "maxBytes": 2147483648,
+              "timeoutSec": 3600,
+              "type": "application/octet-stream"
+            },
+            "params": {
+              "file": {
+                "type": "string",
+                "maxLength": 300,
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199})(?:/[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199}){0,4}$",
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+              }
+            },
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "thumbnail",
+            "label": "Thumbnail",
+            "description": "The slicer's own picture of one print file, as the small picture beside its name.",
+            "icon": "layers",
+            "permission": "klipper.view",
+            "kind": "download",
+            "stream": {
+              "script": "thumbnail",
+              "args": {
+                "moonraker_url": "config.moonraker_url"
+              },
+              "maxBytes": 2097152,
+              "timeoutSec": 60,
+              "type": "image/png",
+              "disposition": "inline",
+              "csp": "default-src 'none'; sandbox"
+            },
+            "params": {
+              "file": {
+                "type": "string",
+                "maxLength": 300,
+                "pattern": "^(?:[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199})(?:/[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199}){0,4}$",
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+              }
+            },
+            "result": "none",
+            "after": "none"
           }
         ],
         "screens": {
@@ -1904,8 +2370,23 @@
                 ]
               },
               {
+                "type": "upload",
+                "action": "upload_file",
+                "label": "Upload a print file",
+                "accept": ".gcode,.g,.gco",
+                "overwrite": "overwrite",
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
                 "type": "view",
                 "path": "datasets.files.files",
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                },
                 "view": {
                   "type": "table",
                   "empty": "This printer has no print file.",
@@ -1926,7 +2407,17 @@
                       "title": "Name",
                       "value": "{path}",
                       "format": "text",
-                      "sort": "path"
+                      "sort": "path",
+                      "image": {
+                        "action": "thumbnail",
+                        "params": {
+                          "file": "{path}"
+                        },
+                        "when": {
+                          "field": "hasThumbnail",
+                          "equals": true
+                        }
+                      }
                     },
                     {
                       "title": "Size",
@@ -1980,20 +2471,21 @@
                   },
                   "rowActions": [
                     "start",
+                    "download_file",
                     "delete_file"
                   ],
                   "bulk": [
                     "delete_file"
                   ]
-                },
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
                 }
               },
               {
                 "type": "view",
                 "path": "datasets.files.files",
+                "when": {
+                  "field": "config.control",
+                  "notEquals": "control"
+                },
                 "view": {
                   "type": "table",
                   "empty": "This printer has no print file.",
@@ -2014,7 +2506,17 @@
                       "title": "Name",
                       "value": "{path}",
                       "format": "text",
-                      "sort": "path"
+                      "sort": "path",
+                      "image": {
+                        "action": "thumbnail",
+                        "params": {
+                          "file": "{path}"
+                        },
+                        "when": {
+                          "field": "hasThumbnail",
+                          "equals": true
+                        }
+                      }
                     },
                     {
                       "title": "Size",
@@ -2065,11 +2567,10 @@
                   "defaultSort": {
                     "column": "Changed",
                     "dir": "desc"
-                  }
-                },
-                "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
+                  },
+                  "rowActions": [
+                    "download_file"
+                  ]
                 }
               }
             ]
@@ -2077,7 +2578,7 @@
           "control": {
             "kind": "page",
             "title": "Control {config.title}",
-            "description": "The state of the printer, its temperatures, pause and resume, cancel, the emergency stop and its recent print history.",
+            "description": "The printer's camera, its state, its temperatures, pause and resume, cancel, the emergency stop, its print files and its recent print history: one page to watch and run it.",
             "size": "lg",
             "load": {
               "summary": {
@@ -2086,6 +2587,10 @@
               },
               "history": {
                 "dataset": "history",
+                "args": {}
+              },
+              "files": {
+                "dataset": "files",
                 "args": {}
               }
             },
@@ -2118,109 +2623,242 @@
                 }
               },
               {
-                "type": "stat",
-                "items": [
+                "type": "columns",
+                "columns": [
                   {
-                    "label": "State",
-                    "value": "{datasets.summary.stateLabel}",
-                    "sub": "Klipper {datasets.summary.klipperState}"
-                  },
-                  {
-                    "label": "Progress",
-                    "value": "{datasets.summary.progressPct}",
-                    "unit": "%",
-                    "decimals": 0,
-                    "bar": "{datasets.summary.progressPct}",
-                    "when": {
-                      "field": "datasets.summary.progressPct",
-                      "exists": true
-                    }
-                  },
-                  {
-                    "label": "Left",
-                    "value": "{datasets.summary.remainingLabel}",
-                    "when": {
-                      "field": "datasets.summary.remainingLabel",
-                      "exists": true
-                    }
-                  },
-                  {
-                    "label": "Layer",
-                    "value": "{datasets.summary.layer} / {datasets.summary.layers}",
-                    "when": {
-                      "all": [
-                        {
-                          "field": "datasets.summary.layer",
-                          "exists": true
-                        },
-                        {
-                          "field": "datasets.summary.layers",
-                          "exists": true
+                    "width": 2,
+                    "blocks": [
+                      {
+                        "type": "camera",
+                        "mode": "live",
+                        "rotate": "{datasets.summary.camera.rotation}",
+                        "flipX": "{datasets.summary.camera.flipHorizontal}",
+                        "flipY": "{datasets.summary.camera.flipVertical}",
+                        "when": {
+                          "field": "config.camera",
+                          "equals": true
                         }
-                      ]
-                    }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "The camera is off. An admin turns it on in this widget's settings, under Camera.",
+                        "when": {
+                          "field": "config.camera",
+                          "notEquals": true
+                        }
+                      },
+                      {
+                        "type": "camera",
+                        "mode": "latest",
+                        "history": true,
+                        "rotate": "{datasets.summary.camera.rotation}",
+                        "flipX": "{datasets.summary.camera.flipHorizontal}",
+                        "flipY": "{datasets.summary.camera.flipVertical}",
+                        "when": {
+                          "field": "config.camera",
+                          "equals": true
+                        }
+                      }
+                    ]
                   },
                   {
-                    "label": "Nozzle",
-                    "value": "{datasets.summary.nozzle.temp}",
-                    "format": "temp",
-                    "sub": "target {datasets.summary.nozzle.targetLabel}",
-                    "when": {
-                      "field": "datasets.summary.nozzle.temp",
-                      "exists": true
-                    }
-                  },
-                  {
-                    "label": "Bed",
-                    "value": "{datasets.summary.bed.temp}",
-                    "format": "temp",
-                    "sub": "target {datasets.summary.bed.targetLabel}",
-                    "when": {
-                      "field": "datasets.summary.bed.temp",
-                      "exists": true
-                    }
+                    "width": 1,
+                    "blocks": [
+                      {
+                        "type": "stat",
+                        "items": [
+                          {
+                            "label": "State",
+                            "value": "{datasets.summary.stateLabel}",
+                            "sub": "Klipper {datasets.summary.klipperState}"
+                          },
+                          {
+                            "label": "Progress",
+                            "value": "{datasets.summary.progressPct}",
+                            "unit": "%",
+                            "decimals": 0,
+                            "bar": "{datasets.summary.progressPct}",
+                            "when": {
+                              "field": "datasets.summary.progressPct",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Left",
+                            "value": "{datasets.summary.remainingLabel}",
+                            "when": {
+                              "field": "datasets.summary.remainingLabel",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "File",
+                            "value": "{datasets.summary.filename}",
+                            "when": {
+                              "field": "datasets.summary.filename",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Layer",
+                            "value": "{datasets.summary.layer} / {datasets.summary.layers}",
+                            "when": {
+                              "all": [
+                                {
+                                  "field": "datasets.summary.layer",
+                                  "exists": true
+                                },
+                                {
+                                  "field": "datasets.summary.layers",
+                                  "exists": true
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "pause",
+                          "resume",
+                          "cancel"
+                        ],
+                        "when": {
+                          "field": "config.control",
+                          "equals": "control"
+                        }
+                      },
+                      {
+                        "type": "stat",
+                        "items": [
+                          {
+                            "label": "{datasets.summary.nozzle.label}",
+                            "value": "{datasets.summary.nozzle.temp}",
+                            "format": "temp",
+                            "unit": "°C",
+                            "decimals": 0,
+                            "sub": "target {datasets.summary.nozzle.targetLabel}",
+                            "when": {
+                              "field": "datasets.summary.nozzle.temp",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "{datasets.summary.bed.label}",
+                            "value": "{datasets.summary.bed.temp}",
+                            "format": "temp",
+                            "unit": "°C",
+                            "decimals": 0,
+                            "sub": "target {datasets.summary.bed.targetLabel}",
+                            "when": {
+                              "field": "datasets.summary.bed.temp",
+                              "exists": true
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.summary.heaters",
+                        "when": {
+                          "count": {
+                            "path": "datasets.summary.heaters"
+                          },
+                          "gt": 2
+                        },
+                        "view": {
+                          "type": "table",
+                          "empty": "This printer reports no other heater.",
+                          "columns": [
+                            {
+                              "value": "{label}",
+                              "format": "text",
+                              "title": "Heater"
+                            },
+                            {
+                              "value": "{temp}",
+                              "format": "temp",
+                              "title": "Temp"
+                            },
+                            {
+                              "value": "{targetLabel}",
+                              "format": "text",
+                              "title": "Target"
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "editor",
+                        "when": {
+                          "field": "config.control",
+                          "equals": "control"
+                        },
+                        "fields": [
+                          {
+                            "name": "preset",
+                            "label": "Preheat",
+                            "input": "select",
+                            "required": true,
+                            "options": [
+                              {
+                                "value": "pla",
+                                "label": "PLA"
+                              },
+                              {
+                                "value": "petg",
+                                "label": "PETG"
+                              },
+                              {
+                                "value": "abs",
+                                "label": "ABS"
+                              },
+                              {
+                                "value": "tpu",
+                                "label": "TPU"
+                              }
+                            ]
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "preheat",
+                            "label": "Preheat",
+                            "style": "primary",
+                            "params": {
+                              "preset": "values.preset"
+                            }
+                          },
+                          {
+                            "action": "heaters_off",
+                            "label": "Heaters off",
+                            "params": {}
+                          }
+                        ]
+                      },
+                      {
+                        "type": "notice",
+                        "level": "error",
+                        "text": "Stops the printer at once: the print is lost and Klipper needs a firmware restart.",
+                        "when": {
+                          "field": "config.control",
+                          "equals": "control"
+                        },
+                        "action": "emergency_stop",
+                        "actionLabel": "Emergency stop"
+                      }
+                    ]
                   }
                 ]
               },
               {
-                "type": "view",
-                "path": "datasets.summary.heaters",
-                "when": {
-                  "count": {
-                    "path": "datasets.summary.heaters"
-                  },
-                  "gt": 0
-                },
-                "view": {
-                  "type": "table",
-                  "empty": "This printer reports no heater.",
-                  "columns": [
-                    {
-                      "value": "{label}",
-                      "format": "text",
-                      "title": "Heater"
-                    },
-                    {
-                      "value": "{temp}",
-                      "format": "temp",
-                      "title": "Temp"
-                    },
-                    {
-                      "value": "{targetLabel}",
-                      "format": "text",
-                      "title": "Target"
-                    }
-                  ]
-                }
-              },
-              {
-                "type": "buttons",
-                "actions": [
-                  "pause",
-                  "resume",
-                  "cancel",
-                  "files_open"
-                ],
+                "type": "upload",
+                "action": "upload_file",
+                "label": "Upload a print file",
+                "accept": ".gcode,.g,.gco",
+                "overwrite": "overwrite",
                 "when": {
                   "field": "config.control",
                   "equals": "control"
@@ -2229,183 +2867,343 @@
               {
                 "type": "notice",
                 "level": "error",
-                "text": "Emergency stop: stops the printer at once, whatever it is doing. The print is lost and Klipper needs a firmware restart before it prints again. Use it for a real danger, not for a print you may cancel.",
-                "action": "emergency_stop",
-                "actionLabel": "Emergency stop",
+                "text": "{datasets.files.notice}",
                 "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
-              },
-              {
-                "type": "editor",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                "fields": [
-                  {
-                    "name": "heading",
-                    "label": "Set a temperature",
-                    "input": "heading"
-                  },
-                  {
-                    "name": "heater",
-                    "label": "Heater",
-                    "input": "text",
-                    "required": true,
-                    "placeholder": "extruder, bed, chamber",
-                    "help": "A heater this printer reports: extruder, extruder1, bed, or the name of a heater_generic. The table above lists them."
-                  },
-                  {
-                    "name": "target",
-                    "label": "Target (°C)",
-                    "input": "number",
-                    "required": true,
-                    "placeholder": "200",
-                    "help": "0 turns the heater off. Above the heater's max_temp is refused, and so is a lower target during a print."
-                  }
-                ],
-                "submits": [
-                  {
-                    "action": "set_temperature",
-                    "label": "Set",
-                    "style": "primary",
-                    "params": {
-                      "heater": "values.heater",
-                      "target": "values.target"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "editor",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                "fields": [
-                  {
-                    "name": "heading",
-                    "label": "Preheat or turn the heaters off",
-                    "input": "heading"
-                  },
-                  {
-                    "name": "preset",
-                    "label": "Preset",
-                    "input": "select",
-                    "required": true,
-                    "options": [
-                      {
-                        "value": "pla",
-                        "label": "PLA"
-                      },
-                      {
-                        "value": "petg",
-                        "label": "PETG"
-                      },
-                      {
-                        "value": "abs",
-                        "label": "ABS"
-                      },
-                      {
-                        "value": "tpu",
-                        "label": "TPU"
-                      }
-                    ],
-                    "help": "The targets come from this widget's settings, and each one is checked against the heater's max_temp."
-                  }
-                ],
-                "submits": [
-                  {
-                    "action": "preheat",
-                    "label": "Preheat",
-                    "style": "primary",
-                    "params": {
-                      "preset": "values.preset"
-                    }
-                  },
-                  {
-                    "action": "heaters_off",
-                    "label": "Heaters off",
-                    "params": {}
-                  }
-                ]
-              },
-              {
-                "type": "buttons",
-                "actions": [
-                  "firmware_restart"
-                ],
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
-              },
-              {
-                "type": "notice",
-                "level": "info",
-                "text": "{datasets.history.notice}",
-                "when": {
-                  "field": "datasets.history.available",
+                  "field": "datasets.files.available",
                   "equals": false
                 }
               },
               {
-                "type": "view",
-                "path": "datasets.history.jobs",
+                "type": "notice",
+                "level": "warning",
+                "text": "{datasets.files.notice}",
                 "when": {
-                  "field": "datasets.history.available",
-                  "equals": true
+                  "field": "datasets.files.notice",
+                  "exists": true
+                }
+              },
+              {
+                "type": "view",
+                "path": "datasets.files.files",
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
                 },
                 "view": {
                   "type": "table",
-                  "empty": "This printer has not printed anything yet.",
+                  "empty": "This printer has no print file.",
+                  "filter": {
+                    "fields": [
+                      "path",
+                      "slicer"
+                    ],
+                    "placeholder": "Filter files"
+                  },
+                  "summary": [
+                    {
+                      "label": "files"
+                    }
+                  ],
                   "columns": [
                     {
-                      "title": "File",
-                      "value": "{file}",
+                      "title": "Name",
+                      "value": "{path}",
                       "format": "text",
-                      "sort": "file"
-                    },
-                    {
-                      "title": "Result",
-                      "value": "{statusLabel}",
-                      "format": "badge",
-                      "sort": "status",
-                      "tones": {
-                        "Completed": "success",
-                        "In progress": "warning",
-                        "Cancelled": "warning",
-                        "Interrupted": "danger",
-                        "Error": "danger"
+                      "sort": "path",
+                      "image": {
+                        "action": "thumbnail",
+                        "params": {
+                          "file": "{path}"
+                        },
+                        "when": {
+                          "field": "hasThumbnail",
+                          "equals": true
+                        }
                       }
                     },
                     {
-                      "title": "Duration",
-                      "value": "{durationLabel}",
-                      "format": "text",
-                      "sort": "durationSec"
+                      "title": "Size",
+                      "value": "{sizeBytes}",
+                      "format": "bytes",
+                      "sort": "sizeBytes"
                     },
                     {
-                      "title": "Started",
-                      "value": "{started}",
+                      "title": "Changed",
+                      "value": "{modified}",
                       "format": "ago",
-                      "sort": "startedMs",
+                      "sort": "modifiedMs",
                       "hideBelow": "sm"
+                    },
+                    {
+                      "title": "Print time",
+                      "value": "{estimatedLabel}",
+                      "format": "text",
+                      "sort": "estimatedSec",
+                      "hideBelow": "md"
                     },
                     {
                       "title": "Filament",
                       "value": "{filamentLabel}",
                       "format": "text",
                       "hideBelow": "md"
+                    },
+                    {
+                      "title": "Slicer",
+                      "value": "{slicer}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Layer",
+                      "value": "{layerLabel}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Last printed",
+                      "value": "{lastPrinted}",
+                      "format": "ago",
+                      "sort": "lastPrintedMs",
+                      "hideBelow": "lg"
                     }
                   ],
                   "defaultSort": {
-                    "column": "Started",
+                    "column": "Changed",
                     "dir": "desc"
-                  }
+                  },
+                  "rowActions": [
+                    "start",
+                    "download_file",
+                    "delete_file"
+                  ],
+                  "bulk": [
+                    "delete_file"
+                  ]
                 }
+              },
+              {
+                "type": "view",
+                "path": "datasets.files.files",
+                "when": {
+                  "field": "config.control",
+                  "notEquals": "control"
+                },
+                "view": {
+                  "type": "table",
+                  "empty": "This printer has no print file.",
+                  "filter": {
+                    "fields": [
+                      "path",
+                      "slicer"
+                    ],
+                    "placeholder": "Filter files"
+                  },
+                  "summary": [
+                    {
+                      "label": "files"
+                    }
+                  ],
+                  "columns": [
+                    {
+                      "title": "Name",
+                      "value": "{path}",
+                      "format": "text",
+                      "sort": "path",
+                      "image": {
+                        "action": "thumbnail",
+                        "params": {
+                          "file": "{path}"
+                        },
+                        "when": {
+                          "field": "hasThumbnail",
+                          "equals": true
+                        }
+                      }
+                    },
+                    {
+                      "title": "Size",
+                      "value": "{sizeBytes}",
+                      "format": "bytes",
+                      "sort": "sizeBytes"
+                    },
+                    {
+                      "title": "Changed",
+                      "value": "{modified}",
+                      "format": "ago",
+                      "sort": "modifiedMs",
+                      "hideBelow": "sm"
+                    },
+                    {
+                      "title": "Print time",
+                      "value": "{estimatedLabel}",
+                      "format": "text",
+                      "sort": "estimatedSec",
+                      "hideBelow": "md"
+                    },
+                    {
+                      "title": "Filament",
+                      "value": "{filamentLabel}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    },
+                    {
+                      "title": "Slicer",
+                      "value": "{slicer}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Layer",
+                      "value": "{layerLabel}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Last printed",
+                      "value": "{lastPrinted}",
+                      "format": "ago",
+                      "sort": "lastPrintedMs",
+                      "hideBelow": "lg"
+                    }
+                  ],
+                  "defaultSort": {
+                    "column": "Changed",
+                    "dir": "desc"
+                  },
+                  "rowActions": [
+                    "download_file"
+                  ]
+                }
+              },
+              {
+                "type": "section",
+                "title": "Recent prints",
+                "defaultOpen": false,
+                "badges": [],
+                "blocks": [
+                  {
+                    "type": "notice",
+                    "level": "info",
+                    "text": "{datasets.history.notice}",
+                    "when": {
+                      "field": "datasets.history.available",
+                      "equals": false
+                    }
+                  },
+                  {
+                    "type": "view",
+                    "path": "datasets.history.jobs",
+                    "when": {
+                      "field": "datasets.history.available",
+                      "equals": true
+                    },
+                    "view": {
+                      "type": "table",
+                      "empty": "This printer has not printed anything yet.",
+                      "columns": [
+                        {
+                          "title": "File",
+                          "value": "{file}",
+                          "format": "text",
+                          "sort": "file"
+                        },
+                        {
+                          "title": "Result",
+                          "value": "{statusLabel}",
+                          "format": "badge",
+                          "sort": "status",
+                          "tones": {
+                            "Completed": "success",
+                            "In progress": "warning",
+                            "Cancelled": "warning",
+                            "Interrupted": "danger",
+                            "Error": "danger"
+                          }
+                        },
+                        {
+                          "title": "Duration",
+                          "value": "{durationLabel}",
+                          "format": "text",
+                          "sort": "durationSec"
+                        },
+                        {
+                          "title": "Started",
+                          "value": "{started}",
+                          "format": "ago",
+                          "sort": "startedMs",
+                          "hideBelow": "sm"
+                        },
+                        {
+                          "title": "Filament",
+                          "value": "{filamentLabel}",
+                          "format": "text",
+                          "hideBelow": "md"
+                        }
+                      ],
+                      "defaultSort": {
+                        "column": "Started",
+                        "dir": "desc"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "title": "More",
+                "defaultOpen": false,
+                "badges": [],
+                "blocks": [
+                  {
+                    "type": "editor",
+                    "when": {
+                      "field": "config.control",
+                      "equals": "control"
+                    },
+                    "fields": [
+                      {
+                        "name": "heater",
+                        "label": "Heater",
+                        "input": "select",
+                        "required": true,
+                        "optionsFrom": {
+                          "path": "datasets.summary.heaters",
+                          "value": "name",
+                          "label": "label"
+                        }
+                      },
+                      {
+                        "name": "target",
+                        "label": "Target (°C)",
+                        "input": "number",
+                        "required": true,
+                        "placeholder": "200",
+                        "help": "0 turns it off. Above the heater's max_temp is refused."
+                      }
+                    ],
+                    "submits": [
+                      {
+                        "action": "set_temperature",
+                        "label": "Set",
+                        "style": "primary",
+                        "params": {
+                          "heater": "values.heater",
+                          "target": "values.target"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "buttons",
+                    "actions": [
+                      "firmware_restart"
+                    ],
+                    "when": {
+                      "field": "config.control",
+                      "equals": "control"
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -2425,7 +3223,34 @@
             "screen": "control",
             "permission": "klipper.view"
           }
-        ]
+        ],
+        "camera": {
+          "script": "camera_frames",
+          "args": {
+            "moonraker_url": "config.moonraker_url",
+            "camera_name": "config.camera_name",
+            "camera_url": "config.camera_url"
+          },
+          "permission": "klipper.camera",
+          "when": {
+            "field": "config.camera",
+            "equals": true
+          },
+          "record": {
+            "when": {
+              "field": "data.state",
+              "in": [
+                "printing",
+                "paused"
+              ]
+            },
+            "everySec": "config.camera_every_sec",
+            "keepEverySec": "config.camera_keep_every_sec",
+            "keepDays": "config.camera_keep_days",
+            "maxMb": "config.camera_max_mb"
+          },
+          "status": "summary"
+        }
       }
     }
   ]

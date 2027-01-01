@@ -41,6 +41,11 @@ const LITERAL_RE = /^[A-Za-z0-9_.:/ -]{0,100}$/;
 const STATE_KEY_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 const IPV4_RE = /^[0-9]+(\.[0-9]+){3}$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+/** A whole value that is one placeholder, `{data.camera.rotation}`: the only template a number or a flag may be. */
+const PLACEHOLDER_RE = /^\{[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\}$/;
+
+/** The path inside a whole-placeholder template, or null when the value is not one. */
+const templateOf = (value: string): string | null => (PLACEHOLDER_RE.test(value) ? value.slice(1, -1) : null);
 
 /** Level 19: package files prepended to a script's text before it runs (see script-compose.js). Level 26 keys are platform ids. */
 export type ScriptInclude = Record<string, string[]>;
@@ -1650,7 +1655,7 @@ export function validateLayout(
           let rotate: number | string | undefined;
           if (b.rotate !== undefined) {
             const value: unknown = b.rotate;
-            const template = typeof value === 'string' && FIELD_RE.test(value) && value.includes('{');
+            const template = typeof value === 'string' && templateOf(value) !== null;
             if (typeof value === 'number' ? ![0, 90, 180, 270].includes(value) : !template) {
               return fail(`${w}: "rotate" must be 0, 90, 180 or 270, or a template such as "{data.camera.rotation}"`);
             }
@@ -1659,7 +1664,7 @@ export function validateLayout(
           const flip = (name: 'flipX' | 'flipY'): Validated<boolean | string | undefined> => {
             const value = b[name];
             if (value === undefined) return { ok: true, value: undefined };
-            const template = typeof value === 'string' && FIELD_RE.test(value) && value.includes('{');
+            const template = typeof value === 'string' && templateOf(value) !== null;
             if (typeof value !== 'boolean' && !template) {
               return fail(`${w}: "${name}" must be true or false, or a template such as "{data.camera.flipHorizontal}"`);
             }

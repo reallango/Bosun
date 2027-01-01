@@ -257,7 +257,7 @@ export interface FieldSpec { label: string; value: string; format: (typeof FORMA
  * `{path}`). The browser loads it lazily through the same permission check as the action; a picture that fails to load
  * draws nothing, and no external URL is ever used.
  */
-export interface ImageRef { action: string; params: Record<string, string> }
+export interface ImageRef { action: string; params: Record<string, string>; when?: Cond }
 
 /**
  * One column of a table view. `sort` names a raw row field to sort by (the value shown may be formatted). A `badge`
@@ -1268,7 +1268,15 @@ function validateImageRef(raw: unknown, where: string, imageActions: ReadonlyMap
       params[name] = value;
     }
   }
-  return { ok: true, value: { action: action.id, params } };
+  // `when` reads the row itself, like a row action's own `when`: a picture only some rows have (a slicer thumbnail)
+  // is drawn for those rows, and nothing is requested for the others.
+  let when: Cond | undefined;
+  if (raw.when !== undefined) {
+    const c = cond(raw.when, `${where} "image.when"`);
+    if (!c.ok) return c;
+    when = c.value;
+  }
+  return { ok: true, value: { action: action.id, params, ...(when ? { when } : {}) } };
 }
 
 function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false, imageActions: ReadonlyMap<string, ActionSpec> = new Map(), uploadActions: ReadonlyMap<string, ActionSpec> = new Map()): Validated<ViewSpec> {

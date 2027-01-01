@@ -23,6 +23,8 @@ export interface WidgetConfigField {
   lookSizes?: Record<string, { min?: { w: number; h: number }; mins?: { w: number; h: number }[]; default?: { w: number; h: number } }>;
   /** Changing this setting needs this permission (declared by the package). */
   requires_permission?: string;
+  /** Settings that belong together share a heading in the settings dialog ("Camera", "Updates"). */
+  group?: string;
 }
 
 export interface WidgetDefinition {
