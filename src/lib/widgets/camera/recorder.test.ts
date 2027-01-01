@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { PictureStore } from './store';
-import { CameraRecorder, RETRY_BASE_MS, RETRY_MAX_MS, messageOf, type CameraTarget } from './recorder';
+import { CameraRecorder, RETRY_BASE_MS, RETRY_MAX_MS, messageOf, type CameraTarget, type RecorderHandlers } from './recorder';
 
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]), Buffer.from('JFIF'), Buffer.from([0, 1]), Buffer.from([0xff, 0xd9])]);
 const frame = (bytes: Buffer = JPEG) => ({ bytes, type: 'image/jpeg' });
@@ -18,8 +18,8 @@ function target(over: Partial<CameraTarget> = {}): CameraTarget {
 
 /** A fake host process: the test decides when it sends a frame or ends. */
 function fakeOpener() {
-  const opened: { key: string; target: CameraTarget; handlers: { frame: (f: { bytes: Buffer; type: string }, at?: number) => void; end: (err?: unknown) => void }; stopped: number }[] = [];
-  const open = vi.fn(async (target_: CameraTarget, key: string, handlers: any) => {
+  const opened: { key: string; target: CameraTarget; handlers: RecorderHandlers; stopped: number }[] = [];
+  const open = vi.fn(async (target_: CameraTarget, key: string, handlers: RecorderHandlers) => {
     const entry = { key, target: target_, handlers, stopped: 0 };
     opened.push(entry);
     return { stop: () => { entry.stopped += 1; } };

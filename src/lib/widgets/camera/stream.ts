@@ -12,7 +12,7 @@
  */
 import crypto from 'crypto';
 import { findAdapter } from '@/lib/os/registry';
-import { platformOrDefault, type PlatformId } from '@/lib/os/platforms';
+import type { PlatformId } from '@/lib/os/platforms';
 import { buildStreamInvocation, validateParamValues } from '@/lib/widgets/runtime/script-run';
 import { loadServer } from '@/lib/widgets/runtime/execute';
 import { openStreamSession, type StreamSession } from '@/lib/ssh/stream';
