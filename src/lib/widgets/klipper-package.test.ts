@@ -14,6 +14,7 @@ import { fitsBox, heightClassFor, sizeClassFor } from './runtime/size';
 import { sizeInPixels, toGridSize } from '@/lib/widgets/min-sizes';
 import { tileMinWidth } from './runtime/arrangement';
 import { extractMetrics } from './runtime/data';
+import { resolveScriptArgs } from './runtime/script-action';
 import { WIDGET_API_LEVEL } from './api-level';
 import { supportsPlatform } from '@/components/widgets/registry-loader';
 import type { WidgetDefinition } from '@/types/widget';
@@ -363,6 +364,8 @@ interface Live {
   hang: string[];
   /** `/printer/objects/query` answers Klipper's `configfile` object from here. */
   config: Obj;
+  /** More objects this printer reports (a `heater_generic` chamber, a filament sensor), beside the standard ones. */
+  extra: Obj;
 }
 
 interface World {
@@ -443,6 +446,7 @@ function liveStatus(live: Live): Obj {
     fan: { speed: 0.75, rpm: null },
     system_stats: { sysload: 0.42, cputime: 1.2, memavail: 524288, memtotal: 1048576 },
     configfile: { settings: live.config, save_config_pending: false },
+    ...live.extra,
   };
 }
 
@@ -450,7 +454,7 @@ function liveStatus(live: Live): Obj {
 const PRINTING_LIVE: Live = {
   printState: 'printing', filename: 'benchy.gcode', progress: 0.42, idle: 'Idle', klippy: 'ready', connected: true,
   gcode: [], files: [], history: [], targets: { extruder: 210, heater_bed: 60 }, refuse: {}, hang: [],
-  config: CONFIG_SETTINGS,
+  config: CONFIG_SETTINGS, extra: {},
 };
 
 /** The status dict of a printer printing benchy.gcode at 42 %. */
@@ -533,10 +537,16 @@ function liveOf(world: World): Live {
     printState: 'standby', filename: '', progress: 0, idle: 'Idle', klippy: 'ready', connected: true, gcode: [],
     files: DEFAULT_FILES(),
     history: DEFAULT_HISTORY(),
-    targets: { extruder: 0, heater_bed: 0 }, refuse: {}, hang: [], config: CONFIG_SETTINGS,
+    targets: { extruder: 0, heater_bed: 0 }, refuse: {}, hang: [], config: CONFIG_SETTINGS, extra: {},
   };
-  if (!world.live) world.live = base;
-  return { ...base, ...world.live } as Live;
+  if (!world.live) {
+    world.live = base;
+    return base;
+  }
+  // Materialised once, so that what a write changes stays changed for the next request.
+  const live = { ...base, ...world.live } as Live;
+  world.live = live;
+  return live;
 }
 
 /** A Moonraker that answers like an idle printer, with what a test wants changed. */
@@ -1837,6 +1847,403 @@ describe('the Klipper scripts are read-only', () => {
     expect(text).toContain('REQUEST_TIMEOUT = 4.0');
     expect(text).toContain('TOTAL_BUDGET = 10.0');
   });
+});
+
+describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
+  const manifest = validateManifest(raw);
+  if (!manifest.ok) throw new Error(manifest.error);
+  const spec = raw.widgets[0].spec as {
+    scripts: Record<string, { params: Record<string, unknown>; include: Record<string, string[]> }>;
+    actions: { id: string; permission?: string; kind?: string; params?: Record<string, unknown>; when?: unknown;
+      variants?: { script: string; args: Record<string, string> }[] }[];
+    view: { blocks: Block[] };
+    screens: Record<string, { kind: string; load: Record<string, unknown>; blocks: Block[] }>;
+    menu: { id: string; screen: string }[];
+    datasets: Record<string, { script: string; permission: string; args?: Record<string, string> }>;
+  };
+
+  /** A fake printer a test steers, closed after it. */
+  async function printer(live: Partial<Live> = {}, objects?: string[]): Promise<Fake> {
+    const one = await startFake(world({ live, ...(objects ? { objects } : {}) }));
+    fakes.push(one);
+    return one;
+  }
+
+  /** The objects a printer with a `heater_generic` chamber and a filament sensor reports. */
+  const WITH_CHAMBER = [...DEFAULT_OBJECTS, 'heater_generic chamber'];
+  const chamberStatus = { 'heater_generic chamber': { temperature: 30.1, target: 0 } };
+
+  /** The parameters the runtime hands a control script for one widget: its own address and its own control setting. */
+  const widgetParams = (url: string | null, control: string | null, more: Record<string, string> = {}) =>
+    ({ moonraker_url: url ?? '', control: control ?? '', ...more });
+
+  /** Run one control script and read the one JSON line it prints. */
+  async function run(script: string, params: Record<string, string>) {
+    const result = await runScript(script, params);
+    const stdout = result.stdout.trim();
+    const lines = stdout ? stdout.split('\n') : [];
+    const answer = lines.length
+      ? JSON.parse(lines[lines.length - 1]) as { ok: boolean; confirmed: boolean; message: string; error?: string }
+      : null;
+    return { code: result.code, stderr: result.stderr, answer, stdout: result.stdout };
+  }
+
+  /** The writes a fake printer saw: every request that is not a read. */
+  const writes = (fake: Fake) => fake.requests.filter(request => request.method !== 'GET');
+  const endpoints = (fake: Fake) => writes(fake).map(request => new URL(request.path, 'http://127.0.0.1').pathname);
+  const sentScript = (request: Req) => new URL(request.path, 'http://127.0.0.1').searchParams.get('script');
+
+  /** Every control script with parameters that would otherwise be valid, so only the setting refuses it. */
+  const everyAction: [string, Record<string, string>][] = [
+    ['start', { file: 'benchy.gcode' }],
+    ['command', { command: 'pause' }],
+    ['temperature', { heater: 'extruder', target: '200' }],
+    ['preheat', { preset: 'pla' }],
+    ['delete_file', { file: 'benchy.gcode' }],
+  ];
+
+  it('refuses every action on the server when the widget is set to status only, before it touches the printer', async () => {
+    for (const [script, params] of everyAction) {
+      for (const control of ['status', '', 'Status', 'control ', '1', 'allow']) {
+        const fake = await printer({ printState: 'standby' });
+        const { code, answer } = await run(script, widgetParams(fake.url, control, params));
+        const where = `${script} with "${control}"`;
+        expect(answer, where).not.toBeNull();
+        expect(answer!.ok, where).toBe(false);
+        expect(answer!.error, where).toMatch(/Status only/);
+        expect(code, where).toBe(1);
+        // Nothing at all reaches the printer: the refusal happens before the first read.
+        expect(fake.requests, where).toEqual([]);
+      }
+    }
+  }, 60_000);
+
+  it('refuses when the widget\'s settings are not there, and says why', async () => {
+    for (const [script, params] of everyAction) {
+      const none = await run(script, widgetParams(null, 'control', params));
+      expect(none.answer!.ok, script).toBe(false);
+      expect(none.answer!.error, script).toMatch(/needs the settings of a Klipper widget/);
+      // An address a caller could plant is not a widget setting either.
+      const bogus = await run(script, widgetParams('http://printer/../evil', 'control', params));
+      expect(bogus.answer!.ok, script).toBe(false);
+      expect(bogus.answer!.error, script).toMatch(/address/i);
+    }
+  }, 60_000);
+
+  it('takes the printer from the widget\'s settings, never from the caller', async () => {
+    const mine = await printer({ printState: 'standby' });
+    const theirs = await printer({ printState: 'standby' });
+    const action = spec.actions.find(a => a.id === 'start')!;
+    // What the runtime does with a REST or MCP call that carries an address of its own: the variant's setting wins.
+    const args = resolveScriptArgs(action.variants![0], spec.scripts.start as never, {
+      config: { moonraker_url: mine.url, control: 'control' },
+      param: { moonraker_url: theirs.url, control: 'control', file: 'benchy.gcode' },
+    }) as unknown as Record<string, string>;
+    expect(args.moonraker_url).toBe(mine.url);
+    expect(args.control).toBe('control');
+    const result = await run('start', args);
+    expect(result.answer!.ok, result.stdout).toBe(true);
+    expect(theirs.requests, 'the caller\'s printer was never asked').toEqual([]);
+    expect(endpoints(mine)).toEqual(['/printer/print/start']);
+    // And the same call with the widget set to status only refuses, whatever the caller asks for.
+    const refused = resolveScriptArgs(action.variants![0], spec.scripts.start as never, {
+      config: { moonraker_url: mine.url, control: 'status' },
+      param: { moonraker_url: theirs.url, control: 'control', file: 'benchy.gcode' },
+    }) as unknown as Record<string, string>;
+    expect(refused.control).toBe('status');
+  }, 60_000);
+
+  it('starts a listed file, and only a listed file', async () => {
+    const fake = await printer({ printState: 'standby' });
+    const ok = await run('start', widgetParams(fake.url, 'control', { file: 'parts/bracket.gcode' }));
+    expect(ok.answer, ok.stdout).toMatchObject({ ok: true, confirmed: true });
+    expect(ok.answer!.message).toContain('parts/bracket.gcode');
+    expect(endpoints(fake)).toEqual(['/printer/print/start']);
+    expect(new URL(writes(fake)[0].path, 'http://127.0.0.1').searchParams.get('filename')).toBe('parts/bracket.gcode');
+    // A read always comes first: the state, the object list and the print are read before anything is sent.
+    expect(fake.requests[0].method).toBe('GET');
+  }, 60_000);
+
+  it('refuses a file name the printer does not list, including every kind of injection', async () => {
+    const hostile = ['missing.gcode', 'benchy.gcode\nM112', 'benchy.gcode; M112', 'benchy.gcode M112',
+      'benchy.gcode"', '"benchy.gcode"', '../benchy.gcode', 'parts/../../benchy.gcode', '/gcodes/benchy.gcode',
+      'GCodes/benchy.gcode', 'benchy.gcode%00', 'PRINT_START', 'benchy.gcode\r\nM112'];
+    for (const file of hostile) {
+      const fake = await printer({ printState: 'standby' });
+      const { answer } = await run('start', widgetParams(fake.url, 'control', { file }));
+      expect(answer!.ok, file).toBe(false);
+      expect(answer!.error, file).toMatch(/not one of the files Moonraker lists/);
+      expect(writes(fake), file).toEqual([]);
+    }
+  }, 60_000);
+
+  it('accepts the names a printer really holds: spaces, #, %, ? and unicode', async () => {
+    const names = ['my part.gcode', 'a#b.gcode', '50%.gcode', 'why?.gcode', 'pr\u00e4zise \u00fcbung.gcode',
+      'parts/with space/bracket.gcode'];
+    for (const name of names) {
+      const fake = await printer({ printState: 'standby', files: [fileEntry(name)] });
+      const { answer } = await run('start', widgetParams(fake.url, 'control', { file: name }));
+      expect(answer!.ok, `${name}: ${answer && answer.error}`).toBe(true);
+      expect(new URL(writes(fake)[0].path, 'http://127.0.0.1').searchParams.get('filename'), name).toBe(name);
+    }
+  }, 60_000);
+
+  it('refuses to start when the printer is not in a state a print can start from', async () => {
+    const cases: [Partial<Live>, RegExp][] = [
+      [{ printState: 'printing', filename: 'benchy.gcode' }, /already printing/],
+      [{ printState: 'paused', filename: 'benchy.gcode' }, /already paused/],
+      [{ printState: 'standby', idle: 'Printing' }, /running commands/],
+      [{ printState: 'error' }, /does not start a print from/],
+      [{ klippy: 'shutdown' }, /Klipper is not ready/],
+      [{ klippy: 'startup' }, /Klipper is not ready/],
+      [{ connected: false }, /Klipper is not connected/],
+    ];
+    for (const [live, expected] of cases) {
+      const fake = await printer({ printState: 'standby', ...live });
+      const { answer } = await run('start', widgetParams(fake.url, 'control', { file: 'benchy.gcode' }));
+      expect(answer!.ok, JSON.stringify(live)).toBe(false);
+      expect(answer!.error, JSON.stringify(live)).toMatch(expected);
+      expect(writes(fake), JSON.stringify(live)).toEqual([]);
+    }
+  }, 60_000);
+
+  it('refuses to start when an enabled filament sensor reports no filament', async () => {
+    const objects = [...DEFAULT_OBJECTS, 'filament_switch_sensor runout'];
+    const out = await startFake(world({ objects, live: { printState: 'standby', connected: true,
+      extra: { 'filament_switch_sensor runout': { filament_detected: false, enabled: true } } } }));
+    fakes.push(out);
+    const { answer } = await run('start', widgetParams(out.url, 'control', { file: 'benchy.gcode' }));
+    expect(answer!.ok).toBe(false);
+    expect(answer!.error).toMatch(/filament sensor reports no filament \(Runout\)/);
+    expect(writes(out)).toEqual([]);
+    // The same sensor turned off does not block a print.
+    const off = await startFake(world({ objects, live: { printState: 'standby', connected: true,
+      extra: { 'filament_switch_sensor runout': { filament_detected: false, enabled: false } } } }));
+    fakes.push(off);
+    const allowed = await run('start', widgetParams(off.url, 'control', { file: 'benchy.gcode' }));
+    expect(allowed.answer!.ok, allowed.stdout).toBe(true);
+  }, 60_000);
+
+  it('pauses, resumes and cancels only the state each fits, one request each', async () => {
+    const cases: [string, Partial<Live>, string | null, RegExp][] = [
+      ['pause', { printState: 'printing' }, '/printer/print/pause', /Paused benchy\.gcode/],
+      ['pause', { printState: 'paused' }, null, /not printing/],
+      ['pause', { printState: 'standby' }, null, /not printing/],
+      ['resume', { printState: 'paused' }, '/printer/print/resume', /Resumed benchy\.gcode/],
+      ['resume', { printState: 'printing' }, null, /not paused/],
+      ['cancel', { printState: 'printing' }, '/printer/print/cancel', /Cancelled benchy\.gcode/],
+      ['cancel', { printState: 'paused' }, '/printer/print/cancel', /Cancelled/],
+      ['cancel', { printState: 'standby' }, null, /Nothing is printing/],
+      ['cancel', { printState: 'cancelled' }, null, /Nothing is printing/],
+    ];
+    for (const [command, live, endpoint, expected] of cases) {
+      const fake = await printer({ printState: 'printing', filename: 'benchy.gcode', ...live });
+      const { answer } = await run('command', widgetParams(fake.url, 'control', { command }));
+      const where = `${command} in ${live.printState}`;
+      if (endpoint) {
+        expect(answer!.ok, where).toBe(true);
+        expect(answer!.message, where).toMatch(expected);
+        expect(endpoints(fake), where).toEqual([endpoint]);
+      } else {
+        expect(answer!.ok, where).toBe(false);
+        expect(answer!.error, where).toMatch(expected);
+        expect(writes(fake), where).toEqual([]);
+      }
+      // The printer was read before anything was sent.
+      expect(fake.requests[0].method, where).toBe('GET');
+    }
+  }, 60_000);
+
+  it('stops the printer at once, whatever it is doing, and polls for the shutdown', async () => {
+    const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
+    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'emergency_stop' }));
+    expect(answer, fake.requests.map(request => request.path).join(' ')).toMatchObject({ ok: true, confirmed: true });
+    expect(answer!.message).toMatch(/Klipper is now in shutdown/);
+    expect(answer!.message).toMatch(/needs a firmware restart/);
+    expect(endpoints(fake)).toEqual(['/printer/emergency_stop']);
+    // Not one G-code line: the printer's own emergency stop endpoint does it.
+    expect(fake.requests.some(request => request.path.includes('/printer/gcode'))).toBe(false);
+    // A printer already shut down takes one too: it is the button a person presses when everything else is wrong.
+    const down = await printer({ klippy: 'shutdown', printState: 'error' });
+    const again = await run('command', widgetParams(down.url, 'control', { command: 'emergency_stop' }));
+    expect(again.answer!.ok).toBe(true);
+    expect(endpoints(down)).toEqual(['/printer/emergency_stop']);
+  }, 60_000);
+
+  it('restarts the firmware only when a print would not be thrown away', async () => {
+    const idle = await printer({ printState: 'standby' });
+    const ok = await run('command', widgetParams(idle.url, 'control', { command: 'firmware_restart' }));
+    expect(ok.answer!.ok, ok.stdout).toBe(true);
+    expect(endpoints(idle)).toEqual(['/printer/firmware_restart']);
+    const shutdown = await printer({ klippy: 'shutdown', printState: 'error' });
+    const again = await run('command', widgetParams(shutdown.url, 'control', { command: 'firmware_restart' }));
+    expect(again.answer!.ok, again.stdout).toBe(true);
+    for (const live of [{ printState: 'printing' }, { printState: 'paused' },
+      { printState: 'standby', idle: 'Printing' }, { klippy: 'startup' }]) {
+      const fake = await printer({ printState: 'standby', ...live });
+      const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'firmware_restart' }));
+      expect(answer!.ok, JSON.stringify(live)).toBe(false);
+      expect(writes(fake), JSON.stringify(live)).toEqual([]);
+    }
+  }, 60_000);
+
+  it('sends one fixed G-code line for a temperature, and nothing a caller wrote', async () => {
+    const fake = await printer({ printState: 'standby', targets: { extruder: 0, heater_bed: 0 } });
+    const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target: '200' }));
+    expect(answer, answer && answer.error).toMatchObject({ ok: true, confirmed: true });
+    expect(endpoints(fake)).toEqual(['/printer/gcode/script']);
+    expect(sentScript(writes(fake)[0])).toBe('SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200');
+    expect(fake.requests.some(request => request.path.includes('configfile=settings'))).toBe(true);
+    // Every heater the printer reports can be set, by the name the widget shows it.
+    const bed = await printer({ printState: 'standby' });
+    const bedAnswer = await run('temperature', widgetParams(bed.url, 'control', { heater: 'bed', target: '60' }));
+    expect(bedAnswer.answer!.ok, bedAnswer.stdout).toBe(true);
+    expect(sentScript(writes(bed)[0])).toBe('SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=60');
+  }, 60_000);
+
+  it('refuses a temperature a caller writes into the heater name, the number or a macro name', async () => {
+    const heaters = ['extruder\nM112', 'extruder; M112', 'extruder M112', 'PRINT_START', 'extruder"', 'heater_bed;',
+      'M104 S300', 'G28', '/extruder', '../extruder', 'heater_generic chamber; M112'];
+    for (const heater of heaters) {
+      const fake = await printer({ printState: 'standby' });
+      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater, target: '200' }));
+      expect(answer!.ok, heater).toBe(false);
+      expect(writes(fake), heater).toEqual([]);
+    }
+    // The number is a number: text, a second command and an out-of-range target are refused before anything is sent.
+    for (const target of ['abc', '200; M112', '200 M104 S300', '-5', '1000', '1e9', '200\nM112']) {
+      const fake = await printer({ printState: 'standby' });
+      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target }));
+      expect(answer!.ok, target).toBe(false);
+      expect(writes(fake), target).toEqual([]);
+    }
+  }, 60_000);
+
+  it('never heats above the heater\'s own max_temp, and never cools during a print', async () => {
+    const above = await printer({ printState: 'standby' });
+    const hot = await run('temperature', widgetParams(above.url, 'control', { heater: 'extruder', target: '301' }));
+    expect(hot.answer!.ok).toBe(false);
+    expect(hot.answer!.error).toMatch(/not allowed above 300 \u00b0C/);
+    expect(writes(above)).toEqual([]);
+    const chamber = await printer({ printState: 'standby', extra: chamberStatus }, WITH_CHAMBER);
+    const tooHot = await run('temperature', widgetParams(chamber.url, 'control', { heater: 'chamber', target: '80' }));
+    expect(tooHot.answer!.error).toMatch(/not allowed above 70 \u00b0C/);
+    // During a print: raising is fine, lowering and turning off are not.
+    const printing = await printer({ printState: 'printing', filename: 'benchy.gcode',
+      targets: { extruder: 210, heater_bed: 60 } });
+    const up = await run('temperature', widgetParams(printing.url, 'control', { heater: 'extruder', target: '220' }));
+    expect(up.answer!.ok, up.stdout).toBe(true);
+    for (const target of ['200', '0']) {
+      const fake = await printer({ printState: 'printing', filename: 'benchy.gcode',
+        targets: { extruder: 210, heater_bed: 60 } });
+      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target }));
+      expect(answer!.ok, target).toBe(false);
+      expect(answer!.error, target).toMatch(/does not lower or turn off a heater during a print/);
+      expect(writes(fake), target).toEqual([]);
+    }
+  }, 60_000);
+
+  it('turns every heater off, but never during a print', async () => {
+    const fake = await printer({ printState: 'standby', targets: { extruder: 200, heater_bed: 60 } });
+    const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: '', target: '0' }));
+    expect(answer, answer && answer.error).toMatchObject({ ok: true });
+    expect(answer!.message).toMatch(/Heaters off: Nozzle, Bed/);
+    expect(writes(fake).map(sentScript)).toEqual(['SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0',
+      'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=0']);
+    const printing = await printer({ printState: 'printing', filename: 'benchy.gcode' });
+    const refused = await run('temperature', widgetParams(printing.url, 'control', { heater: '', target: '0' }));
+    expect(refused.answer!.ok).toBe(false);
+    expect(refused.answer!.error).toMatch(/turning them off would end it/);
+    expect(writes(printing)).toEqual([]);
+  }, 60_000);
+
+  it('preheats from the widget\'s own presets, and refuses a preset it does not have', async () => {
+    const fake = await printer({ printState: 'standby', targets: { extruder: 0, heater_bed: 0 } });
+    const { answer } = await run('preheat', widgetParams(fake.url, 'control',
+      { preset: 'petg', petg_nozzle: '235', petg_bed: '80' }));
+    expect(answer, answer && answer.error).toMatchObject({ ok: true });
+    expect(writes(fake).map(sentScript)).toEqual(['SET_HEATER_TEMPERATURE HEATER=extruder TARGET=235',
+      'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=80']);
+    for (const preset of ['nylon', '../pla', 'PLA', 'pla; M112']) {
+      const none = await printer({ printState: 'standby' });
+      const refused = await run('preheat', widgetParams(none.url, 'control', { preset }));
+      expect(refused.answer!.ok, preset).toBe(false);
+      expect(writes(none), preset).toEqual([]);
+    }
+    // A preset whose target is above the heater's own limit is refused before the first line.
+    const hot = await printer({ printState: 'standby' });
+    const tooHot = await run('preheat', widgetParams(hot.url, 'control',
+      { preset: 'abs', abs_nozzle: '320', abs_bed: '100' }));
+    expect(tooHot.answer!.ok).toBe(false);
+    expect(tooHot.answer!.error).toMatch(/not allowed above 300 \u00b0C/);
+    expect(writes(hot)).toEqual([]);
+  }, 60_000);
+
+  it('deletes only a file the printer lists, and never the print that is running', async () => {
+    const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
+    const running = await run('delete_file', widgetParams(fake.url, 'control', { file: 'benchy.gcode' }));
+    expect(running.answer!.ok).toBe(false);
+    expect(running.answer!.error).toMatch(/is the print that is printing/);
+    expect(writes(fake)).toEqual([]);
+    const other = await run('delete_file', widgetParams(fake.url, 'control', { file: 'parts/bracket.gcode' }));
+    expect(other.answer, other.stdout).toMatchObject({ ok: true });
+    expect(endpoints(fake)).toEqual(['/server/files/gcodes/parts/bracket.gcode']);
+    expect(writes(fake)[0].method).toBe('DELETE');
+    for (const file of ['missing.gcode', '../printer.cfg', 'parts/../../benchy.gcode']) {
+      const none = await printer({ printState: 'standby' });
+      const refused = await run('delete_file', widgetParams(none.url, 'control', { file }));
+      expect(refused.answer!.ok, file).toBe(false);
+      expect(writes(none), file).toEqual([]);
+    }
+  }, 60_000);
+
+  it('reports a refused write with the printer\'s own sentence, and sends nothing twice', async () => {
+    const fake = await printer({ printState: 'printing', refuse: {
+      '/printer/print/pause': { status: 400, message: 'Cannot pause, the printer is not printing' },
+    } });
+    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    expect(answer!.ok).toBe(false);
+    expect(answer!.error).toContain('Cannot pause, the printer is not printing');
+    expect(endpoints(fake)).toEqual(['/printer/print/pause']);
+  }, 60_000);
+
+  it('says "sent, but not confirmed" when the printer never reports the state, and never sends it again', async () => {
+    // The pause arrives but its answer is lost: the print does pause, so the poll sees it and Bosun says what it saw.
+    const lost = await printer({ printState: 'printing', filename: 'benchy.gcode', hang: ['/printer/print/pause'] });
+    const stopped = await run('command', widgetParams(lost.url, 'control', { command: 'pause' }));
+    expect(endpoints(lost), 'one request only').toEqual(['/printer/print/pause']);
+    expect(stopped.answer!.ok, stopped.stdout).toBe(false);
+    expect(stopped.answer!.error).toMatch(/did not answer in time/);
+    expect(stopped.answer!.error).toMatch(/did not send it a second time/);
+  }, 60_000);
+
+  it('reads the printer before every action and never sends a request it was not asked to', async () => {
+    const allowed = new Set(['GET:/server/info', 'GET:/printer/info', 'GET:/printer/objects/list',
+      'GET:/printer/objects/query', 'GET:/server/files/list', 'POST:/printer/print/pause']);
+    const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
+    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    expect(answer!.ok, answer!.message).toBe(true);
+    for (const request of fake.requests) {
+      const pathname = new URL(request.path, 'http://127.0.0.1').pathname;
+      expect(allowed, `${request.method} ${pathname}`).toContain(`${request.method}:${pathname}`);
+    }
+  }, 60_000);
+
+  it('keeps redirects, proxies and oversized answers out of the way of a write', async () => {
+    const text = composed('command');
+    expect(text).toContain('ProxyHandler({})');
+    expect(text).toContain('HTTPRedirectHandler');
+    expect(text).toContain('MAX_ANSWER_BYTES = 1024 * 1024');
+    expect(text).toContain('REQUEST_TIMEOUT = 4.0');
+    // The control program never follows an answer to another address.
+    const fake = await startFake(world({ live: { printState: 'printing', filename: 'benchy.gcode' },
+      over: { '/printer/objects/query': { status: 302, location: 'http://127.0.0.1:1/elsewhere' } } }));
+    fakes.push(fake);
+    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    expect(answer!.ok).toBe(false);
+    expect(answer!.error).toMatch(/redirect/i);
+    expect(writes(fake)).toEqual([]);
+  }, 60_000);
 });
 
 describe.skipIf(!hasSh || !hasPython)('the Klipper busy guard', () => {

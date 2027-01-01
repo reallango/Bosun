@@ -138,10 +138,12 @@ def gate():
     """The widget's `control` setting, decided on the server: the address, whether this widget may command its printer,
     and the plain sentence to print when it may not. A missing widget, an unreadable setting or anything other than
     "control" is refused: this fails closed."""
-    params = {name: os.environ.get("BOSUN_PARAM_" + name) for name in
-              ("moonraker_url", "control", "file", "heater", "target", "preset", "command")}
+    params = {key[len("BOSUN_PARAM_"):]: value for key, value in os.environ.items()
+              if key.startswith("BOSUN_PARAM_")}
     url = (params["moonraker_url"] or "").strip()
-    control = (params["control"] or "").strip()
+    # Exact, without trimming: anything but the one value the setting may hold refuses, so a hand-written or mangled
+    # setting can never be read as permission.
+    control = params["control"] or ""
     if not url:
         return params, "", "", CONTROL_NOTICES["no_widget"]
     if not URL_RE.match(url):
@@ -190,7 +192,11 @@ def read_printer(opener, url, deadline, want_config=False):
     if "print_stats" not in objects:
         return {"ok": False, "say": CONTROL_NOTICES["unknown_state"]}
     query = "/printer/objects/query?" + "&".join(urllib.parse.quote(name, safe="") for name in objects)
-    if want_config and "configfile" not in objects:
+    if want_config:
+        # Klipper's own configuration is only read for the heaters' max_temp: it is large, so nothing else asks for it.
+        if "configfile" not in names:
+            return {"ok": False, "say": ("This printer does not report its configuration (the `configfile` object), so "
+                                         "Bosun cannot read a heater's max_temp and sends nothing.")}
         query += "&configfile=settings"
     try:
         answered = result_of(get_json(opener, url, query, deadline))
@@ -228,7 +234,7 @@ def read_printer(opener, url, deadline, want_config=False):
 def actions_objects(names):
     """The objects an action reads: the print, the heaters, the filament sensors and the macro state."""
     chosen = [name for name in ("webhooks", "print_stats", "idle_timeout", "virtual_sdcard", "display_status",
-                                "heater_bed", "configfile") if name in names]
+                                "heater_bed") if name in names]
     extruders = [name for name in names if EXTRUDER_RE.match(name)]
     extruders.sort(key=lambda name: int(EXTRUDER_RE.match(name).group(1) or -1))
     chosen.extend(extruders)
