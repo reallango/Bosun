@@ -327,7 +327,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper camera script', () => {
       const invocation = buildStreamInvocation('linux', composed('camera_frames'), {
         moonraker_url: moon.url, interval_ms: '0', count: '0',
       }, { jobId: crypto.randomUUID(), account: 'shell', stopWhenInputEnds: true });
-      const child = spawn('sh', ['-c', invocation.command], { env: process.env });
+      const child = spawn('sh', ['-c', invocation.command], { env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
       const started = Date.now();
       onStart(child);
       const kill = setTimeout(() => child.kill('SIGKILL'), 20000);
@@ -335,12 +335,12 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper camera script', () => {
     });
 
     // The channel is gone: the next write fails, and the script ends by itself.
-    const closed = await start(child => child.stdout.once('data', () => child.stdout.destroy()));
+    const closed = await start(child => child.stdout!.once('data', () => child.stdout!.destroy()));
     expect(closed.ms).toBeLessThan(10000);
     expect(closed.code).toBe(0);
 
     // A SIGTERM (Bosun stopping the stream) ends it at once as well.
-    const term = await start(child => child.stdout.once('data', () => child.kill('SIGTERM')));
+    const term = await start(child => child.stdout!.once('data', () => child.kill('SIGTERM')));
     expect(term.ms).toBeLessThan(10000);
   }, 60000);
 
@@ -411,6 +411,7 @@ describe('the Klipper camera in the package', () => {
     settings?: never;
     screens: Record<string, { kind: string; load?: Obj; blocks: Obj[] }>;
     looks: { default: string; options: { id: string; label: string }[] };
+    scripts: Record<string, Obj>;
     view: { blocks: Obj[] };
     datasets: Record<string, Obj>;
     actions: { id: string; when?: unknown }[];

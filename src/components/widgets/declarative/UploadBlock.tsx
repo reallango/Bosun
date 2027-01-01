@@ -50,10 +50,12 @@ export function UploadBlock({ block, ctx, ui }: { block: UploadBlockSpec; ctx: V
 
   /** The query string of one attempt: the block's own parameters, the file's name, the choices and `overwrite`. */
   const query = (file: File, replace: boolean, confirm: boolean): Record<string, unknown> => {
-    const out: Record<string, unknown> = { name: file.name };
+    const out: Record<string, unknown> = {};
     for (const [name, template] of Object.entries(block.params ?? {})) out[name] = paramValue(template);
     for (const name of block.choices ?? []) out[name] = checked[name] === true;
     if (block.overwrite) out[block.overwrite] = replace;
+    // The file's own name fills the action's `name` parameter, after everything else: a block never chooses it.
+    out.name = file.name;
     if (confirm) out.confirm = '1';
     return out;
   };
