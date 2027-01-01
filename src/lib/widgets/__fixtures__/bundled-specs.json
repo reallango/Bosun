@@ -21065,7 +21065,7 @@
       }
     }
   ],
-  "updates": [
+  "updates":   [
     {
       "type": "os_update_check",
       "spec": {
@@ -21090,6 +21090,15 @@
               "text": "Could not check for updates: {data.error}",
               "when": {
                 "field": "data.error",
+                "exists": true
+              }
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "{data.refreshError}",
+              "when": {
+                "field": "data.refreshError",
                 "exists": true
               }
             },
@@ -21285,6 +21294,15 @@
             },
             {
               "type": "notice",
+              "level": "info",
+              "text": "{data.listAgeNote}",
+              "when": {
+                "field": "data.listAgeNote",
+                "exists": true
+              }
+            },
+            {
+              "type": "notice",
               "level": "warning",
               "text": "Restart required to finish Unraid {data.latestVersion}.",
               "when": {
@@ -21410,8 +21428,10 @@
             "timeoutSec": 30,
             "variants": [
               {
-                "script": "check",
-                "args": {}
+                "script": "check_refresh",
+                "args": {
+                  "refresh": "literal:true"
+                }
               }
             ],
             "job": true,
@@ -21459,7 +21479,7 @@
             },
             "confirm": {
               "title": "Install OS updates?",
-              "text": "This installs {data.updatesAvailable} updates on {server.name}. On Linux it uses sudo and on FreeBSD sudo or doas (packages only, not the base system), and the host may need a restart afterwards. On Windows it runs in the background on the host and is never restarted automatically. This action is logged.",
+              "text": "This installs up to {data.updatesAvailable} updates on {server.name}. Linux refreshes the package list first, so the number installed can differ. On Linux it uses sudo; on FreeBSD sudo or doas (packages only, not the base system). The host may need a restart afterwards. On Windows it runs in the background and is never restarted automatically. This action is logged.",
               "destructive": true
             },
             "result": "toast",
@@ -21589,6 +21609,19 @@
             "linux": "scripts/check.sh",
             "windows": "scripts/check.ps1",
             "params": {}
+          },
+          "check_refresh": {
+            "as": "service",
+            "timeoutSec": 600,
+            "linux": "scripts/check.sh",
+            "windows": "scripts/check.ps1",
+            "params": {
+              "refresh": {
+                "type": "boolean",
+                "description": "Refresh the package list before listing the updates (Linux; only Check for updates asks for it)",
+                "default": true
+              }
+            }
           },
           "install": {
             "as": "service",
