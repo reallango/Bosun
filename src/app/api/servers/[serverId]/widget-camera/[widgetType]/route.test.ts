@@ -201,18 +201,54 @@ describe('the newest picture route', () => {
     expect(h.taken).toHaveLength(0);
   });
 
+  it('answers 404 NO_PICTURE instead of starting a script when it has none', async () => {
+    const res = await latest(url('latest'), params());
+    expect(res.status).toBe(404);
+    expect((await res.json()).error.code).toBe('NO_PICTURE');
+    // Polling the newest picture must never cost the host a process.
+    expect(h.taken).toHaveLength(0);
+    expect(h.audits).toHaveLength(0);
+  });
+
+  it('writes no audit entry for a picture it already had', async () => {
+    h.latest = { bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), type: 'image/jpeg', at: 1_700_000_000_000 };
+    await latest(url('latest'), params());
+    // Reading a file is not an event worth an audit line every five seconds.
+    expect(h.audits).toHaveLength(0);
+  });
+
+  it('answers 304 with the picture it already has when the page sends its ETag back', async () => {
+    h.latest = { bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), type: 'image/jpeg', at: 1_700_000_000_000 };
+    const first = await latest(url('latest'), params());
+    const etag = first.headers.get('ETag');
+    expect(etag).toBe('"1700000000000-4"');
+    const again = new NextRequest('http://localhost/api/servers/s1/widget-camera/webcam/latest', { headers: { 'If-None-Match': etag as string } });
+    const second = await latest(again, params());
+    expect(second.status).toBe(304);
+    expect(second.body).toBeNull();
+    expect(second.headers.get('ETag')).toBe(etag);
+    // A different picture is a different ETag, so the page gets the bytes.
+    h.latest = { bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), type: 'image/jpeg', at: 1_700_000_060_000 };
+    const third = await latest(again, params());
+    expect(third.status).toBe(200);
+  });
+
   it('takes a fresh picture on ?fresh=1 and says it did', async () => {
     h.latest = { bytes: Buffer.from([0xff, 0xd8]), type: 'image/jpeg', at: 1 };
     const res = await latest(url('latest?fresh=1'), params());
     expect(res.status).toBe(200);
     expect(h.taken).toHaveLength(1);
     expect(res.headers.get('X-Bosun-Camera-Fresh')).toBe('1');
+    // One entry per picture taken: this is the case that runs a script on the host.
+    expect(h.audits).toHaveLength(1);
+    expect(JSON.parse(h.audits[0].details)).toMatchObject({ widget: 'webcam', widget_id: 'w1', mode: 'fresh' });
   });
 
   it('rate limits a fresh picture', async () => {
     h.rateAllowed = false;
     const res = await latest(url('latest?fresh=1'), params());
     expect(res.status).toBe(429);
+    expect(res.headers.get('Retry-After')).toBe('30');
     expect(h.taken).toHaveLength(0);
   });
 

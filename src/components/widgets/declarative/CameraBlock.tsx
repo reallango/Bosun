@@ -1,24 +1,33 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff } from 'lucide-react';
+import { Camera, CameraOff, RefreshCw } from 'lucide-react';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
+import { FrameReader } from '@/lib/widgets/camera/frame-reader';
 
 /**
  * A widget's camera (level 36): `live` shows the stream, `latest` the newest kept or recorded picture, and `history` adds
  * a strip of the kept pictures with their times.
  *
- * The live stream is an `img` fed by `multipart/x-mixed-replace`: the browser replaces the picture as parts arrive, so no
- * script and no WebSocket are needed. A connection lasts fifteen minutes on the server, so the page reconnects by itself
- * every fourteen — only while it is visible, because a hidden tab stops the stream instead of holding a host process.
+ * Both views read their bytes with `fetch` and show them from an object URL. A `<img src>` cannot take a multipart
+ * stream any more, and it cannot tell a refusal (a 403, a switched-off camera, too many viewers) from a broken picture;
+ * reading the response lets the view say what happened and keep the last picture while the next connection opens.
+ *
+ * Nothing here touches the host on its own: the newest picture is served from Bosun's own disk, and a new one is only
+ * taken when someone presses the button.
  */
 interface KeptPicture { id: string; at: number; size: number }
 
-const RECONNECT_MS = 14 * 60 * 1000;
 const LATEST_REFRESH_MS = 5000;
 const HISTORY_REFRESH_MS = 30_000;
 const HISTORY_STRIP = 24;
+/** A live stream with no frame for this long is shown as stale instead of pretending it is live. */
+const STALE_AFTER_MS = 15_000;
+const RETRY_BASE_MS = 1000;
+const RETRY_MAX_MS = 30_000;
+/** After this many failed connections with no frame at all, the view says why instead of looking broken. */
+const FAILURES_BEFORE_NOTE = 3;
 
 /** One camera URL: the widget instance whose settings apply, plus whatever the endpoint needs (a time, a picture id). */
 function cameraUrl(serverId: string, widgetType: string, widgetId: string | undefined, suffix: string, extra: Record<string, string> = {}): string {
@@ -33,113 +42,246 @@ function clockOf(at: number): string {
   return new Date(at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
 }
 
+/** What an answer that carried no picture means, in one sentence a person can act on. */
+function refusal(status: number): string {
+  if (status === 403) return 'You do not have permission to see this camera.';
+  if (status === 404) return 'This widget offers no camera, or it is no longer here.';
+  if (status === 409) return 'The camera of this widget is switched off.';
+  if (status === 429) return 'Too many people are watching this camera right now; try again in a moment.';
+  if (status === 422) return 'This widget needs a newer Bosun.';
+  if (status === 504 || status === 502) return 'The camera did not answer.';
+  return 'The camera could not be reached.';
+}
+
 /** Nothing to show yet, one sentence and not an error dialog: a camera that is off is a normal thing. */
-function CameraNote({ text }: { text: string }) {
+function CameraNote({ text, tone = 'quiet' }: { text: string; tone?: 'quiet' | 'bad' }) {
   return (
-    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    <div className={`flex items-center gap-1.5 text-xs ${tone === 'bad' ? 'text-destructive' : 'text-muted-foreground'}`}>
       <CameraOff className="size-3.5 shrink-0" aria-hidden />
       <span>{text}</span>
     </div>
   );
 }
 
-function LiveView({ src }: { src: string }) {
+/** Whether the page is visible: a hidden tab must not hold a host process open. */
+function useVisible(): boolean {
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible');
-  const [attempt, setAttempt] = useState(0);
-  const [broken, setBroken] = useState(false);
-  const failures = useRef(0);
-
-  // A hidden tab stops the stream: the host process is shared by every viewer, so an unseen one must not hold it.
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const onVisibility = () => setVisible(document.visibilityState === 'visible');
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
+  return visible;
+}
 
-  // The server ends a live connection after fifteen minutes: reconnect before that, and only while visible.
-  useEffect(() => {
-    if (!visible || broken) return;
-    const timer = setTimeout(() => setAttempt(n => n + 1), RECONNECT_MS);
-    return () => clearTimeout(timer);
-  }, [visible, broken, attempt]);
+function LiveView({ src }: { src: string }) {
+  const visible = useVisible();
+  const [attempt, setAttempt] = useState(0);
+  const [picture, setPicture] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [noFrameYet, setNoFrameYet] = useState(false);
+  const [stale, setStale] = useState(false);
+  const failures = useRef(0);
+  const lastFrameAt = useRef(0);
+  const shown = useRef<string | null>(null);
 
-  // Coming back to the tab starts a fresh picture at once instead of showing what was there before.
-  const wasVisible = useRef(visible);
+  // The object URL of the picture on screen is ours: it is revoked when a newer one replaces it, and on the way out.
+  const show = useCallback((next: string) => {
+    if (shown.current) URL.revokeObjectURL(shown.current);
+    shown.current = next;
+    lastFrameAt.current = Date.now();
+    failures.current = 0;
+    setPicture(next);
+    setNoFrameYet(false);
+    setStale(false);
+  }, []);
+  useEffect(() => () => { if (shown.current) URL.revokeObjectURL(shown.current); shown.current = null; }, []);
+
+  // One connection: read the frames, show each as it arrives, and reconnect with a growing pause when it ends.
   useEffect(() => {
-    if (visible && !wasVisible.current) setAttempt(n => n + 1);
-    wasVisible.current = visible;
-  }, [visible]);
+    if (!visible) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const retry = () => {
+      failures.current += 1;
+      if (!shown.current && failures.current >= FAILURES_BEFORE_NOTE) setNoFrameYet(true);
+      const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.min(failures.current - 1, 5));
+      timer = setTimeout(() => setAttempt(n => n + 1), wait);
+    };
+    void (async () => {
+      try {
+        const res = await fetchWithAuth(src, { signal: controller.signal, cache: 'no-store' });
+        if (!res.ok) { setProblem(refusal(res.status)); retry(); return; }
+        setProblem(null);
+        const reader = res.body?.getReader();
+        if (!reader) { retry(); return; }
+        const frames = new FrameReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value || !value.length) continue;
+          for (const frame of frames.push(value)) show(URL.createObjectURL(new Blob([new Uint8Array(frame.bytes)], { type: frame.type })));
+        }
+        // The server ends a connection after fifteen minutes: open the next one.
+        retry();
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setProblem(err instanceof Error ? err.message : 'The live view stopped.');
+        retry();
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [src, attempt, visible, show]);
+
+  // A stream that has gone quiet says so instead of looking live.
+  useEffect(() => {
+    if (!picture) return;
+    const timer = setInterval(() => setStale(Date.now() - lastFrameAt.current > STALE_AFTER_MS), 1000);
+    return () => clearInterval(timer);
+  }, [picture]);
 
   if (!visible) return <CameraNote text="The live view is paused while this tab is hidden." />;
-  if (broken) return <CameraNote text="The live view could not be opened. The camera may be switched off, or you may not have permission to see it." />;
   return (
-    <div className="overflow-hidden rounded border border-border bg-black">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        key={`${src}#${attempt}`}
-        src={src}
-        alt="Live picture of the camera"
-        className="max-h-[420px] w-full object-contain"
-        onLoad={() => { failures.current = 0; }}
-        onError={() => {
-          // One failure is a reconnect; a camera that keeps failing is off, and a retry loop would only cost host time.
-          failures.current += 1;
-          if (failures.current >= 3) setBroken(true);
-        }}
-      />
+    <div className="space-y-1">
+      {picture && (
+        <div className="relative overflow-hidden rounded border border-border bg-black">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={picture} alt="Live picture of the camera" className="max-h-[420px] w-full object-contain" />
+          {stale && (
+            <div className="absolute inset-x-0 bottom-0 bg-black/70 px-2 py-1 text-center text-xs text-white">
+              No new picture for a while: the camera may have stopped.
+            </div>
+          )}
+        </div>
+      )}
+      {!picture && !problem && !noFrameYet && <CameraNote text="Connecting to the camera…" />}
+      {!picture && noFrameYet && <CameraNote tone="bad" text="No live picture yet. Bosun takes one only while the camera is recording, and retries on its own." />}
+      {problem && <CameraNote tone="bad" text={problem} />}
     </div>
   );
 }
 
 function LatestView({ url, history }: { url: (suffix: string, extra?: Record<string, string>) => string; history: boolean }) {
-  const [tick, setTick] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const visible = useVisible();
+  const [shot, setShot] = useState<{ url: string; at: number } | null>(null);
+  const [none, setNone] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const etag = useRef<string | null>(null);
+  const shown = useRef<string | null>(null);
   const [kept, setKept] = useState<KeptPicture[] | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [historyNote, setHistoryNote] = useState<string | null>(null);
 
+  const load = useCallback(async () => {
+    try {
+      const res = await fetchWithAuth(url('/latest'), {
+        cache: 'no-store',
+        headers: etag.current ? { 'If-None-Match': etag.current } : undefined,
+      });
+      if (res.status === 304) { setNone(false); return; }
+      if (res.status === 404) {
+        setNone(true);
+        setProblem(null);
+        return;
+      }
+      if (!res.ok) { setProblem(refusal(res.status)); return; }
+      const blob = await res.blob();
+      const next = URL.createObjectURL(blob);
+      if (shown.current) URL.revokeObjectURL(shown.current);
+      shown.current = next;
+      etag.current = res.headers.get('ETag');
+      setShot({ url: next, at: Number(res.headers.get('X-Bosun-Camera-At') ?? Date.now()) });
+      setNone(false);
+      setProblem(null);
+    } catch { /* keep whatever is on screen and try again on the next tick */ }
+  }, [url]);
+  useEffect(() => () => { if (shown.current) URL.revokeObjectURL(shown.current); shown.current = null; }, []);
+
+  // Only a visible tab asks: a camera nobody is looking at costs nothing.
   useEffect(() => {
-    const timer = setInterval(() => setTick(n => n + 1), LATEST_REFRESH_MS);
+    if (!visible) return;
+    void load();
+    const timer = setInterval(() => void load(), LATEST_REFRESH_MS);
     return () => clearInterval(timer);
-  }, []);
+  }, [visible, load]);
 
   const loadHistory = useCallback(async () => {
     if (!history) return;
     try {
       const res = await fetchWithAuth(url('/history'), { cache: 'no-store' });
-      if (!res.ok) return;
+      if (!res.ok) { setHistoryNote(refusal(res.status)); return; }
       const body = await readJson<{ data?: { pictures?: KeptPicture[]; problem?: string | null } }>(res);
       setKept(body.data?.pictures ?? []);
-      setProblem(body.data?.problem ?? null);
+      setHistoryNote(body.data?.problem ?? null);
     } catch { /* the strip simply stays as it was */ }
   }, [url, history]);
 
   useEffect(() => {
-    if (!history) return;
+    if (!history || !visible) return;
     void loadHistory();
     const timer = setInterval(() => void loadHistory(), HISTORY_REFRESH_MS);
     return () => clearInterval(timer);
-  }, [history, loadHistory]);
+  }, [history, visible, loadHistory]);
 
-  if (failed && !kept?.length) return <CameraNote text="No picture yet. Bosun keeps one while the camera is recording." />;
-  const shown = picked ? url(`/history/${encodeURIComponent(picked)}`) : url('/latest', { t: String(tick) });
+  const takeNow = useCallback(async () => {
+    setBusy(true);
+    try {
+      const res = await fetchWithAuth(url('/latest', { fresh: '1' }), { cache: 'no-store' });
+      if (!res.ok) {
+        if (res.status === 404) { setNone(true); setProblem(null); return; }
+        setProblem(refusal(res.status));
+        return;
+      }
+      etag.current = null;
+      await load();
+    } catch {
+      setProblem('The camera did not answer.');
+    } finally {
+      setBusy(false);
+    }
+  }, [url, load]);
+
+  const shownUrl = picked ? url(`/history/${encodeURIComponent(picked)}`) : shot?.url;
   const index = kept && picked ? kept.findIndex(k => k.id === picked) : -1;
+  const freshButton = (
+    <button type="button" onClick={() => void takeNow()} disabled={busy}
+      className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-50">
+      <RefreshCw className={`size-3 ${busy ? 'animate-spin' : ''}`} aria-hidden />
+      Take a picture
+    </button>
+  );
   return (
     <div className="space-y-2">
-      <div className="overflow-hidden rounded border border-border bg-black">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          key={shown}
-          src={shown}
-          alt="Newest picture of the camera"
-          className="max-h-[420px] w-full object-contain"
-          onLoad={() => setFailed(false)}
-          onError={() => setFailed(true)}
-        />
-      </div>
-      {picked && <div className="flex items-center justify-between text-xs text-muted-foreground"><span>{clockOf(kept?.[index]?.at ?? 0)}</span><button type="button" className="underline" onClick={() => setPicked(null)}>Back to the newest</button></div>}
-      {history && problem && <CameraNote text={problem} />}
+      {shownUrl ? (
+        <div className="overflow-hidden rounded border border-border bg-black">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={shownUrl} alt="Newest picture of the camera" className="max-h-[420px] w-full object-contain" />
+        </div>
+      ) : none ? (
+        <div className="space-y-1">
+          <CameraNote text="No picture yet. Bosun keeps one while the camera is recording." />
+          {freshButton}
+        </div>
+      ) : null}
+      {problem && <CameraNote tone="bad" text={problem} />}
+      {shot && !picked && (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span>{clockOf(shot.at)}</span>
+          {freshButton}
+        </div>
+      )}
+      {picked && (
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span>{clockOf(kept?.[index]?.at ?? 0)}</span>
+          <button type="button" className="underline" onClick={() => setPicked(null)}>Back to the newest</button>
+        </div>
+      )}
+      {history && historyNote && <CameraNote text={historyNote} />}
       {history && !!kept?.length && (
         <div className="space-y-1">
           <div className="flex gap-1 overflow-x-auto pb-1">

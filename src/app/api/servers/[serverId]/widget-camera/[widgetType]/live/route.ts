@@ -116,7 +116,8 @@ export async function GET(request: NextRequest, props: { params: Promise<RoutePa
         'Content-Type': liveContentType(),
         'Cache-Control': 'private, no-store, max-age=0',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; img-src 'self' data:",
+        // The page shows each part from an object URL of its own (`blob:`), so that policy is named here too.
+        'Content-Security-Policy': "default-src 'none'; img-src 'self' data: blob:",
         // nginx must hand every frame on as it arrives (see the image's nginx configuration).
         'X-Accel-Buffering': 'no',
       },
