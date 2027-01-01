@@ -11,7 +11,7 @@ import { evalCond, getPath } from './runtime/spec';
 import type { Block, StatItem } from './runtime/spec-v2';
 import { pickAdaptive, visibleInfo } from './runtime/adaptive';
 import { fitsBox, heightClassFor, sizeClassFor } from './runtime/size';
-import { sizeInPixels } from '@/lib/widgets/min-sizes';
+import { sizeInPixels, toGridSize } from '@/lib/widgets/min-sizes';
 import { tileMinWidth } from './runtime/arrangement';
 import { extractMetrics } from './runtime/data';
 import { WIDGET_API_LEVEL } from './api-level';
@@ -812,7 +812,7 @@ describe('the Klipper views', () => {
     expect(shown[1].bar).toBe('{data.progressPct}');
     expect(shown[1].decimals).toBe(0);
     expect(shown[2].format).toBe('duration');
-    expect(shown[3].sub).toBe('{data.nozzle.targetLabel}');
+    expect(shown[3].sub).toBe('target {data.nozzle.targetLabel}');
     // The layer is "12 / 120" when both numbers are known, and never loses the total.
     expect(shown[5].value).toBe('{data.layer} / {data.layers}');
     expect(shown[5].alternatives?.map(a => a.label)).toEqual(['Layer', 'Layers']);
@@ -881,8 +881,9 @@ describe('the Klipper views', () => {
   it('shows only what fits at each look\'s smallest size, and nothing clipped', () => {
     // The pixels a footprint takes on the dashboard's reference grid, then the widget body inside the frame: the
     // `p-3` padding (12 px a side) and the title strip (~36 px) come off it before the size classes are measured.
+    // Sizes here are the manifest's whole steps; the grid stores and measures half steps.
     const boxOf = (size: { w: number; h: number }) => {
-      const px = sizeInPixels(size);
+      const px = sizeInPixels(toGridSize(size));
       const body = { w: px.w - 24, h: px.h - 36 - 24 };
       return { width: body.w, height: body.h, size: sizeClassFor(body.w), heightSize: heightClassFor(body.h) };
     };
@@ -911,12 +912,12 @@ describe('the Klipper views', () => {
     // Print: one tile at the smallest size (the state as its label, the percentage as its value with the bar), and the
     // bottom line under it, which holds the numbers a single tile cannot.
     const printFloor = lookFloors('print');
-    expect(printFloor).toEqual([{ w: 6, h: 5 }]);
+    expect(printFloor).toEqual([{ w: 4, h: 3 }]);
     // The sizes as the manifest declares them (the parsed widget keeps them in its columns, not on the spec).
     const declared = raw.widgets[0] as { default_size: { w: number; h: number }; min_size: { w: number; h: number } };
     expect(declared.default_size).toEqual({ w: 6, h: 5 });
-    expect(declared.min_size).toEqual({ w: 4, h: 4 });
-    for (const size of [printFloor[0], declared.default_size]) {
+    expect(declared.min_size).toEqual({ w: 3, h: 2 });
+    for (const size of printFloor) {
       const { tiles, info, box } = shownAt('print', size, printing());
       expect(tiles.map(t => t.label), `${size.w}x${size.h}`).toEqual(['{data.stateLabel}']);
       expect(tiles[0].value).toBe('{data.progressPct}');
@@ -926,22 +927,18 @@ describe('the Klipper views', () => {
       // The file name leads the bottom line; the rest follows in the order of importance.
       expect(info.map(pair => pair.label)).toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
     }
-    // A taller widget splits into one tile per number, in the order of importance; the heaters and the layer join in
-    // once the widget is also wide enough for them.
-    const tallPrint = shownAt('print', { w: 12, h: 8 }, printing());
-    expect(tallPrint.box).toMatchObject({ size: 'xs', heightSize: 'md' });
-    expect(tallPrint.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Left']);
-    const widePrint = shownAt('print', { w: 20, h: 10 }, printing());
-    expect(widePrint.box).toMatchObject({ size: 'md', heightSize: 'md' });
-    expect(widePrint.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed']);
-    expect(widePrint.tiles[4].value).toBe('{data.bed.temp}');
-    // The layer is the last of the six, so it only becomes a tile on a widget tall enough for all of them.
-    expect(shownAt('print', { w: 20, h: 12 }, printing()).tiles.map(t => t.label))
+    // The default size has one tile per number, in the order of importance, the temperatures included; only the layer
+    // waits for a taller widget.
+    const print = shownAt('print', declared.default_size, printing());
+    expect(print.box).toMatchObject({ heightSize: 'md' });
+    expect(print.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed']);
+    expect(print.tiles[4].value).toBe('{data.bed.temp}');
+    expect(shownAt('print', { w: 10, h: 6 }, printing()).tiles.map(t => t.label))
       .toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed', 'Layer']);
 
     // Compact: one tile in every state, never two, and the state is always on it.
     const compactFloor = lookFloors('compact');
-    expect(compactFloor).toEqual([{ w: 6, h: 4 }]);
+    expect(compactFloor).toEqual([{ w: 3, h: 2 }]);
     for (const [name, data] of states) {
       const { tiles, box } = shownAt('compact', compactFloor[0], data);
       expect(tiles, name).toHaveLength(1);
@@ -958,15 +955,13 @@ describe('the Klipper views', () => {
 
     // Temperatures: the heaters table alone at the smallest sizes, so the nozzle and the bed always show; the other
     // two tables only appear with rows and with the height to show them.
-    const [wide, tall] = lookFloors('temperatures');
-    expect(wide).toEqual({ w: 5, h: 5 });
-    expect(tall).toEqual({ w: 4, h: 6 });
-    for (const size of [wide, tall]) {
+    expect(lookFloors('temperatures')).toEqual([{ w: 4, h: 3 }]);
+    for (const size of lookFloors('temperatures')) {
       expect(shownAt('temperatures', size, printing()).tables, `${size.w}x${size.h}`).toEqual(['heaters']);
     }
     // A taller widget gets the other two, and only when they have rows.
-    expect(shownAt('temperatures', { w: 8, h: 8 }, printing()).tables).toEqual(['heaters', 'sensors', 'filament']);
-    expect(shownAt('temperatures', { w: 8, h: 8 }, { ...printing(), sensors: [], filament: [] }).tables).toEqual(['heaters']);
+    expect(shownAt('temperatures', { w: 6, h: 5 }, printing()).tables).toEqual(['heaters', 'sensors', 'filament']);
+    expect(shownAt('temperatures', { w: 6, h: 5 }, { ...printing(), sensors: [], filament: [] }).tables).toEqual(['heaters']);
 
     // The two notices of an unread or a stopped printer show at every floor, and nothing else appears twice.
     const paused = { ...printing(), state: 'paused', stateLabel: 'Paused', flags: { ...printing().flags, printing: 0, paused: 1 } };
@@ -1885,7 +1880,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper busy guard', () => {
     const unknown = await askThroughBosun(closed.url);
     expect(unknown.state).toBe('unknown');
     expect(unknown.widgetType).toBe('klipper');
-    // Bosun says so itself for a `null` answer; the guard's own sentence is in the JSON it printed.
-    expect(unknown.reason).toContain('null');
+    // Bosun passes on the check's own sentence for a `null` answer.
+    expect(unknown.reason).toContain('Moonraker wants a login');
   });
 });

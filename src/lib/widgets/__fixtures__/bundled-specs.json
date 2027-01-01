@@ -17895,10 +17895,9 @@
                   }
                 },
                 {
-                  "hideBelow": "sm",
                   "label": "Nozzle",
                   "value": "{data.nozzle.temp}",
-                  "sub": "{data.nozzle.targetLabel}",
+                  "sub": "target {data.nozzle.targetLabel}",
                   "format": "temp",
                   "when": {
                     "field": "data.nozzle.temp",
@@ -17906,10 +17905,9 @@
                   }
                 },
                 {
-                  "hideBelow": "sm",
                   "label": "Bed",
                   "value": "{data.bed.temp}",
-                  "sub": "{data.bed.targetLabel}",
+                  "sub": "target {data.bed.targetLabel}",
                   "format": "temp",
                   "when": {
                     "field": "data.bed.temp",
@@ -18396,30 +18394,24 @@
               "id": "print",
               "label": "Print",
               "min_size": {
-                "w": 6,
-                "h": 5
+                "w": 4,
+                "h": 3
               }
             },
             {
               "id": "temperatures",
               "label": "Temperatures",
-              "min_sizes": [
-                {
-                  "w": 5,
-                  "h": 5
-                },
-                {
-                  "w": 4,
-                  "h": 6
-                }
-              ]
+              "min_size": {
+                "w": 4,
+                "h": 3
+              }
             },
             {
               "id": "compact",
               "label": "Compact",
               "min_size": {
-                "w": 6,
-                "h": 4
+                "w": 3,
+                "h": 2
               }
             }
           ]

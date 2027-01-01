@@ -140,9 +140,9 @@ The default size is **6×5**, the largest 12×8, and each look has its own floor
 
 | Look | What it shows | Minimum |
 | --- | --- | --- |
-| **Print** (default) | one tile while the widget is short — the state as its label, the percentage as its value with the progress bar, the time left under it when there is room — and one tile per number from `md` tall: state, progress, time left, then the nozzle and the bed with their targets (from `sm` wide) and the layer (from `lg` tall). A bottom line under it all, led by the file name: the time left, the nozzle, the bed, the layer, the elapsed time, the fan and the Klipper version follow in that order of importance | 6×5 |
-| **Temperatures** | every heater with its target in one table — the nozzles first, then the bed, then `heater_generic` and `temperature_fan`; then every read-only sensor (`temperature_sensor`, `temperature_host`) and the filament sensors with detected/enabled, each of those two only when it has rows and only from `md` tall, so the heaters always have the room | 5×5 or 4×6 |
-| **Compact** | one tile: the state as its label, the percentage as its value with the progress bar, the time left under it when there is room — an idle printer shows its state as the value instead | 6×4 |
+| **Print** (default) | one tile while the widget is short — the state as its label, the percentage as its value with the progress bar, the time left under it when there is room — and one tile per number from `md` tall: state, progress, time left, then the nozzle and the bed with their targets, and the layer (from `sm` wide and `lg` tall). A bottom line under it all, led by the file name: the time left, the nozzle, the bed, the layer, the elapsed time, the fan and the Klipper version follow in that order of importance | 4×3 |
+| **Temperatures** | every heater with its target in one table — the nozzles first, then the bed, then `heater_generic` and `temperature_fan`; then every read-only sensor (`temperature_sensor`, `temperature_host`) and the filament sensors with detected/enabled, each of those two only when it has rows and only from `md` tall, so the heaters always have the room | 4×3 |
+| **Compact** | one tile: the state as its label, the percentage as its value with the progress bar, the time left under it when there is room — an idle printer shows its state as the value instead | 3×2 |
 
 ### Why those floors, and why nothing is cut
 
@@ -150,11 +150,12 @@ A value is never clipped: a look shows **fewer** tiles at a small size rather th
 the dashboard's own rules, measured on the reference grid (a 1200 px container):
 
 - the frame's title strip (36 px) and its padding (24 px) come off a widget before anything is drawn, so a 5-row widget
-  has 83 px of body, a 4-row one 52 px, and a tile needs about 50 px for its label and its value;
-- a tile shows a value at no less than 14.4 px, and the longest state label ("Cancelled") needs about 70 px of that, so
-  a full-width tile has to be at least 114 px wide — 6 columns;
-- one tile plus the bottom line therefore needs 6×5, one tile alone 6×4, and a heater table with its header and two rows
-  (the nozzle and the bed) 5×5.
+  has 238 px of body, a 3-row one 114 px and a 2-row one 52 px; a tile needs about 50 px for its label and its value;
+- the longest state label ("Cancelled") needs a tile of about 114 px at the smallest text, which is 3 columns;
+- one tile alone therefore fits 3×2, one tile plus the bottom line 4×3, and so does a heater table with its header and
+  up to three heaters. The default, 6×5, has room for one tile per number.
+
+Sizes are the manifest's steps (12 columns); the dashboard stores half steps.
 
 The bottom line **drops its last pairs as the widget narrows** rather than cutting one, so the first pair — the file name,
 truncated with an ellipsis — is always there, and the whole line is in its hover title. That is why the file name stays
