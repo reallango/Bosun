@@ -110,7 +110,7 @@ describe('settings parser (container_create)', () => {
       'port=127.0.0.1::80', 'port=8080:80/tcp', 'port=53:53/udp', 'port=[::1]:9000:90', 'port=3000-3002:3000-3002', 'port=81',
       'volume=data:/data', 'volume=/srv/app:/app:ro', 'tmpfs=/run', 'tmpfs=/tmp:size=10m',
       `label=a.b/c=${evil}`, 'network=mynet', 'network_alias=web1', 'network_alias=web2',
-      'restart=on-failure:3', 'hostname=h1', 'user=1000:1000', 'workdir=/srv', 'memory=512', 'cpus=1.5',
+      'restart=on-failure:3', 'hostname=h1', 'user=1000:1000', 'workdir=/srv', 'memory=512', 'cpus=1.5', 'shm_size=2g',
       'dns=1.1.1.1', 'dns=9.9.9.9', 'add_host=db:10.0.0.2', 'log_driver=json-file', 'log_opt=max-size=1m', 'log_opt=max-file=3',
       'stop_signal=SIGINT', 'stop_timeout=20', 'tty=true', 'interactive=true', 'init=true', 'read_only=true',
       'health_cmd=curl -f http://localhost/ || exit 1', 'health_interval=30s', 'health_timeout=5s', 'health_retries=3',
@@ -126,7 +126,7 @@ describe('settings parser (container_create)', () => {
       '--publish=127.0.0.1::80', '--publish=8080:80/tcp', '--publish=53:53/udp', '--publish=[::1]:9000:90', '--publish=3000-3002:3000-3002', '--publish=81',
       '--volume=data:/data', '--volume=/srv/app:/app:ro', '--tmpfs=/run', '--tmpfs=/tmp:size=10m',
       `--label=a.b/c=${evil}`, '--network=mynet', '--network-alias=web1', '--network-alias=web2',
-      '--hostname=h1', '--user=1000:1000', '--workdir=/srv', '--memory=512m', '--cpus=1.5',
+      '--hostname=h1', '--user=1000:1000', '--workdir=/srv', '--memory=512m', '--cpus=1.5', '--shm-size=2g',
       '--dns=1.1.1.1', '--dns=9.9.9.9', '--add-host=db:10.0.0.2', '--log-driver=json-file', '--log-opt=max-size=1m', '--log-opt=max-file=3',
       '--stop-signal=SIGINT', '--stop-timeout=20', '--tty', '--interactive', '--init', '--read-only',
       '--health-cmd=curl -f http://localhost/ || exit 1', '--health-interval=30s', '--health-timeout=5s', '--health-retries=3',
@@ -139,7 +139,7 @@ describe('settings parser (container_create)', () => {
   });
 
   it.skipIf(!hasSh)('treats unset checkboxes (explicit false), empty values, CRLF lines and comments as "not set"', () => {
-    const r = create(['name=w', 'image=nginx', 'tty=false', 'interactive=false', 'init=false', 'read_only=false', 'privileged=false', 'pid=', 'ipc=', 'memory=', 'cpus=', 'user=', 'network=', 'restart=', 'cmd=', 'env=', '# x'].join('\r\n'));
+    const r = create(['name=w', 'image=nginx', 'tty=false', 'interactive=false', 'init=false', 'read_only=false', 'privileged=false', 'pid=', 'ipc=', 'memory=', 'cpus=', 'shm_size=', 'user=', 'network=', 'restart=', 'cmd=', 'env=', '# x'].join('\r\n'));
     expect(r.error).toBeNull();
     expect(dockerCalls().find((c) => c[0] === 'create')).toEqual(['create', '--name=w', 'nginx']);
   });
@@ -175,6 +175,7 @@ describe('settings parser (container_create)', () => {
       ['image=n\nnetwork=bad name', /^network:/], ['image=n\nnetwork=a/b', /^network:/],
       ['image=n\nrestart=sometimes', /^restart:/], ['image=n\nrestart=on-failure:x', /^restart:/],
       ['image=n\nmemory=12x', /^memory:/], ['image=n\nmemory=g', /^memory:/], ['image=n\ncpus=1.2.3', /^cpus:/], ['image=n\ncpus=abc', /^cpus:/],
+      ['image=n\nshm_size=12x', /^shm_size:/], ['image=n\nshm_size=g', /^shm_size:/], ['image=n\nshm_size=-1', /^shm_size:/], ['image=n\nshm_size=' + '9'.repeat(19), /^shm_size:/],
       ['image=n\ndns=$(x)', /^dns:/], ['image=n\nadd_host=nocolon', /^add_host:/], ['image=n\nadd_host=a b:1.1.1.1', /^add_host:/],
       ['image=n\nstop_timeout=-1', /^stop_timeout:/], ['image=n\nhealth_interval=30', /^health_interval:/], ['image=n\nhealth_retries=x', /^health_retries:/],
       ['image=n\ntty=yes', /^tty: use true or false/], ['image=n\nprivileged=1', /^privileged: use true or false/],
@@ -334,12 +335,12 @@ describe('container_create flow', () => {
 
 describe('container_recreate', () => {
   /** The old container as `docker inspect` prints the facts (every line starts with the token found in the template). */
-  const oldFacts = (extra = '', running = 'true') => `
+  const oldFacts = (extra = '', running = 'true', shm = '134217728') => `
 tok=$(printf '%s' "$5" | sed -n 's/.*{{$T := "\\([^"]*\\)"}}.*/\\1/p')
-printf '%s ID ${ID}\\n%s RUN ${running}\\n%s IMG nginx:old\\n%s LBL com.docker.compose.project=shop\\n%s LBL other=label\\n%s SHM 134217728\\n%s ULI nofile=100:200\\n%s GRP 5\\n%s OOM -100\\n%s RT runc\\n%s RPN on-failure 4\\n${extra}' $tok $tok $tok $tok $tok $tok $tok $tok $tok $tok $tok`;
-  const dockerBody = (opts: { createFails?: boolean; startFails?: boolean; stopFails?: boolean; running?: string; stays?: string; leftover?: boolean } = {}) => `
+printf '%s ID ${ID}\\n%s RUN ${running}\\n%s IMG nginx:old\\n%s LBL com.docker.compose.project=shop\\n%s LBL other=label\\n%s SHM ${shm}\\n%s ULI nofile=100:200\\n%s GRP 5\\n%s OOM -100\\n%s RT runc\\n%s RPN on-failure 4\\n${extra}' $tok $tok $tok $tok $tok $tok $tok $tok $tok $tok $tok`;
+  const dockerBody = (opts: { createFails?: boolean; startFails?: boolean; stopFails?: boolean; running?: string; stays?: string; leftover?: boolean; shm?: string } = {}) => `
 case "$*" in
-  *'$T :='*) ${oldFacts('', opts.running ?? 'true')} ;;
+  *'$T :='*) ${oldFacts('', opts.running ?? 'true', opts.shm)} ;;
   *'State.Running'*) echo '${opts.stays ?? 'true false'}' ;;
   'inspect --type container --format {{.Id}} web-bosun-old') ${opts.leftover ? 'echo x' : 'exit 1'} ;;
 esac
@@ -369,6 +370,22 @@ exit 0`;
     ]));
     expect(c[5]).not.toContain('--label=other=label');   // only the compose labels are copied; the others are the settings' business
     expect(c[9]).toEqual(['rm', '-f', 'web-bosun-old']);
+  });
+
+  it.skipIf(!hasSh)('keeps a shared memory size of 2097152000 bytes (ten digits) when the settings do not name one', () => {
+    fake(dockerBody({ shm: '2097152000' }));
+    expect(out('container_recreate.sh', p('env=A=1')).done).toBe('recreated web');
+    const call = dockerCalls().find((x) => x[0] === 'create')!;
+    expect(call).toContain('--shm-size=2097152000');
+  });
+
+  it.skipIf(!hasSh)('an explicit shm_size wins over the old value and is written once; an empty one asks for Docker\'s default', () => {
+    fake(dockerBody());
+    expect(out('container_recreate.sh', p('shm_size=2g')).done).toBe('recreated web');
+    expect(dockerCalls().find((x) => x[0] === 'create')!.filter((a) => a.startsWith('--shm-size'))).toEqual(['--shm-size=2g']);
+    fs.writeFileSync(log, '');
+    expect(out('container_recreate.sh', p('shm_size=')).done).toBe('recreated web');
+    expect(dockerCalls().find((x) => x[0] === 'create')!.some((a) => a.startsWith('--shm-size'))).toBe(false);
   });
 
   it.skipIf(!hasSh)('keeps the current image and name when the settings do not give them; renaming is possible', () => {
@@ -600,22 +617,32 @@ describe('inspect (dataset)', () => {
     const j = JSON.parse(r.stdout);
     expect(Object.keys(j)).toEqual(['name', 'image', 'state', 'settings', 'risky', 'risky_text', 'preserved', 'preserved_text', 'readonly_note']);
     expect(j).toMatchObject({ name: 'web', image: 'nginx:1', state: 'running' });
-    expect(Object.keys(j.settings)).toEqual(['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus', 'dns', 'add_host', 'log_driver', 'log_opt', 'stop_signal', 'stop_timeout', 'tty', 'interactive', 'init', 'read_only', 'health_cmd', 'health_interval', 'health_timeout', 'health_retries', 'privileged', 'pid', 'ipc', 'cap_add', 'cap_drop', 'device', 'security_opt', 'sysctl', 'gpus', 'group_add']);
+    expect(Object.keys(j.settings)).toEqual(['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus', 'shm_size', 'dns', 'add_host', 'log_driver', 'log_opt', 'stop_signal', 'stop_timeout', 'tty', 'interactive', 'init', 'read_only', 'health_cmd', 'health_interval', 'health_timeout', 'health_retries', 'privileged', 'pid', 'ipc', 'cap_add', 'cap_drop', 'device', 'security_opt', 'sysctl', 'gpus', 'group_add']);
     expect(j.settings).toMatchObject({
       name: 'web', image: 'nginx:1', cmd: [], entrypoint: [],                       // same as the image: not copied
       env: ['A=say "hi" \\ ok', 'B=2'], label: ['mine=1'],                           // PATH and the maintainer label are the image's
       port: ['127.0.0.1::80/tcp', '8443:443/tcp', '[::]:9000:90/udp'],
       volume: ['data:/data', '/srv/app:/app:ro', '/etc:/hostetc'], tmpfs: ['/run:size=10m', '/tmp'],
-      network: 'shop_default', network_alias: ['mine'], restart: 'on-failure', hostname: '', user: '', workdir: '', memory: '512m', cpus: '1.5',
+      network: 'shop_default', network_alias: ['mine'], restart: 'on-failure', hostname: '', user: '', workdir: '', memory: '512m', cpus: '1.5', shm_size: '128m',
       dns: ['1.1.1.1'], add_host: ['db:10.0.0.2'], log_driver: 'json-file', log_opt: ['max-size=1m'], stop_signal: '', stop_timeout: '30',
       tty: 'true', interactive: 'false', init: 'true', read_only: 'false', health_cmd: '', health_interval: '', health_timeout: '', health_retries: '',
       privileged: 'false', pid: '', ipc: '', cap_add: ['NET_ADMIN'], cap_drop: ['NET_RAW'], device: ['/dev/null:/dev/n:rwm'], security_opt: ['seccomp=unconfined'], sysctl: ['net.ipv4.ip_forward=1'], gpus: 'all',
     });
     expect(j.risky).toEqual(['host path /etc', 'capability NET_ADMIN', 'device /dev/null:/dev/n:rwm', 'security option seccomp=unconfined', 'sysctl net.ipv4.ip_forward']);
     expect(j.risky_text).toBe(j.risky.join(', '));
-    expect(j.preserved).toEqual(['label com.docker.compose.project=shop', '--ulimit=nofile=100:200', 'restart on-failure max retries 5', '--shm-size=134217728', '--oom-score-adj=-5']);
+    expect(j.preserved).toEqual(['label com.docker.compose.project=shop', '--ulimit=nofile=100:200', 'restart on-failure max retries 5', '--oom-score-adj=-5']);
     expect(j.preserved_text).toBe(j.preserved.join(', '));
     expect(j.readonly_note).toBe('Not shown here and not kept when the container is edited: links, cpu-shares, pids-limit.');
+  });
+
+  it.skipIf(!hasSh)('returns the shared memory size as a normal setting (a 2 GB one included) and not as a preserved flag', () => {
+    const facts = (shm: string) => [`ID "${ID}"`, 'NAME "web"', 'IMAGE "nginx:1"', 'IMGID sha256:1', 'STATE "running"', 'NETMODE "bridge"', 'NETN "bridge"', `SHM ${shm}`].join('\n');
+    fakeInspect(facts('2097152000'), 'CMDJ null');
+    const j = JSON.parse(run('inspect.sh', { name: 'web' }).stdout);
+    expect(j.settings.shm_size).toBe('2000m');           // the edit form is prefilled with it
+    expect(j.preserved).toEqual([]);
+    fakeInspect(facts('67108864'), 'CMDJ null');          // Docker's default is left out, so the field stays empty
+    expect(JSON.parse(run('inspect.sh', { name: 'web' }).stdout).settings.shm_size).toBe('');
   });
 
   it.skipIf(!hasSh)('shows what differs from the image (command, entrypoint, user, health check) and a cleared entrypoint', () => {
@@ -2497,7 +2524,7 @@ esac`);
 describe('convert (dataset)', () => {
   type Conv = { fill: Record<string, string | string[]>; errors: string[]; notes: string[] };
   const conv = (input: string, extraEnv: Record<string, string> = {}) => json('convert.sh', { input }, extraEnv) as Conv;
-  const KEYS = ['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus', 'dns', 'add_host', 'log_driver', 'log_opt',
+  const KEYS = ['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus', 'shm_size', 'dns', 'add_host', 'log_driver', 'log_opt',
     'stop_signal', 'stop_timeout', 'tty', 'interactive', 'init', 'read_only', 'health_cmd', 'health_interval', 'health_timeout', 'health_retries', 'privileged', 'pid', 'ipc', 'cap_add', 'cap_drop', 'device', 'security_opt', 'sysctl', 'gpus'];
   /** What a person's dialog would send: the fill object as a settings blob. */
   const blob = (fill: Conv['fill']) => Object.entries(fill).flatMap(([k, v]) => (Array.isArray(v) ? v : [v]).map((x) => `${k}=${x}`)).join('\n');
@@ -2535,7 +2562,7 @@ describe('convert (dataset)', () => {
 
   it.skipIf(!hasSh)('every option of the table converts to its key, and nothing but the keys of the table ever shows up', () => {
     const c = conv([
-      'docker run -d --name n --hostname h -u 1:2 -w /w -m 1g --cpus 2 --dns 1.1.1.1 --dns 8.8.8.8 --add-host a:1.2.3.4 --add-host b=5.6.7.8 --log-driver json-file --log-opt max-size=1m --log-opt max-file=3',
+      'docker run -d --name n --hostname h -u 1:2 -w /w -m 1g --cpus 2 --shm-size 2g --dns 1.1.1.1 --dns 8.8.8.8 --add-host a:1.2.3.4 --add-host b=5.6.7.8 --log-driver json-file --log-opt max-size=1m --log-opt max-file=3',
       "--stop-signal SIGINT --stop-timeout 20 -t -i --init --read-only --privileged --health-cmd 'true' --health-interval 30s --health-timeout 5s --health-retries 3 --pid host --ipc host --cap-add NET_ADMIN --cap-drop ALL",
       "--device /dev/null:/dev/x --security-opt seccomp=unconfined --sysctl net.ipv4.ip_forward=1 --tmpfs /t --gpus all -l a.b=c -l bare --restart on-failure:3 --network-alias x --network host --entrypoint /bin/sh -e K=v=w -p 80 -p 127.0.0.1::81 -p '[::1]:82:83/udp' img a b",
     ].join(' \\\n  '));
@@ -2543,13 +2570,15 @@ describe('convert (dataset)', () => {
     expect(Object.keys(c.fill).every((k) => KEYS.includes(k))).toBe(true);
     expect(c.fill).toEqual({
       name: 'n', image: 'img', cmd: ['a', 'b'], entrypoint: ['/bin/sh'], env: ['K=v=w'], port: ['80', '127.0.0.1::81', '[::1]:82:83/udp'], tmpfs: ['/t'], label: ['a.b=c', 'bare='], network: 'host', network_alias: ['x'], restart: 'on-failure:3',
-      hostname: 'h', user: '1:2', workdir: '/w', memory: '1g', cpus: '2', dns: ['1.1.1.1', '8.8.8.8'], add_host: ['a:1.2.3.4', 'b:5.6.7.8'], log_driver: 'json-file', log_opt: ['max-size=1m', 'max-file=3'], stop_signal: 'SIGINT', stop_timeout: '20',
+      hostname: 'h', user: '1:2', workdir: '/w', memory: '1g', cpus: '2', shm_size: '2g', dns: ['1.1.1.1', '8.8.8.8'], add_host: ['a:1.2.3.4', 'b:5.6.7.8'], log_driver: 'json-file', log_opt: ['max-size=1m', 'max-file=3'], stop_signal: 'SIGINT', stop_timeout: '20',
       tty: 'true', interactive: 'true', init: 'true', read_only: 'true', health_cmd: 'true', health_interval: '30s', health_timeout: '5s', health_retries: '3', privileged: 'true', pid: 'host', ipc: 'host', cap_add: ['NET_ADMIN'], cap_drop: ['ALL'],
       device: ['/dev/null:/dev/x'], security_opt: ['seccomp=unconfined'], sysctl: ['net.ipv4.ip_forward=1'], gpus: 'all',
     });
     expect(created(c).error).toBeNull();
     // booleans can be written =false, a plain memory number is bytes (the editor reads a plain number as MB)
     expect(conv('docker run --init=false -m 536870912 --tty=true img').fill).toEqual({ image: 'img', init: 'false', memory: '536870912b', tty: 'true' });
+    // a plain shared memory number is bytes too (2 GB must not be read as 2 MB)
+    expect(conv('docker run --shm-size 2097152000 img').fill).toEqual({ image: 'img', shm_size: '2097152000b' });
   });
 
   it.skipIf(!hasSh)('every flag it cannot convert is named in errors, with its value and the reason', () => {
@@ -2738,6 +2767,7 @@ exit 0`);
     "        }",
     "      ],",
     "      \"restart\": \"unless-stopped\",",
+    "      \"shm_size\": \"1g\",",
     "      \"stop_grace_period\": \"1m10s\",",
     "      \"sysctls\": {",
     "        \"net.core.somaxconn\": 1024",
@@ -2943,7 +2973,7 @@ exit 0`);
       const c = conv(lines(['services:', '  web:', '    image: nginx:alpine', '  db:', '    image: x']));
       expect(c.fill).toEqual({
         name: 'webby', image: 'nginx:alpine', cmd: ['sleep', '5', 'a b'], entrypoint: ['/bin/sh', '-c'], env: ['A=1', 'B=${UNSET_VAR}', 'D=2'], port: ['8080:80', '127.0.0.1:8443:443', '5353:53/udp'],
-        volume: ['named:/n', '/abs:/a'], tmpfs: ['/t', '/run'], label: ['a=b', 'c='], network: 'bsbt-net', restart: 'unless-stopped', user: '1000', memory: '512m', cpus: '0.5', dns: ['1.1.1.1'], add_host: ['h:10.0.0.1'],
+        volume: ['named:/n', '/abs:/a'], tmpfs: ['/t', '/run'], label: ['a=b', 'c='], network: 'bsbt-net', restart: 'unless-stopped', user: '1000', memory: '512m', cpus: '0.5', shm_size: '1g', dns: ['1.1.1.1'], add_host: ['h:10.0.0.1'],
         stop_timeout: '70', health_cmd: 'curl -f http://localhost', health_interval: '90s', device: ['/dev/null:/dev/x:rwm'], sysctl: ['net.core.somaxconn=1024'],
       });
       expect(c.errors).toEqual([

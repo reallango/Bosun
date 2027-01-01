@@ -174,8 +174,16 @@ describe('conversion to the Docker settings', () => {
     expect(m.fill.cmd).toEqual(['/usr/sbin/mosquitto', '-c', '/config/mosquitto.conf']);
   });
 
+  it('maps a shared memory size to the unit letter the settings take', () => {
+    expect(convert('Pantrix-Browser').fill.shm_size).toBe('1g');
+    expect(convert('Pantrix-Browser').notes.join(' ')).not.toContain('shm-size');
+  });
+
   it('reports an option the settings cannot hold instead of dropping it silently', () => {
-    expect(convert('Pantrix-Browser').notes).toContain('Not converted: --shm-size=1gb');
+    const fill: Record<string, string | string[]> = {}; const notes: string[] = [];
+    applyRunFlags('--shm-size=2097152000 --cgroup-parent=foo', fill, notes);
+    expect(fill.shm_size).toBe('2097152000');            // bytes stay bytes
+    expect(notes).toEqual(['Not converted: --cgroup-parent=foo']);
   });
 
   it('maps -h and repeated -p, and explains a network of the source host', () => {

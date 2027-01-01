@@ -28,8 +28,12 @@ const VALUE_FLAGS: Record<string, string> = {
   '--stop-signal': 'stop_signal', '--dns': 'dns', '--add-host': 'add_host', '--device': 'device', '--security-opt': 'security_opt', '--sysctl': 'sysctl',
   '--pid': 'pid', '--ipc': 'ipc', '--publish': 'port', '-p': 'port', '--volume': 'volume', '-v': 'volume', '--env': 'env', '-e': 'env', '--label': 'label', '-l': 'label',
   '--network': 'network', '--net': 'network', '--workdir': 'workdir', '-w': 'workdir', '--cpus': 'cpus', '--gpus': 'gpus', '--network-alias': 'network_alias',
+  '--shm-size': 'shm_size',
 };
 const BOOL_FLAGS: Record<string, string> = { '--init': 'init', '--read-only': 'read_only', '--privileged': 'privileged', '-t': 'tty', '--tty': 'tty', '-i': 'interactive', '--interactive': 'interactive' };
+/** Docker takes sizes such as `1gb`; the settings take one unit letter (`1g`) or bytes. */
+const oneUnitLetter = (value: string): string => value.replace(/^(\d+)([kKmMgG])[bB]$/, (_, n: string, u: string) => n + u.toLowerCase());
+
 /** Options that mean nothing for a container made by an app list. */
 const IGNORED = new Set(['-d', '--detach', '--rm']);
 
@@ -52,6 +56,7 @@ export function applyRunFlags(text: string, fill: Fill, notes: string[]): void {
       if (value === undefined) { notes.push(`Not converted: ${w} (no value)`); continue; }
       const key = VALUE_FLAGS[flag] as string;
       if (key === 'tmpfs' && value.includes(':')) { notes.push(`The options of ${value} were dropped; the settings keep only the folder`); value = value.split(':')[0] as string; }
+      if (key === 'shm_size') value = oneUnitLetter(value);
       put(key, value);
       continue;
     }

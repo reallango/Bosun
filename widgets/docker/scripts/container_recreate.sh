@@ -1,9 +1,10 @@
 #!/bin/sh
 # Docker (Linux): replaces a container by a new one built from the settings blob (the full desired state, same format as
 # container_create). Steps: validate everything first; pull the image when it is missing; rename the old container to
-# <name>-bosun-old; create the new one (settings Bosun does not manage, such as the docker-compose labels, ulimits and shm-size,
-# are copied from the old container); stop the old one and start the new one; the old container is removed only when the new one
-# runs. On any failure the new container is removed and the old one is put back (renamed back, started when it was running).
+# <name>-bosun-old; create the new one (settings Bosun does not manage, such as the docker-compose labels and ulimits, are
+# copied from the old container, and so is its shared memory size unless the settings name one); stop the old one and start
+# the new one; the old container is removed only when the new one runs. On any failure the new container is removed and the
+# old one is put back (renamed back, started when it was running).
 # Parameters: name (the existing container), settings (text), allow_risky (true/false).
 # Parameter `name` is the container to replace; a `name=` line in the settings renames it.
 # >>> settings parser (the same text in container_create.sh and container_recreate.sh; a test compares them)
@@ -15,6 +16,7 @@ fail() { printf 'ERROR: %s\n' "$*"; exit 0; }
 valid_name() { case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 1 ;; esac; [ "${#1}" -le 128 ]; }
 valid_ref() { case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9._/:@-]*) return 1 ;; esac; [ "${#1}" -le 255 ]; }
 is_num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 9 ]; }
+is_bytes() { case "$1" in ''|*[!0-9bkmgBKMG]*) return 1 ;; esac; _bd=${1%[bkmgBKMG]}; case "$_bd" in ''|*[!0-9]*) return 1 ;; esac; [ "${#_bd}" -le 18 ]; }
 is_abs() { case "$1" in /*) ;; *) return 1 ;; esac; case "$1" in *[[:cntrl:]]*|*:*) return 1 ;; esac; return 0; }
 valid_dur() { d1=${1%%[a-z]*}; d2=${1#"$d1"}; is_num "$d1" || return 1; case "$d2" in ns|us|ms|s|m|h) return 0 ;; esac; return 1; }
 valid_portnum() { case "$1" in ''|*[!0-9-]*|-*|*-|*-*-*) return 1 ;; esac; [ "${#1}" -le 11 ]; }
@@ -173,7 +175,7 @@ ident_resolve() {
 }
 ident_resolve
 # <<< file identity
-S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0; OWN_VOL_NAMES=''
+S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; S_SHM_SET=0; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0; OWN_VOL_NAMES=''
 set --
 while IFS= read -r line; do
   lineno=$((lineno + 1))
@@ -265,6 +267,9 @@ while IFS= read -r line; do
         *) is_num "$v" || fail 'cpus: use a decimal number, e.g. 1.5' ;;
       esac
       set -- "$@" "--cpus=$v" ;;
+    shm_size) once shm_size; S_SHM_SET=1
+      # An empty value means Docker's default (64 MB): no flag, and on a recreate the old value is not copied.
+      [ -z "$v" ] || { is_bytes "$v" || fail 'shm_size: use a number with an optional unit, e.g. 512m or 2g'; set -- "$@" "--shm-size=$v"; } ;;
     dns) [ -n "$v" ] || continue
       case "$v" in *[!0-9A-Fa-f:.]*) fail 'dns: use an IP address' ;; esac
       set -- "$@" "--dns=$v" ;;
@@ -456,7 +461,7 @@ while IFS= read -r line; do
     ENV) UNR_ENV="$UNR_ENV$val$nl" ;;
     DCR) case "$val" in *[![:alnum:]*:[:space:]]*|'') ;; *) set -- "$@" "--device-cgroup-rule=$val" ;; esac ;;
     ULI) case "$val" in *[!A-Za-z0-9=:-]*|'') ;; *) set -- "$@" "--ulimit=$val" ;; esac ;;
-    SHM) is_num "$val" && [ "$val" -ne 67108864 ] && [ "$val" -gt 0 ] && set -- "$@" "--shm-size=$val" ;;
+    SHM) [ "$S_SHM_SET" -eq 1 ] || { is_bytes "$val" && [ "$val" -ne 67108864 ] && [ "$val" -gt 0 ] && set -- "$@" "--shm-size=$val"; } ;;
     GRP) case "$val" in *[!A-Za-z0-9_.-]*|'') ;; *) OLD_GRP="$OLD_GRP$val$nl" ;; esac ;;
     RPN) rpn=${val%% *}; rpc=${val#* } ;;
     OOM) case "$val" in 0|''|*[!0-9-]*) ;; *) set -- "$@" "--oom-score-adj=$val" ;; esac ;;

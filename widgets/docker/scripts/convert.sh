@@ -41,7 +41,7 @@ BEGIN {
   def("--name", "v", "name"); def("-p,--publish", "v", "port"); def("-v,--volume", "v", "volume"); def("--mount", "v", "mount")
   def("-e,--env", "v", "env"); def("-l,--label", "v", "label"); def("--network,--net", "v", "network")
   def("--network-alias,--net-alias", "v", "network_alias"); def("--restart", "v", "restart"); def("-h,--hostname", "v", "hostname")
-  def("-u,--user", "v", "user"); def("-w,--workdir", "v", "workdir"); def("-m,--memory", "v", "memory"); def("--cpus", "v", "cpus")
+  def("-u,--user", "v", "user"); def("-w,--workdir", "v", "workdir"); def("-m,--memory", "v", "memory"); def("--cpus", "v", "cpus"); def("--shm-size", "v", "shm_size")
   def("--dns", "v", "dns"); def("--add-host", "v", "add_host"); def("--log-driver", "v", "log_driver"); def("--log-opt", "v", "log_opt")
   def("--stop-signal", "v", "stop_signal"); def("--stop-timeout", "v", "stop_timeout"); def("--health-cmd", "v", "health_cmd")
   def("--health-interval", "v", "health_interval"); def("--health-timeout", "v", "health_timeout"); def("--health-retries", "v", "health_retries")
@@ -61,9 +61,9 @@ BEGIN {
   bad("--oom-kill-disable,--use-api-socket", "b", "not supported by the editor")
   bad("--health-start-period", "v", "the health check start period is not supported by the editor")
   bad("--platform", "v", "choosing a platform is not supported by the editor")
-  bad("--annotation,-a,--attach,--blkio-weight,--blkio-weight-device,--cgroup-parent,--cgroupns,--cidfile,--cpu-count,--cpu-percent,--cpu-period,--cpu-quota,--cpu-rt-period,--cpu-rt-runtime,-c,--cpu-shares,--cpuset-cpus,--cpuset-mems,--detach-keys,--device-cgroup-rule,--device-read-bps,--device-read-iops,--device-write-bps,--device-write-iops,--dns-option,--dns-opt,--dns-search,--domainname,--health-start-interval,--io-maxbandwidth,--io-maxiops,--ip,--ip6,--isolation,--kernel-memory,--link,--link-local-ip,--mac-address,--memory-reservation,--memory-swap,--memory-swappiness,--oom-score-adj,--pids-limit,--runtime,--shm-size,--storage-opt,--ulimit,--userns,--uts,--volume-driver,--volumes-from", "v", "not supported by the editor")
-  split("name image cmd entrypoint env port volume tmpfs label network network_alias restart hostname user workdir memory cpus dns add_host log_driver log_opt stop_signal stop_timeout tty interactive init read_only health_cmd health_interval health_timeout health_retries privileged pid ipc cap_add cap_drop group_add device security_opt sysctl gpus", KEYS, " ")
-  NKEYS = 42
+  bad("--annotation,-a,--attach,--blkio-weight,--blkio-weight-device,--cgroup-parent,--cgroupns,--cidfile,--cpu-count,--cpu-percent,--cpu-period,--cpu-quota,--cpu-rt-period,--cpu-rt-runtime,-c,--cpu-shares,--cpuset-cpus,--cpuset-mems,--detach-keys,--device-cgroup-rule,--device-read-bps,--device-read-iops,--device-write-bps,--device-write-iops,--dns-option,--dns-opt,--dns-search,--domainname,--health-start-interval,--io-maxbandwidth,--io-maxiops,--ip,--ip6,--isolation,--kernel-memory,--link,--link-local-ip,--mac-address,--memory-reservation,--memory-swap,--memory-swappiness,--oom-score-adj,--pids-limit,--runtime,--storage-opt,--ulimit,--userns,--uts,--volume-driver,--volumes-from", "v", "not supported by the editor")
+  split("name image cmd entrypoint env port volume tmpfs label network network_alias restart hostname user workdir memory cpus shm_size dns add_host log_driver log_opt stop_signal stop_timeout tty interactive init read_only health_cmd health_interval health_timeout health_retries privileged pid ipc cap_add cap_drop group_add device security_opt sysctl gpus", KEYS, " ")
+  NKEYS = 43
   for (i = 1; i <= NKEYS; i++) ISLIST[KEYS[i]] = 0
   split("cmd entrypoint env port volume tmpfs label network_alias dns add_host log_opt cap_add cap_drop group_add device security_opt sysctl", LK, " ")
   for (i = 1; i <= 17; i++) ISLIST[LK[i]] = 1
@@ -152,8 +152,9 @@ function todur(s,   ms, num, u, t) {
   return ms "ms"
 }
 function todursec(s,   d, n) { d = todur(s); if (d == "") return ""; n = d; sub(/[a-z]+$/, "", n); if (d ~ /ms$/) return int(n / 1000) + 1; if (d ~ /h$/) return n * 3600; if (d ~ /m$/) return n * 60; return n }
-# memory: docker run -m takes bytes for a plain number; the editor takes MB, so a plain number becomes bytes with a b
-function tomem(s) { if (s ~ /^[0-9]+$/) return s "b"; return s }
+# A byte count: docker run and compose take bytes for a plain number; the editor reads a plain memory number as MB, so a
+# plain number becomes bytes with a b (shm_size is bytes either way, so this only makes it explicit).
+function tobytes(s) { if (s ~ /^[0-9]+$/) return s "b"; return s }
 
 # ---------- the shell-like tokenizer ----------
 # Splits s into TK[1..TN] without ever running anything: single and double quotes, backslash, line continuations (\ or ^ or a backtick at
@@ -250,9 +251,13 @@ function apply(id, val, flag, hasval,   sh, a, n, i, src, dst, opts, t, k, v, p,
   if (id == "hostname" || id == "user" || id == "workdir" || id == "stop_signal" || id == "health_cmd") { setv(id, val); return }
   if (id == "memory") {
     if (index(val, "$") == 0 && val !~ /^[0-9]+[bkmgBKMG]?$/) { notconv(sh, "use a number with an optional unit, e.g. 512m or 2g"); return }
-    setv("memory", index(val, "$") ? val : tomem(val)); return
+    setv("memory", index(val, "$") ? val : tobytes(val)); return
   }
   if (id == "cpus") { if (index(val, "$") == 0 && val !~ /^[0-9]+(\.[0-9]+)?$/) { notconv(sh, "use a decimal number, e.g. 1.5"); return } setv("cpus", val); return }
+  if (id == "shm_size") {
+    if (index(val, "$") == 0 && val !~ /^[0-9]+[bkmgBKMG]?$/) { notconv(sh, "use a number with an optional unit, e.g. 512m or 2g"); return }
+    setv("shm_size", index(val, "$") ? val : tobytes(val)); return
+  }
   if (id == "dns") { addl("dns", val); return }
   if (id == "add_host") { t = val; if (t ~ /=/ && t !~ /:/) sub(/=/, ":", t); if (index(val, "$") == 0 && t !~ /^[^:]+:.+$/) { notconv(sh, "use host:ip"); return } addl("add_host", t); return }
   if (id == "log_driver") { setv("log_driver", val); return }
@@ -565,7 +570,8 @@ function conv_service(sp, sname,   p, e, i, j, k, v, t, n, a, m, np, src, ty, ro
   p = ckey(sp, "hostname"); if (cstr(p) != "") setv("hostname", cstr(p))
   p = ckey(sp, "user"); if (cstr(p) != "") setv("user", cstr(p))
   p = ckey(sp, "working_dir"); if (cstr(p) != "") setv("workdir", cstr(p))
-  p = ckey(sp, "mem_limit"); if (cstr(p) != "") { v = cstr(p); if (v ~ /^[0-9]+[bkmgBKMG]?$/) setv("memory", tomem(v)); else err("Not converted: mem_limit " v " (use a number with an optional unit)") }
+  p = ckey(sp, "mem_limit"); if (cstr(p) != "") { v = cstr(p); if (v ~ /^[0-9]+[bkmgBKMG]?$/) setv("memory", tobytes(v)); else err("Not converted: mem_limit " v " (use a number with an optional unit)") }
+  p = ckey(sp, "shm_size"); if (cstr(p) != "") { v = cstr(p); if (v ~ /^[0-9]+[bkmgBKMG]?$/) setv("shm_size", tobytes(v)); else err("Not converted: shm_size " v " (use a number with an optional unit)") }
   p = ckey(sp, "cpus"); if (cstr(p) != "") setv("cpus", cstr(p))
   p = ckey(sp, "dns"); entries(p); for (i = 1; i <= IN; i++) addl("dns", IT[i])
   p = ckey(sp, "extra_hosts"); pairs(p)
@@ -635,7 +641,7 @@ function conv_service(sp, sname,   p, e, i, j, k, v, t, n, a, m, np, src, ty, ro
           for (n = 1; n <= JN[m]; n++) {
             k = JK[m, n]
             if (k == "cpus") setv("cpus", cstr(ch(m, "cpus")))
-            else if (k == "memory") { v = cstr(ch(m, "memory")); if (v ~ /^[0-9]+[bkmgBKMG]?$/) setv("memory", tomem(v)); else err("Not converted: deploy.resources.limits.memory " v " (use a number with an optional unit)") }
+            else if (k == "memory") { v = cstr(ch(m, "memory")); if (v ~ /^[0-9]+[bkmgBKMG]?$/) setv("memory", tobytes(v)); else err("Not converted: deploy.resources.limits.memory " v " (use a number with an optional unit)") }
             else err("Not converted: deploy.resources.limits." k " (not supported by the editor)")
           }
         } else if (key == "reservations") {
@@ -666,7 +672,7 @@ function conv_service(sp, sname,   p, e, i, j, k, v, t, n, a, m, np, src, ty, ro
     else if (k == "secrets" || k == "configs") why = "files from the compose project are not available here"
     else if (k == "profiles") why = "profiles are not supported"
     else if (k == "extends" || k == "links" || k == "external_links" || k == "volumes_from") why = "not supported by the editor"
-    else if (k == "ulimits" || k == "shm_size" || k == "cgroup_parent" || k == "dns_search" || k == "dns_opt" || k == "cpu_shares" || k == "cpuset" || k == "pids_limit" || k == "mem_reservation" || k == "memswap_limit" || k == "oom_score_adj" || k == "mac_address") why = "not in the list of settings the editor can set"
+    else if (k == "ulimits" || k == "cgroup_parent" || k == "dns_search" || k == "dns_opt" || k == "cpu_shares" || k == "cpuset" || k == "pids_limit" || k == "mem_reservation" || k == "memswap_limit" || k == "oom_score_adj" || k == "mac_address") why = "not in the list of settings the editor can set"
     else if (k == "pull_policy") { note("pull_policy was ignored: a missing image is pulled, an existing one is used as it is"); continue }
     err("Not converted: " k " (" why ")")
   }

@@ -23,7 +23,7 @@ const editors = (blocks: Block[]): Extract<Block, { type: 'editor' }>[] => block
   b.type === 'editor' ? [b] : b.type === 'tabs' ? b.tabs.flatMap(t => editors(t.blocks)) : b.type === 'section' ? editors(b.blocks) : []);
 
 /** The keys of the settings blob (docs/plans/docker-manager.md). */
-const BLOB_KEYS = ['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus',
+const BLOB_KEYS = ['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus', 'shm_size',
   'dns', 'add_host', 'log_driver', 'log_opt', 'stop_signal', 'stop_timeout', 'tty', 'interactive', 'init', 'read_only', 'health_cmd', 'health_interval', 'health_timeout', 'health_retries',
   'privileged', 'pid', 'ipc', 'cap_add', 'cap_drop', 'group_add', 'device', 'security_opt', 'sysctl', 'gpus',
   'identity_preset', 'identity_uid', 'identity_gid', 'identity_umask', 'identity_groups', 'identity_mode'];
