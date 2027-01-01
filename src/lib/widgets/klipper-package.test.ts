@@ -14,6 +14,9 @@ import { fitsBox, heightClassFor, sizeClassFor } from './runtime/size';
 import { sizeInPixels, toGridSize } from '@/lib/widgets/min-sizes';
 import { tileMinWidth } from './runtime/arrangement';
 import { extractMetrics } from './runtime/data';
+import { resolveScriptArgs } from './runtime/script-action';
+import { actionApplies } from './runtime/layout';
+import { formatValue } from './runtime/number-format';
 import { WIDGET_API_LEVEL } from './api-level';
 import { supportsPlatform } from '@/components/widgets/registry-loader';
 import type { WidgetDefinition } from '@/types/widget';
@@ -329,7 +332,7 @@ interface Reading {
 /** An answer a test forces instead of the one the fake printer would give: a status code, a redirect, an oversized body. */
 interface Answer { status?: number; location?: string; big?: boolean; raw?: string }
 type Endpoint = '/server/info' | '/printer/info' | '/printer/objects/list' | '/printer/objects/query'
-  | '/server/files/metadata' | '/server/files/directory';
+  | '/server/files/metadata' | '/server/files/directory' | '/server/files/list' | '/server/history/list';
 
 /**
  * A printer as Moonraker reports it. The fake builds every answer from this in Moonraker's own shape: every answer is
@@ -337,6 +340,36 @@ type Endpoint = '/server/info' | '/printer/info' | '/printer/objects/list' | '/p
  * objects named in the query and refuses one this printer does not have, and `/printer/info` carries Klipper's real
  * fields. A fake that is easier than the real thing hides bugs in the script instead of finding them.
  */
+/**
+ * The printer's own state, which a start, pause, resume, cancel or emergency stop changes: the fake behaves like
+ * Moonraker, so a script that sends the wrong request, at the wrong moment, or twice, fails here.
+ */
+interface Live {
+  printState: string;
+  filename: string;
+  progress: number;
+  /** Klipper's `idle_timeout.state`: "Printing" while a macro, a calibration or a manual move runs. */
+  idle: string;
+  /** Klipper's own state (`webhooks.state`, `/printer/info`): ready, startup, shutdown, error. */
+  klippy: string;
+  connected: boolean;
+  /** Every G-code script the printer was asked to run, verbatim. */
+  gcode: string[];
+  /** The files under gcodes, in Moonraker's own entry shape. */
+  files: Obj[];
+  history: Obj[];
+  /** The targets the printer now holds, by heater name (`extruder`, `heater_bed`, `chamber`). */
+  targets: Record<string, number>;
+  /** Endpoints this printer refuses, by name, with Moonraker's own message. */
+  refuse: Partial<Record<string, { status: number; message: string }>>;
+  /** Endpoints that never answer, for the "sent, but not confirmed" path. */
+  hang: string[];
+  /** `/printer/objects/query` answers Klipper's `configfile` object from here. */
+  config: Obj;
+  /** More objects this printer reports (a `heater_generic` chamber, a filament sensor), beside the standard ones. */
+  extra: Obj;
+}
+
 interface World {
   server?: Obj;
   info?: Obj;
@@ -348,6 +381,11 @@ interface World {
   over?: Partial<Record<Endpoint, Answer>>;
   /** Milliseconds before every answer, for the time-limit test. */
   delayMs?: number;
+  /** The live printer (created from the defaults when a test does not need to steer it). */
+  live?: Partial<Live>;
+  /** The files a world without a live printer answers with, and its history. */
+  liveFiles?: Obj[];
+  liveHistory?: Obj[];
 }
 
 interface Req { method: string; path: string }
@@ -359,55 +397,351 @@ const ALLOWED_PATHS = [
   '/server/files/metadata', '/server/files/directory',
 ];
 
-/** What the fake printer answers, in Moonraker's shape: the status code and the body of a normal answer. */
-function plainAnswer(world: World, url: URL): { status: number; body: Obj } {
-  switch (url.pathname) {
-    case '/server/info':
-      return { status: 200, body: { result: serverInfo(world.server) } };
-    case '/printer/info':
-      return { status: 200, body: { result: printerInfo(world.info) } };
-    case '/printer/objects/list':
-      return { status: 200, body: { result: { objects: world.objects ?? DEFAULT_OBJECTS } } };
-    case '/printer/objects/query': {
-      const status: Obj = {};
-      for (const name of url.searchParams.keys()) {
-        if (!(world.objects ?? DEFAULT_OBJECTS).includes(name)) {
-          // A real Moonraker refuses the whole query when it names an object this printer does not have.
-          return { status: 400, body: { error: { code: 400, message: `Unknown object: ${name}` } } };
-        }
-        const props = (world.status ?? printingStatus())[name];
-        // A `null` in the world's status is an object Klipper did not report, so the answer leaves it out.
-        if (props === null) continue;
-        status[name] = props ?? {};
-      }
-      return { status: 200, body: { result: { status, eventtime: 1234.5 } } };
+const DEFAULT_OBJECTS = ['webhooks', 'print_stats', 'idle_timeout', 'virtual_sdcard', 'display_status', 'extruder',
+  'heater_bed', 'fan', 'system_stats', 'toolhead', 'gcode_move', 'configfile'];
+
+/** Klipper's own configuration for the heaters a test may set a temperature on. */
+const CONFIG_SETTINGS = {
+  extruder: { max_temp: 300, min_temp: 0, nozzle_diameter: 0.4 },
+  'extruder1': { max_temp: 285, min_temp: 0, nozzle_diameter: 0.4 },
+  heater_bed: { max_temp: 120, min_temp: 0 },
+  'heater_generic chamber': { max_temp: 70, min_temp: 0 },
+};
+
+function serverInfo(over: Obj = {}): Obj {
+  return { klippy_connected: true, klippy_state: 'ready', moonraker_version: 'v0.10.0-42', components: ['file_manager', 'history'], ...over };
+}
+
+/** `/printer/info` as a real Klipper reports it: `software_version` is the version, there is no `klippy_version`. */
+function printerInfo(over: Obj = {}): Obj {
+  return {
+    state: 'ready',
+    state_message: 'Printer is ready',
+    hostname: 'printer',
+    klipper_path: '/home/pi/klipper',
+    python_path: '/home/pi/klippy-env/bin/python',
+    process_id: 1421,
+    user_id: 1000,
+    group_id: 1000,
+    log_file: '/home/pi/printer_data/logs/klippy.log',
+    config_file: '/home/pi/printer_data/config/printer.cfg',
+    software_version: 'v0.13.0-311-g6c2d0c0b',
+    cpu_info: 'ARMv7 Processor rev 4 (v7l)',
+    ...over,
+  };
+}
+
+/** The status dict of an object this printer reports, with the live printer's own print state and targets. */
+function liveStatus(live: Live): Obj {
+  const active = live.printState === 'printing' || live.printState === 'paused';
+  return {
+    webhooks: { state: live.klippy, state_message: live.klippy === 'ready' ? 'Printer is ready' : 'Klipper reports a shutdown' },
+    print_stats: {
+      filename: live.filename, total_duration: 1200.5, print_duration: 600, filament_used: 1234.5,
+      state: live.printState, message: '', info: { total_layer: null, current_layer: null },
+    },
+    idle_timeout: { state: live.idle, printing_time: 0 },
+    virtual_sdcard: { path: live.filename, progress: live.progress, is_active: active, file_position: 420, file_size: 1000 },
+    display_status: { progress: live.progress, message: null },
+    extruder: { temperature: 210.4, target: live.targets.extruder ?? 0, power: 0.4 },
+    heater_bed: { temperature: 60.2, target: live.targets.heater_bed ?? 0, power: 0.3 },
+    fan: { speed: 0.75, rpm: null },
+    system_stats: { sysload: 0.42, cputime: 1.2, memavail: 524288, memtotal: 1048576 },
+    configfile: { settings: live.config, save_config_pending: false },
+    ...live.extra,
+  };
+}
+
+/** The printer a test starts from when it does not steer one: printing benchy.gcode at 42 %. */
+const PRINTING_LIVE: Live = {
+  printState: 'printing', filename: 'benchy.gcode', progress: 0.42, idle: 'Idle', klippy: 'ready', connected: true,
+  gcode: [], files: [], history: [], targets: { extruder: 210, heater_bed: 60 }, refuse: {}, hang: [],
+  config: CONFIG_SETTINGS, extra: {},
+};
+
+/** The status dict of a printer printing benchy.gcode at 42 %. */
+function printingStatus(over: Obj = {}): Obj {
+  const status = liveStatus(PRINTING_LIVE);
+  (status.print_stats as Obj) = { ...(status.print_stats as Obj), ...over };
+  return status;
+}
+
+/** The status dict this world answers a query from: the live printer when a test steers one, else its fixed status. */
+function statusOf(world: World): Obj {
+  return world.live ? liveStatus(liveOf(world)) : (world.status ?? printingStatus());
+}
+
+/** The files under gcodes: the live printer's own list, or the two files every fake starts with. */
+const DEFAULT_FILES = () => [fileEntry('benchy.gcode'),
+  fileEntry('parts/bracket.gcode', { estimated_time: 900, filament_weight_total: 8 })];
+
+/** The print history every fake starts with. */
+const DEFAULT_HISTORY = () => [
+  { job_id: '1', filename: 'benchy.gcode', status: 'completed', start_time: 1700000000, end_time: 1700003600,
+    print_duration: 3600, total_duration: 3700, filament_used: 4200 },
+  { job_id: '2', filename: 'parts/bracket.gcode', status: 'cancelled', start_time: 1699000000, end_time: 1699000600,
+    print_duration: 600, total_duration: 620, filament_used: 800 },
+];
+
+/** The files under gcodes this world holds, as the fake's own model: a path, and the metadata beside it. */
+function filesOf(world: World): Obj[] {
+  return world.live ? liveOf(world).files : (world.liveFiles ?? (world.liveFiles = DEFAULT_FILES()));
+}
+
+/**
+ * `/server/files/list`: a path, its size, its time and its permissions. A real Moonraker ignores `extended` here and
+ * never answers with metadata (checked against two of them), which is why the widget reads the directory endpoint.
+ */
+function plainListOf(world: World): Obj[] {
+  return filesOf(world).map(file => ({
+    path: file.path, modified: file.modified, size: file.size, permissions: file.permissions ?? 'rw',
+  }));
+}
+
+/**
+ * `/server/files/directory?path=<folder>`: the files of one folder, named without it (`filename`, never `path`), and
+ * the folders below it. `extended` adds the slicer's metadata beside the file.
+ */
+function directoryOf(world: World, folder: string, extended: boolean): Obj {
+  const prefix = folder ? `${folder}/` : '';
+  const dirs = new Map<string, Obj>();
+  const files: Obj[] = [];
+  for (const raw of filesOf(world)) {
+    const path = String(raw.path ?? '');
+    if (!path.startsWith(prefix)) continue;
+    const rest = path.slice(prefix.length);
+    const slash = rest.indexOf('/');
+    if (slash >= 0) {
+      const name = rest.slice(0, slash);
+      if (!dirs.has(name)) dirs.set(name, { dirname: name, modified: 1700000000, size: 0, permissions: 'rw' });
+      continue;
     }
-    case '/server/files/metadata':
-      return { status: 200, body: { result: world.metadata ?? metadataAnswer() } };
-    case '/server/files/directory':
-      return {
-        status: 200,
-        body: {
-          result: [{ path: 'benchy.gcode', modified: 1700000000, size: 1048576, permissions: 'rw' }],
-          disk_usage: world.disk ?? DISK_USAGE,
-        },
-      };
+    const entry: Obj = { filename: rest, modified: raw.modified, size: raw.size, permissions: raw.permissions ?? 'rw' };
+    if (extended) {
+      for (const [key, value] of Object.entries(raw)) {
+        if (key === 'path' || key === 'modified' || key === 'size' || key === 'permissions') continue;
+        entry[key] = value;
+      }
+    }
+    files.push(entry);
+  }
+  return { dirs: [...dirs.values()], files };
+}
+
+/** The print history this world answers with. */
+function historyOf(world: World): Obj[] {
+  if (!world.live) return world.liveHistory ?? (world.liveHistory = DEFAULT_HISTORY());
+  return liveOf(world).history;
+}
+
+/** A write changed the print state: the live printer and the fixed status both follow it. */
+function setPrintState(world: World, state: string, filename?: string): void {
+  const live = liveOf(world);
+  live.printState = state;
+  if (filename !== undefined) live.filename = filename;
+  const stats = world.status?.print_stats as Obj | undefined;
+  if (stats) {
+    stats.state = state;
+    if (filename !== undefined) stats.filename = filename;
+  }
+}
+
+/** A write set one heater's target: the live printer and the fixed status both follow it. */
+function setTarget(world: World, heater: string, target: number): void {
+  liveOf(world).targets[heater] = target;
+  const object = world.status?.[heater] as Obj | undefined;
+  if (object) object.target = target;
+}
+
+function metadataAnswer(over: Obj = {}): Obj {
+  return { filename: 'benchy.gcode', estimated_time: 3600, layer_count: 120, layer_height: 0.2, object_height: 24, ...over };
+}
+
+const DISK_USAGE = { used: 41e9, free: 59e9, total: 100e9 };
+
+/** A file entry as Moonraker lists it: the extended fields sit beside the file's own. */
+function fileEntry(name: string, over: Obj = {}): Obj {
+  return {
+    path: name, modified: 1700000000, size: 1048576, permissions: 'rw',
+    slicer: 'PrusaSlicer', slicer_version: '2.7.1', estimated_time: 3600, filament_weight_total: 42.5,
+    layer_height: 0.2, last_printed: 1700000500,
+    ...over,
+  };
+}
+
+/** The live printer of a world: what a test set, over the defaults of an idle printer with two files. */
+function liveOf(world: World): Live {
+  const base: Live = {
+    printState: 'standby', filename: '', progress: 0, idle: 'Idle', klippy: 'ready', connected: true, gcode: [],
+    files: DEFAULT_FILES(),
+    history: DEFAULT_HISTORY(),
+    targets: { extruder: 0, heater_bed: 0 }, refuse: {}, hang: [], config: CONFIG_SETTINGS, extra: {},
+  };
+  if (!world.live) {
+    world.live = base;
+    return base;
+  }
+  // Materialised once, so that what a write changes stays changed for the next request.
+  const live = { ...base, ...world.live } as Live;
+  world.live = live;
+  return live;
+}
+
+/** A Moonraker that answers like an idle printer, with what a test wants changed. */
+function world(options: World = {}): World {
+  return {
+    server: serverInfo(options.server),
+    info: printerInfo(options.info),
+    objects: options.objects ?? DEFAULT_OBJECTS,
+    status: options.status ?? printingStatus(),
+    metadata: options.metadata ?? metadataAnswer(),
+    disk: options.disk ?? DISK_USAGE,
+    over: options.over,
+    delayMs: options.delayMs,
+    live: options.live,
+  };
+}
+
+const GCODE_RE = /^SET_HEATER_TEMPERATURE HEATER=([A-Za-z0-9_][A-Za-z0-9_.\- ]{0,39}) TARGET=([0-9]+(?:\.[0-9]+)?)$/;
+
+/** What the fake printer does with one write, in Moonraker's shape: a status code and the body of its answer. */
+function writeAnswer(world: World, url: URL, method: string): { status: number; body: Obj } {
+  const live = liveOf(world);
+  const name = url.pathname;
+  if (method === 'DELETE') {
+    if (!name.startsWith('/server/files/gcodes/')) return { status: 404, body: { error: { code: 404, message: 'Not found' } } };
+    const target = decodeURIComponent(name.slice('/server/files/gcodes/'.length));
+    const index = filesOf(world).findIndex(file => file.path === target);
+    if (index < 0) return { status: 404, body: { error: { code: 404, message: 'File not found' } } };
+    const [item] = filesOf(world).splice(index, 1);
+    return { status: 200, body: { result: { item, action: 'delete_file' } } };
+  }
+  const refused = live.refuse[name];
+  if (refused) return { status: refused.status, body: { error: { code: refused.status, message: refused.message } } };
+  switch (name) {
+    case '/printer/print/start': {
+      const file = url.searchParams.get('filename') ?? '';
+      // A failed print (`error`) is over: Klipper's own SDCARD_PRINT_FILE starts a new one from it.
+      if (!['standby', 'complete', 'cancelled', 'error'].includes(live.printState)) {
+        return { status: 400, body: { error: { code: 400, message: 'Printer is not ready' } } };
+      }
+      if (!filesOf(world).some(entry => entry.path === file)) {
+        return { status: 404, body: { error: { code: 404, message: 'File not found' } } };
+      }
+      setPrintState(world, 'printing', file);
+      live.progress = 0;
+      return { status: 200, body: { result: { filename: file } } };
+    }
+    case '/printer/print/pause':
+      if (live.printState !== 'printing') return { status: 400, body: { error: { code: 400, message: 'Not printing' } } };
+      setPrintState(world, 'paused');
+      return { status: 200, body: { result: { state: 'paused' } } };
+    case '/printer/print/resume':
+      if (live.printState !== 'paused') return { status: 400, body: { error: { code: 400, message: 'Not paused' } } };
+      setPrintState(world, 'printing');
+      return { status: 200, body: { result: { state: 'printing' } } };
+    case '/printer/print/cancel':
+      if (!['printing', 'paused'].includes(live.printState)) {
+        return { status: 400, body: { error: { code: 400, message: 'No print in progress' } } };
+      }
+      setPrintState(world, 'cancelled');
+      return { status: 200, body: { result: { state: 'cancelled' } } };
+    case '/printer/emergency_stop':
+      // Moonraker sends Klipper's M112: the printer shuts the MCU down and the print is over.
+      live.klippy = 'shutdown';
+      setPrintState(world, 'error');
+      return { status: 200, body: { result: 'ok' } };
+    case '/printer/firmware_restart':
+      live.klippy = 'ready';
+      return { status: 200, body: { result: 'ok' } };
+    case '/printer/gcode/script': {
+      const script = url.searchParams.get('script') ?? '';
+      live.gcode.push(script);
+      const match = GCODE_RE.exec(script);
+      if (!match) return { status: 400, body: { error: { code: 400, message: 'Malformed command' } } };
+      const heater = match[1];
+      const object = heater === 'heater_bed' ? 'heater_bed' : heater;
+      if (!(world.objects ?? DEFAULT_OBJECTS).includes(object) && !(object in live.config)) {
+        return { status: 400, body: { error: { code: 400, message: `Unknown heater: ${heater}` } } };
+      }
+      setTarget(world, object, Number(match[2]));
+      return { status: 200, body: { result: 'ok' } };
+    }
     default:
       return { status: 404, body: { error: { code: 404, message: 'Not found' } } };
   }
 }
 
-/** A fake Moonraker: a node HTTP server that records every request and answers from the printer it was given. */
+/** What the fake printer answers a read, in Moonraker's shape: the status code and the body of a normal answer. */
+function plainAnswer(world: World, url: URL): { status: number; body: Obj } {
+  const live = world.live ? liveOf(world) : null;
+  if (live && !live.connected) {
+    // A Klipper that is not connected: `/printer/info` refuses with the 503 a real Moonraker sends.
+    if (url.pathname !== '/server/info') {
+      return { status: 503, body: { error: { code: 503, message: 'Klipper is not connected' } } };
+    }
+  }
+  switch (url.pathname) {
+    case '/server/info':
+      return { status: 200, body: { result: serverInfo({ ...(world.server ?? {}), ...(live ? {
+        klippy_connected: live.connected, klippy_state: live.connected ? live.klippy : 'disconnected' } : {}) }) } };
+    case '/printer/info':
+      return { status: 200, body: { result: printerInfo({ ...(world.info ?? {}), ...(live ? { state: live.klippy } : {}) }) } };
+    case '/printer/objects/list':
+      return { status: 200, body: { result: { objects: world.objects ?? DEFAULT_OBJECTS } } };
+    case '/printer/objects/query': {
+      const source = statusOf(world);
+      const status: Obj = {};
+      for (const [name, fields] of url.searchParams.entries()) {
+        if (!(world.objects ?? DEFAULT_OBJECTS).includes(name)) {
+          // A real Moonraker refuses the whole query when it names an object this printer does not have.
+          return { status: 400, body: { error: { code: 400, message: `Unknown object: ${name}` } } };
+        }
+        const props = source[name];
+        // A `null` in the status is an object Klipper did not report, so the answer leaves it out.
+        if (props === null) continue;
+        const wanted = fields ? fields.split(',') : null;
+        const value = (props ?? {}) as Obj;
+        status[name] = wanted ? Object.fromEntries(wanted.filter(k => k in value).map(k => [k, value[k]])) : value;
+      }
+      return { status: 200, body: { result: { status, eventtime: 1234.5 } } };
+    }
+    case '/server/files/metadata':
+      return { status: 200, body: { result: world.metadata ?? metadataAnswer() } };
+    case '/server/files/list':
+      return { status: 200, body: { result: plainListOf(world) } };
+    case '/server/files/directory': {
+      // `path=gcodes`, `path=gcodes/parts` ...: the folder below the gcodes root.
+      const folder = (url.searchParams.get('path') ?? '').replace(/^\/?gcodes\/?/, '');
+      if (folder.split('/').includes('..')) {
+        return { status: 400, body: { error: { code: 400, message: 'Invalid path' } } };
+      }
+      return {
+        status: 200,
+        body: { result: { ...directoryOf(world, folder, url.searchParams.get('extended') === 'true'),
+          disk_usage: world.disk ?? DISK_USAGE } },
+      };
+    }
+    case '/server/history/list':
+      return { status: 200, body: { result: { count: historyOf(world).length, jobs: historyOf(world) } } };
+    default:
+      return { status: 404, body: { error: { code: 404, message: 'Not found' } } };
+  }
+}
+
+/** A fake Moonraker: a node HTTP server that records every request, acts on the printer it was given and answers. */
 async function startFake(world: World): Promise<Fake> {
   const requests: Req[] = [];
   const sockets = new Set<Socket>();
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     requests.push({ method: req.method ?? '', path: req.url ?? '' });
+    const method = req.method ?? '';
+    if ((world.live?.hang ?? []).includes(url.pathname)) return; // never answers, so the script's budget decides
     const forced = world.over?.[url.pathname as Endpoint];
     const answer = forced
       ? { status: forced.status ?? 500, body: { error: { code: forced.status ?? 500, message: 'refused' } } as Obj }
-      : plainAnswer(world, url);
+      : method === 'GET' ? plainAnswer(world, url) : writeAnswer(world, url, method);
     const send = () => {
       try {
         if (forced?.big) {
@@ -442,70 +776,6 @@ async function startFake(world: World): Promise<Fake> {
       for (const socket of sockets) socket.destroy();
       server.close(() => resolve());
     }),
-  };
-}
-
-const DEFAULT_OBJECTS = ['webhooks', 'print_stats', 'idle_timeout', 'virtual_sdcard', 'display_status', 'extruder',
-  'heater_bed', 'fan', 'system_stats', 'toolhead', 'gcode_move'];
-
-function serverInfo(over: Obj = {}): Obj {
-  return { klippy_connected: true, klippy_state: 'ready', moonraker_version: 'v0.10.0-42', components: ['file_manager', 'history'], ...over };
-}
-
-/** `/printer/info` as a real Klipper reports it: `software_version` is the version, there is no `klippy_version`. */
-function printerInfo(over: Obj = {}): Obj {
-  return {
-    state: 'ready',
-    state_message: 'Printer is ready',
-    hostname: 'printer',
-    klipper_path: '/home/pi/klipper',
-    python_path: '/home/pi/klippy-env/bin/python',
-    process_id: 1421,
-    user_id: 1000,
-    group_id: 1000,
-    log_file: '/home/pi/printer_data/logs/klippy.log',
-    config_file: '/home/pi/printer_data/config/printer.cfg',
-    software_version: 'v0.13.0-311-g6c2d0c0b',
-    cpu_info: 'ARMv7 Processor rev 4 (v7l)',
-    ...over,
-  };
-}
-
-/** The status dict of a printer printing benchy.gcode at 42 %. */
-function printingStatus(over: Obj = {}): Obj {
-  return {
-    webhooks: { state: 'ready', state_message: 'Printer is ready' },
-    print_stats: {
-      filename: 'benchy.gcode', total_duration: 1200.5, print_duration: 600, filament_used: 1234.5,
-      state: 'printing', message: '', info: { total_layer: null, current_layer: null }, ...over,
-    },
-    idle_timeout: { state: 'Idle', printing_time: 0 },
-    virtual_sdcard: { path: 'benchy.gcode', progress: 0.42, is_active: true, file_position: 420, file_size: 1000 },
-    display_status: { progress: 0.42, message: null },
-    extruder: { temperature: 210.4, target: 210, power: 0.4 },
-    heater_bed: { temperature: 60.2, target: 60, power: 0.3 },
-    fan: { speed: 0.75, rpm: null },
-    system_stats: { sysload: 0.42, cputime: 1.2, memavail: 524288, memtotal: 1048576 },
-  };
-}
-
-function metadataAnswer(over: Obj = {}): Obj {
-  return { filename: 'benchy.gcode', estimated_time: 3600, layer_count: 120, layer_height: 0.2, object_height: 24, ...over };
-}
-
-const DISK_USAGE = { used: 41e9, free: 59e9, total: 100e9 };
-
-/** A Moonraker that answers like a printing printer, with what a test wants changed. */
-function world(options: World = {}): World {
-  return {
-    server: serverInfo(options.server),
-    info: printerInfo(options.info),
-    objects: options.objects ?? DEFAULT_OBJECTS,
-    status: options.status ?? printingStatus(),
-    metadata: options.metadata ?? metadataAnswer(),
-    disk: options.disk ?? DISK_USAGE,
-    over: options.over,
-    delayMs: options.delayMs,
   };
 }
 
@@ -560,7 +830,7 @@ describe('the Klipper package', () => {
     if (!manifest.ok) return;
     expect(manifest.value.id).toBe('klipper');
     expect(manifest.value.name).toBe('Klipper printer');
-    expect(manifest.value.version).toBe('1.1.1');
+    expect(manifest.value.version).toBe('1.2.0');
     expect(manifest.value.requires?.api).toBe(35);
     expect(manifest.value.requires?.api).toBeLessThanOrEqual(WIDGET_API_LEVEL);
     // 35 is the level of `spec.guard` (the busy check a restart asks); the rest of the spec (`datasets.<id>.args` at
@@ -595,7 +865,9 @@ describe('the Klipper package', () => {
     const scripts = validateScriptFiles(manifest.value, files.value);
     expect(scripts.ok, scripts.ok ? '' : scripts.error).toBe(true);
     expect(Object.keys(files.value).sort()).toEqual([
-      'README.md', 'scripts/guard.sh', 'scripts/lib/moonraker.sh', 'scripts/status.sh', 'scripts/summary.sh',
+      'README.md', 'scripts/command.sh', 'scripts/delete_file.sh', 'scripts/files.sh', 'scripts/guard.sh',
+      'scripts/history.sh', 'scripts/lib/moonraker-control.sh', 'scripts/lib/moonraker.sh', 'scripts/preheat.sh',
+      'scripts/start.sh', 'scripts/status.sh', 'scripts/summary.sh', 'scripts/temperature.sh',
     ]);
   });
 
@@ -610,43 +882,98 @@ describe('the Klipper package', () => {
     expect(supportsPlatform(definition, 'freebsd')).toBe(false);
   });
 
-  it('has one viewer-level permission, used by the data and the dataset, and no action at all', () => {
+  it('declares the viewer permission and one admin permission per kind of change, all limited to a server', () => {
     if (!manifest.ok) return;
-    expect(manifest.value.permissions.map(p => p.id)).toEqual(['klipper.view']);
-    const permission = manifest.value.permissions[0];
-    expect(permission.defaultLevel).toBe('viewer');
-    expect(permission.risk).toBe('low');
-    expect(permission.scope).toBe('server');
+    expect(manifest.value.permissions.map(p => p.id)).toEqual([
+      'klipper.view', 'klipper.start', 'klipper.pause', 'klipper.cancel', 'klipper.temperature', 'klipper.files',
+      'klipper.update', 'klipper.estop', 'klipper.admin',
+    ]);
+    const [view, ...rest] = manifest.value.permissions;
+    expect(view.defaultLevel).toBe('viewer');
+    expect(view.risk).toBe('low');
+    expect(view.scope).toBe('server');
+    // Everything that changes the printer is admin by default: an administrator may still grant it to a user or a key.
+    for (const permission of rest) {
+      expect(permission.defaultLevel, permission.id).toBe('admin');
+      expect(permission.scope, permission.id).toBe('server');
+      expect(['medium', 'high'], permission.id).toContain(permission.risk);
+    }
+    // The emergency stop is implied by every permission that can move the printer, and taken by none of them.
+    const implied = rest.filter(p => (p.implies ?? []).includes('klipper.estop')).map(p => p.id);
+    expect(implied).toEqual(['klipper.start', 'klipper.pause', 'klipper.cancel', 'klipper.temperature']);
+    const estop = manifest.value.permissions.find(p => p.id === 'klipper.estop')!;
+    expect(estop.implies ?? []).toEqual([]);
+    // The data, the summary, the files and the history are readable with the viewer permission alone.
     expect(manifest.value.widgets[0].spec?.data.permission).toBe('klipper.view');
-    expect(manifest.value.widgets[0].spec?.datasets?.summary.permission).toBe('klipper.view');
-    expect(widget.spec.actions ?? []).toEqual([]);
-    expect(widget.spec.screens ?? {}).toEqual({});
-    expect(widget.spec.schedules ?? []).toEqual([]);
-    // Nothing in the package writes: no upload/download/display action and no script that is run by an action.
-    const text = JSON.stringify(widget.spec);
-    for (const forbidden of ['"kind"', 'gcode', 'FIRMWARE_RESTART', 'printer/print', 'printer/gcode']) {
-      if (forbidden === 'FIRMWARE_RESTART') expect(text).not.toContain('"FIRMWARE_RESTART"');
-      else expect(text.toLowerCase()).not.toContain(`"${forbidden.toLowerCase()}"`);
+    const datasets = manifest.value.widgets[0].spec?.datasets ?? {};
+    for (const id of ['summary', 'files', 'history']) expect(datasets[id], id).toMatchObject({ permission: 'klipper.view' });
+  });
+
+  it('gives every action exactly the permission of what it does', () => {
+    const actions = (widget.spec.actions ?? []) as { id: string; permission?: string; kind?: string }[];
+    const expected: Record<string, string> = {
+      files_open: 'klipper.view', control_open: 'klipper.view', start: 'klipper.start', pause: 'klipper.pause',
+      resume: 'klipper.pause', cancel: 'klipper.cancel', emergency_stop: 'klipper.estop',
+      firmware_restart: 'klipper.update', set_temperature: 'klipper.temperature', preheat: 'klipper.temperature',
+      heaters_off: 'klipper.temperature', delete_file: 'klipper.files',
+    };
+    expect(actions.map(a => a.id).sort()).toEqual(Object.keys(expected).sort());
+    for (const action of actions) expect(action.permission, action.id).toBe(expected[action.id]);
+    // No action is a command action (nothing runs a shell command of a caller) and none takes free text.
+    for (const action of actions) {
+      expect(action.kind, action.id).not.toBe('command');
+      const params = ((action as unknown as { params?: Record<string, { type?: string }> }).params) ?? {};
+      for (const [name, spec] of Object.entries(params)) {
+        expect(spec.type, `${action.id}.${name}`).not.toBe('text');
+      }
     }
   });
 
   it('runs every script as the shell account, with a Linux script only', () => {
     const scripts = widget.spec.scripts as Record<string, { as?: string; files?: Record<string, string>; params?: Obj }>;
-    expect(Object.keys(scripts).sort()).toEqual(['guard', 'status', 'summary']);
+    expect(Object.keys(scripts).sort()).toEqual([
+      'command', 'delete_file', 'files', 'guard', 'history', 'preheat', 'start', 'status', 'summary', 'temperature',
+    ]);
     for (const [id, script] of Object.entries(scripts)) {
       expect(script.as, id).toBe('shell');
       expect(Object.keys(script.files ?? {}), id).toEqual(['linux']);
       expect(script.files!.linux.endsWith('.sh'), id).toBe(true);
     }
     expect(widget.spec.data.as).toBe('shell');
+    // Every script that can change the printer includes the control program after the shared core, and the read-only
+    // ones include the core alone.
+    const writes = ['command', 'delete_file', 'preheat', 'start', 'temperature'];
+    for (const [id, script] of Object.entries(scripts)) {
+      const include = ((script as unknown as { include: Record<string, string[]> }).include).linux;
+      expect(include[0], id).toBe('scripts/lib/moonraker.sh');
+      if (writes.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-control.sh']);
+      else expect(include, id).toEqual(['scripts/lib/moonraker.sh']);
+    }
   });
 
   it('refreshes every 15 seconds and caches for 15, and asks for a strict Moonraker address', () => {
     expect(widget.refresh_interval).toBe(15);
     expect(widget.spec.data.cacheSec).toBe(15);
     expect(widget.spec.datasets.summary.cacheSec).toBe(15);
-    const settings = widget.config_schema as { key: string; default?: unknown }[];
-    expect(settings.map(s => s.key)).toEqual(['moonraker_url', 'title']);
+    const settings = widget.config_schema as { key: string; default?: unknown; requires_permission?: string }[];
+    expect(settings.map(s => s.key)).toEqual([
+      'moonraker_url', 'title', 'control', 'pla_nozzle', 'petg_nozzle', 'abs_nozzle', 'tpu_nozzle', 'pla_bed',
+      'petg_bed', 'abs_bed', 'tpu_bed',
+    ]);
+    // The control switch, the address and every preset are guarded by the admin permission of this package: pointing
+    // the widget at another printer, or changing what "preheat" heats to, is an admin's decision, not a viewer's.
+    expect(settings.filter(s => s.requires_permission).map(s => s.key)).toEqual([
+      'moonraker_url', 'control', 'pla_nozzle', 'petg_nozzle', 'abs_nozzle', 'tpu_nozzle', 'pla_bed', 'petg_bed',
+      'abs_bed', 'tpu_bed',
+    ]);
+    for (const setting of settings.filter(s => s.requires_permission)) {
+      expect(setting.requires_permission, setting.key).toBe('klipper.admin');
+    }
+    expect(settings[2].requires_permission).toBe('klipper.admin');
+    expect(settings[2].default).toBe('status');
+    // The presets are the ones the README documents.
+    expect(settings.slice(3, 7).map(s => s.default)).toEqual([200, 235, 245, 220]);
+    expect(settings.slice(7, 11).map(s => s.default)).toEqual([60, 80, 100, 50]);
     expect(settings[0].default).toBe('http://127.0.0.1:7125');
     const params = (widget.spec.scripts.status as { params: Record<string, { pattern: string; default: string }> }).params;
     expect(params.moonraker_url.default).toBe('http://127.0.0.1:7125');
@@ -823,11 +1150,12 @@ describe('the Klipper views', () => {
     expect(short[0].items).toHaveLength(1);
   });
 
-  it('leads the bottom line with the file name, and keeps every pair in its hover title', () => {
+  it('leads the bottom line with the time left, then the file name, and keeps every pair in its hover title', () => {
     const ctx = { data: printing(), config: { look: 'print' } };
     const info = blocks.filter((b): b is Extract<Block, { type: 'info' }> => b.type === 'info' && evalCond(b.when ?? {}, ctx));
     expect(info).toHaveLength(1);
-    expect(visibleInfo(info[0].items, ctx)[0]).toEqual({ label: 'File', value: '{data.filename}', when: { field: 'data.filename', exists: true } });
+    expect(visibleInfo(info[0].items, ctx)[0]).toMatchObject({ label: 'Left', value: '{data.remainingLabel}' });
+    expect(visibleInfo(info[0].items, ctx)[1]).toEqual({ label: 'File', value: '{data.filename}', when: { field: 'data.filename', exists: true } });
   });
 
   it('puts the numbers the tiles cannot hold on the info line, most important first', () => {
@@ -835,9 +1163,9 @@ describe('the Klipper views', () => {
     const info = blocks.filter((b): b is Extract<Block, { type: 'info' }> => b.type === 'info' && evalCond(b.when ?? {}, ctx));
     expect(info).toHaveLength(1);
     expect(visibleInfo(info[0].items, ctx).map(pair => pair.label))
-      .toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
+      .toEqual(['Left', 'File', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
     expect(visibleInfo(info[0].items, ctx).map(pair => pair.value)).toEqual([
-      '{data.filename}', '{data.remainingLabel}', '{data.nozzle.temp}/{data.nozzle.targetLabel}',
+      '{data.remainingLabel}', '{data.filename}', '{data.nozzle.temp}/{data.nozzle.targetLabel}',
       '{data.bed.temp}/{data.bed.targetLabel}', '{data.layer} / {data.layers}', '{data.elapsedSec}', '{data.fanPct}',
       '{data.klipperVersion}',
     ]);
@@ -924,15 +1252,16 @@ describe('the Klipper views', () => {
       expect(tiles[0].bar).toBe('{data.progressPct}');
       // The tile is the whole width: the longest state label ("Cancelled") must fit it without clipping.
       expect(tileMinWidth(9), 'the framework agrees a full-width tile holds the longest state').toBeLessThanOrEqual(box.width);
-      // The file name leads the bottom line; the rest follows in the order of importance.
-      expect(info.map(pair => pair.label)).toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
+      // The time left leads the bottom line (it has no tile below 280 px), then the file name; the rest follows in the order of importance.
+      expect(info.map(pair => pair.label)).toEqual(['Left', 'File', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
     }
     // The default size has one tile per number, in the order of importance, the temperatures included; only the layer
     // waits for a taller widget.
     const print = shownAt('print', declared.default_size, printing());
     expect(print.box).toMatchObject({ heightSize: 'md' });
-    expect(print.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed']);
-    expect(print.tiles[4].value).toBe('{data.bed.temp}');
+    expect(print.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Nozzle', 'Bed']);
+    expect(print.info[0].label).toBe('Left');
+    expect(print.tiles[3].value).toBe('{data.bed.temp}');
     expect(shownAt('print', { w: 10, h: 6 }, printing()).tiles.map(t => t.label))
       .toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed', 'Layer']);
 
@@ -1157,10 +1486,23 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
     const asked = await (await fetch(`${fake.url}/printer/objects/query?print_stats&extruder`)).json();
     expect(Object.keys(asked.result.status).sort()).toEqual(['extruder', 'print_stats']);
     expect((await fetch(`${fake.url}/printer/objects/query?print_stats&does_not_exist`)).status).toBe(400);
-    // The disk usage sits beside `result`, which is a list of files: reading it as the result loses it.
-    const directory = await (await fetch(`${fake.url}/server/files/directory?path=gcodes&extended=false`)).json();
-    expect(directory.result).toEqual([{ path: 'benchy.gcode', modified: 1700000000, size: 1048576, permissions: 'rw' }]);
-    expect(directory.disk_usage.total).toBe(100e9);
+    // The plain file list carries no metadata at all, whatever `extended` says: a real Moonraker ignores it there.
+    const listed = await (await fetch(`${fake.url}/server/files/list?root=gcodes&extended=true`)).json();
+    expect(listed.result).toEqual([
+      { path: 'benchy.gcode', modified: 1700000000, size: 1048576, permissions: 'rw' },
+      { path: 'parts/bracket.gcode', modified: 1700000000, size: 1048576, permissions: 'rw' },
+    ]);
+    // The directory endpoint answers one folder: a file is named without it (`filename`, not `path`), the folders below
+    // it come in `dirs`, and the disk usage sits beside both.
+    const directory = await (await fetch(`${fake.url}/server/files/directory?path=gcodes&extended=true`)).json();
+    expect(directory.result.dirs).toEqual([{ dirname: 'parts', modified: 1700000000, size: 0, permissions: 'rw' }]);
+    expect(directory.result.files).toHaveLength(1);
+    expect(directory.result.files[0]).toMatchObject({ filename: 'benchy.gcode', size: 1048576, slicer: 'PrusaSlicer' });
+    expect(directory.result.files[0].path).toBeUndefined();
+    expect(directory.result.disk_usage.total).toBe(100e9);
+    const parts = await (await fetch(`${fake.url}/server/files/directory?path=gcodes/parts&extended=false`)).json();
+    expect(parts.result.files).toEqual([{ filename: 'bracket.gcode', modified: 1700000000, size: 1048576, permissions: 'rw' }]);
+    expect(parts.result.files[0].slicer).toBeUndefined();
     const metadata = await (await fetch(`${fake.url}/server/files/metadata?filename=benchy.gcode`)).json();
     expect(metadata.result.layer_count).toBe(120);
   });
@@ -1490,9 +1832,9 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
     const compact = await collect(world(), { mode: 'summary' });
     expectAllowed(compact.requests);
     expect(Object.keys(compact.data).sort()).toEqual([
-      'available', 'bed', 'elapsedSec', 'filename', 'flags', 'klipperState', 'klipperVersion', 'layers', 'message',
-      'moonrakerVersion', 'notice', 'nozzle', 'progressPct', 'remainingLabel', 'remainingSec', 'state', 'stateLabel',
-      'tone',
+      'available', 'bed', 'elapsedSec', 'filename', 'flags', 'heaters', 'klipperState', 'klipperVersion', 'layers',
+      'message', 'moonrakerVersion', 'notice', 'nozzle', 'progressPct', 'remainingLabel', 'remainingSec', 'state',
+      'stateLabel', 'tone',
     ]);
     expect(compact.data.state).toBe(full.data.state);
     expect(compact.data.progressPct).toBe(full.data.progressPct);
@@ -1501,7 +1843,8 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
     expect(compact.data.bed).toEqual(full.data.bed);
     expect(compact.data.flags).toEqual(full.data.flags);
     expect(compact.data.extruders).toBeUndefined();
-    expect(compact.data.heaters).toBeUndefined();
+    expect(compact.data.heaters).toEqual(full.data.heaters);
+    expect(compact.data.sensors).toBeUndefined();
   });
 
   it('only ever sends GET, only to the fixed paths, and at most six requests per run', async () => {
@@ -1562,6 +1905,887 @@ describe('the Klipper scripts are read-only', () => {
     expect(text).toContain('REQUEST_TIMEOUT = 4.0');
     expect(text).toContain('TOTAL_BUDGET = 10.0');
   });
+});
+
+describe('the Klipper controls on the screens', () => {
+  const manifest = validateManifest(raw);
+  if (!manifest.ok) throw new Error(manifest.error);
+  const spec = raw.widgets[0].spec as {
+    actions: { id: string; label: string; permission?: string; when?: unknown; params?: Record<string, unknown>;
+      confirm?: { text: string; destructive?: boolean } }[];
+    view: { blocks: Block[] };
+    screens: Record<string, { kind: string; load: Record<string, unknown>; blocks: Block[] }>;
+    menu: { id: string; screen: string; label: string }[];
+  };
+  const actions = new Map(spec.actions.map(a => [a.id, a]));
+  /** The action as the browser sees it: the parameters' defaults go with it, and the variants keep their conditions. */
+  const publicAction = (id: string) => {
+    const a = actions.get(id)!;
+    return { id: a.id, label: a.label, permission: a.permission, when: a.when, params: a.params as never,
+      variants: undefined } as unknown as Parameters<typeof actionApplies>[0];
+  };
+
+  /** What a person may run, given the permissions granted to them (the emergency stop comes with four of them). */
+  const granted = (...permissions: string[]) => {
+    const set = new Set(permissions);
+    if (['klipper.start', 'klipper.pause', 'klipper.cancel', 'klipper.temperature'].some(p => set.has(p))) {
+      set.add('klipper.estop');
+    }
+    return set;
+  };
+
+  /** The buttons one person sees on the Print look at one size: what the framework would draw, from the real rules. */
+  const buttonsAt = (size: { w: number; h: number }, data: Reading, control: string, permissions: Set<string>) => {
+    const px = sizeInPixels(toGridSize(size));
+    const body = { w: px.w - 24, h: px.h - 36 - 24 };
+    const ctx = { data, config: { look: 'print', control } };
+    const block = spec.view.blocks.find(b => b.type === 'buttons' && (!b.when || evalCond(b.when, ctx))) as
+      Extract<Block, { type: 'buttons' }> | undefined;
+    if (!block) return [];
+    if (!fitsBox(block, sizeClassFor(body.w), heightClassFor(body.h))) return [];
+    return block.actions
+      .map(id => publicAction(id))
+      .filter(action => permissions.has(String(action.permission)) && actionApplies(action, ctx))
+      .map(action => action.id);
+  };
+
+  const printing = (): Reading => ({
+    available: true, notice: '', state: 'printing', stateLabel: 'Printing', tone: 'success', klipperState: 'ready',
+    message: '', filename: 'benchy.gcode', progressPct: 42, elapsedSec: 600, remainingSec: 3000, remainingLabel: '50 min',
+    layer: 12, layers: 120, nozzle: { name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' },
+    bed: { name: 'bed', label: 'Bed', temp: 60.2, target: 60, targetLabel: '60 °C' },
+    heaters: [], sensors: [], filament: [], fanPct: 75, diskFreeBytes: 59e9, diskUsedPct: 41,
+    flags: { printing: 1, paused: 0, failed: 0, ready: 1, filamentOut: 0 },
+  });
+  const paused = (): Reading => ({ ...printing(), state: 'paused', stateLabel: 'Paused',
+    flags: { printing: 0, paused: 1, failed: 0, ready: 1, filamentOut: 0 } });
+  const idle = (): Reading => ({ available: true, notice: '', state: 'standby', stateLabel: 'Idle', tone: '',
+    klipperState: 'ready', message: '', heaters: [], sensors: [], filament: [],
+    flags: { printing: 0, paused: 0, failed: 0, ready: 1, filamentOut: 0 } });
+
+  it('offers pause, cancel and the files on a printing printer, and only what fits', () => {
+    const everything = granted('klipper.view', 'klipper.start', 'klipper.pause', 'klipper.cancel');
+    // The default size shows the row; the smallest look hides it, and the menu stays.
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', everything)).toEqual(['pause', 'cancel']);
+    expect(buttonsAt({ w: 4, h: 3 }, printing(), 'control', everything)).toEqual([]);
+    expect(buttonsAt({ w: 6, h: 5 }, paused(), 'control', everything)).toEqual(['resume', 'cancel']);
+    // An idle printer starts a file from the same row.
+    expect(buttonsAt({ w: 6, h: 5 }, idle(), 'control', everything)).toEqual(['files_open']);
+    // "Status only" hides every button of the row, whatever the state.
+    for (const data of [printing(), paused(), idle()]) {
+      expect(buttonsAt({ w: 6, h: 5 }, data, 'status', everything)).toEqual([]);
+      expect(buttonsAt({ w: 6, h: 5 }, data, '', everything)).toEqual([]);
+    }
+    // A person without the permission of an action does not see its button.
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', granted('klipper.view'))).toEqual([]);
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', granted('klipper.view', 'klipper.pause')))
+      .toEqual(['pause']);
+    // Browsing the files needs the viewer permission alone: the screen can print and delete nothing without its own.
+    expect(buttonsAt({ w: 6, h: 5 }, idle(), 'control', granted('klipper.view'))).toEqual(['files_open']);
+  });
+
+  it('never relies on hiding a button: the server refuses the same actions without it', () => {
+    // `when` and the permission of an action only decide what the browser draws: `actionApplies` is the whole rule,
+    // and the package's scripts check the setting and the printer's state again, on the server (see the control tests).
+    expect(actions.get('pause')!.when).toEqual({ all: [{ field: 'config.control', equals: 'control' },
+      { field: 'data.state', equals: 'printing' }] });
+    // `start` and `delete_file` are row buttons: their table carries the condition (see the Files table test).
+    for (const id of ['pause', 'resume', 'cancel', 'emergency_stop', 'set_temperature', 'preheat', 'heaters_off',
+      'firmware_restart']) {
+      const a = actions.get(id)!;
+      expect(JSON.stringify(a.when), id).toContain('config.control');
+    }
+  });
+
+  it('keeps the emergency stop reachable, apart, and always allowed while control is on', () => {
+    const estop = actions.get('emergency_stop')!;
+    expect(estop.confirm).toMatchObject({ destructive: true });
+    expect(estop.confirm!.text).toMatch(/needs a firmware restart/);
+    // It is drawn on every state a printer can be in, and only the control setting takes it away.
+    for (const data of [printing(), paused(), idle()]) {
+      for (const control of ['control', 'status']) {
+        const applies = actionApplies(publicAction('emergency_stop'), { data, config: { look: 'print', control } });
+        expect(applies, `${data.state}/${control}`).toBe(control === 'control');
+      }
+    }
+    // On the Control page it is a red notice of its own, not a section somebody has to open first: the warning and the
+    // button are the same line, right under the print buttons and above everything that changes a temperature.
+    const control = spec.screens.control;
+    const index = control.blocks.findIndex(block => block.type === 'notice'
+      && (block as { action?: string }).action === 'emergency_stop');
+    expect(index).toBeGreaterThan(0);
+    const notice = control.blocks[index] as Extract<Block, { type: 'notice' }>;
+    expect(notice.level).toBe('error');
+    expect(notice.actionLabel).toBe('Emergency stop');
+    expect(notice.text).toMatch(/firmware restart/);
+    expect(notice.when).toEqual({ field: 'config.control', equals: 'control' });
+    // Nothing on the page hides it behind a state, a look or a tab.
+    expect(control.blocks.filter(block => block.type === 'section')).toHaveLength(0);
+    const buttonsAt = control.blocks.findIndex(block => block.type === 'buttons');
+    expect(index).toBeGreaterThan(buttonsAt);
+    expect(control.blocks.findIndex(block => block.type === 'editor')).toBeGreaterThan(index);
+    expect(control.blocks.findIndex(block => block.type === 'view'
+      && String((block as { path?: string }).path).includes('history'))).toBeGreaterThan(index);
+    // The menu opens that page, so the stop is one tap from the menu.
+    expect(spec.menu.map(entry => entry.screen)).toContain('control');
+  });
+
+  it('confirms every destructive action in the plainest words it has', () => {
+    expect(actions.get('cancel')!.confirm).toMatchObject({ destructive: true });
+    expect(actions.get('cancel')!.confirm!.text).toMatch(/cannot be resumed/);
+    expect(actions.get('start')!.confirm!.text).toMatch(/bed is clear and the right filament is loaded/);
+    for (const id of ['pause', 'resume', 'emergency_stop', 'firmware_restart', 'delete_file']) {
+      expect(actions.get(id)!.confirm, id).toBeDefined();
+    }
+    expect(actions.get('firmware_restart')).toMatchObject({ disruptive: true });
+  });
+
+  it('opens the Files page from the menu and from the idle printer, with the table an agent can read', () => {
+    const files = spec.screens.files;
+    expect(files.kind).toBe('page');
+    expect(files.load).toEqual({ files: { dataset: 'files', args: {} } });
+    expect(spec.menu.map(entry => entry.id)).toEqual(['files', 'control']);
+    const views = files.blocks.filter(block => block.type === 'view') as Extract<Block, { type: 'view' }>[];
+    // Two tables, one with the row buttons and one without: a row action is tested against its row alone, so a setting
+    // cannot take a single button away (see the test below). Everything else about them is the same.
+    expect(views).toHaveLength(2);
+    expect(views[0].when).toEqual({ field: 'config.control', equals: 'control' });
+    expect(views[1].when).toEqual({ field: 'config.control', notEquals: 'control' });
+    const [table, readOnly] = views.map(view => view.view as { type: string; columns: unknown[]; rowActions?: string[];
+      bulk?: string[]; filter?: unknown; defaultSort?: unknown });
+    expect(readOnly.columns).toEqual(table.columns);
+    expect(readOnly.filter).toEqual(table.filter);
+    expect(table.type).toBe('table');
+    expect(table.rowActions).toEqual(['start', 'delete_file']);
+    expect(table.bulk).toEqual(['delete_file']);
+    expect(readOnly.rowActions).toBeUndefined();
+    expect(readOnly.bulk).toBeUndefined();
+    // The free space is at the top, and it is the printer's own number.
+    const info = files.blocks.find(block => block.type === 'info') as Extract<Block, { type: 'info' }>;
+    expect(info.items!.map(item => item.label)).toEqual(['Files', 'Free on the G-code disk', 'Disk used']);
+    expect(info.items!.map(item => item.value)).toEqual([
+      '{datasets.files.count}', '{datasets.files.diskFreeBytes}', '{datasets.files.diskUsedPct}',
+    ]);
+    // No upload and no download action: the package cannot reach the printer during a file transfer (see the README).
+    expect(spec.actions.some(action => (action as { kind?: string }).kind === 'upload'
+      || (action as { kind?: string }).kind === 'download')).toBe(false);
+    expect(table.rowActions).not.toContain('download_file');
+  });
+
+  it('writes every time as a date the ago format reads, and every length of time as words', () => {
+    const files = spec.screens.files;
+    const table = (files.blocks.find(block => block.type === 'view') as Extract<Block, { type: 'view' }>).view as
+      { columns: { title: string; value: string; format: string; sort?: string }[]; defaultSort?: { column: string; dir: string } };
+    const column = (title: string) => table.columns.find(one => one.title === title)!;
+    // `ago` reads a date string or a number of milliseconds, and the template gives it a string: a raw epoch number
+    // would be shown as it is ("1798791166424"), so the dataset prints an ISO date and the sort uses the number.
+    expect(column('Changed')).toMatchObject({ value: '{modified}', format: 'ago', sort: 'modifiedMs' });
+    expect(column('Last printed')).toMatchObject({ value: '{lastPrinted}', format: 'ago', sort: 'lastPrintedMs' });
+    expect(formatValue('2023-11-14T22:13:20Z', 'ago')).not.toMatch(/^\d+$/);
+    expect(formatValue('1798791166424', 'ago')).toBe('1798791166424');
+    // A print time and a duration are words from the script ("2h 10m"), never the duration format's "0m".
+    expect(column('Print time')).toMatchObject({ value: '{estimatedLabel}', format: 'text' });
+    expect(column('Filament')).toMatchObject({ value: '{filamentLabel}', format: 'text' });
+    expect(column('Layer')).toMatchObject({ value: '{layerLabel}', format: 'text' });
+    expect(table.columns.map(one => one.title)).toEqual([
+      'Name', 'Size', 'Changed', 'Print time', 'Filament', 'Slicer', 'Layer', 'Last printed',
+    ]);
+    // Newest first, as the look asks for.
+    expect(table.defaultSort).toEqual({ column: 'Changed', dir: 'desc' });
+    const history = (spec.screens.control.blocks.find(block => block.type === 'view'
+      && String((block as { path?: string }).path) === 'datasets.history.jobs') as Extract<Block, { type: 'view' }>).view as
+      { columns: { title: string; value: string; format: string }[] };
+    expect(history.columns.find(one => one.title === 'Started')).toMatchObject({ value: '{started}', format: 'ago' });
+    expect(history.columns.find(one => one.title === 'Duration')).toMatchObject({ value: '{durationLabel}', format: 'text' });
+  });
+
+  it('draws the row buttons of the Files table only where a row action can see the setting', () => {
+    // `rowButtons` tests an action's `when` against the ROW alone (DeclarativeWidget), never against the screen's
+    // context, so `config.control` is undefined there and a `when` naming it would hide the button for everybody. The
+    // gate is therefore the table block, which the real evaluation does read with the screen's context.
+    const files = spec.screens.files;
+    const views = files.blocks.filter(block => block.type === 'view') as Extract<Block, { type: 'view' }>[];
+    const withButtons = views.find(view => (view.view as { rowActions?: string[] }).rowActions?.length)!;
+    const withoutButtons = views.find(view => !(view.view as { rowActions?: string[] }).rowActions?.length)!;
+    const row = { path: 'benchy.gcode', printable: true };
+    const ctx = { data: idle(), config: { look: 'files', control: 'control' }, datasets: { files: { files: [row] } } };
+    const drawn = (view: Extract<Block, { type: 'view' }>, control: string) => {
+      const here = { ...ctx, config: { ...ctx.config, control } };
+      if (!evalCond(view.when!, here)) return [];
+      const table = view.view as { rowActions?: string[] };
+      return (table.rowActions ?? []).map(id => publicAction(id)).filter(a => !a.when || evalCond(a.when, row)).map(a => a.id);
+    };
+    expect(drawn(withButtons, 'control')).toEqual(['start', 'delete_file']);
+    expect(drawn(withButtons, 'status')).toEqual([]);
+    expect(drawn(withoutButtons, 'control')).toEqual([]);
+    expect(drawn(withoutButtons, 'status')).toEqual([]);
+    // So neither action may carry a `when` of its own: it would hide the button for everybody. The table decides, and
+    // the script checks the setting and the printer's state again before anything is sent.
+    expect(publicAction('start').when).toBeUndefined();
+    expect(publicAction('delete_file').when).toBeUndefined();
+  });
+
+  it('shows the Control page: state, temperatures with their controls, the print buttons and the history', () => {
+    const control = spec.screens.control;
+    expect(control.kind).toBe('page');
+    expect(Object.keys(control.load).sort()).toEqual(['history', 'summary']);
+    // The tiles: the state, the progress with its bar, what is left, the layer, and both temperatures with their target.
+    const tiles = (control.blocks.find(block => block.type === 'stat') as Extract<Block, { type: 'stat' }>).items;
+    expect(tiles.map(tile => tile.label)).toEqual(['State', 'Progress', 'Left', 'Layer', 'Nozzle', 'Bed']);
+    expect(tiles[1]).toMatchObject({ value: '{datasets.summary.progressPct}', unit: '%', bar: '{datasets.summary.progressPct}' });
+    expect(tiles[4]).toMatchObject({ value: '{datasets.summary.nozzle.temp}', format: 'temp' });
+    expect(tiles[5]).toMatchObject({ value: '{datasets.summary.bed.temp}', format: 'temp' });
+    // The buttons of the page are the print controls, and the page only offers them while control is allowed.
+    const buttons = control.blocks.filter(block => block.type === 'buttons') as Extract<Block, { type: 'buttons' }>[];
+    expect(buttons[0].actions).toEqual(['pause', 'resume', 'cancel', 'files_open']);
+    expect(buttons[0].when).toEqual({ field: 'config.control', equals: 'control' });
+    expect(buttons.map(block => block.actions).flat()).toContain('firmware_restart');
+    // The temperature controls are editors that submit the temperature action with the heater they hold.
+    const editors = control.blocks.filter(block => block.type === 'editor') as Extract<Block, { type: 'editor' }>[];
+    expect(editors.length).toBe(2);
+    expect(editors[0].submits.map(submit => submit.action)).toEqual(['set_temperature']);
+    expect(editors[1].submits.map(submit => submit.action)).toEqual(['preheat', 'heaters_off']);
+    for (const editor of editors) expect(editor.when).toEqual({ field: 'config.control', equals: 'control' });
+    const heaters = control.blocks.filter(block => block.type === 'view')
+      .map(block => (block as { path?: string }).path).filter(p => p === 'datasets.summary.heaters');
+    expect(heaters).toHaveLength(1);
+    const jobs = control.blocks.filter(block => block.type === 'view')
+      .map(block => (block as { path?: string }).path).filter(p => p === 'datasets.history.jobs');
+    expect(jobs).toHaveLength(1);
+    // The "Status only" notice is on the page, so nobody wonders why nothing can be pressed.
+    const notices = control.blocks.filter(block => block.type === 'notice') as Extract<Block, { type: 'notice' }>[];
+    expect(notices.some(notice => JSON.stringify(notice).includes('Status only'))).toBe(true);
+    // Every control of the page reads the setting with the real evaluation, and none of them is offered without it.
+    const ctx = { data: idle(), config: { look: 'control', control: 'status' }, datasets: {} };
+    const shown = (block: Block, here: Record<string, unknown>) => !('when' in block) || !block.when || evalCond(block.when, here);
+    for (const block of [...buttons, ...editors, ...notices.filter(notice => (notice as { action?: string }).action)]) {
+      expect(shown(block, ctx), JSON.stringify(block).slice(0, 60)).toBe(false);
+      expect(shown(block, { ...ctx, config: { look: 'control', control: 'control' } }),
+        JSON.stringify(block).slice(0, 60)).toBe(true);
+    }
+  });
+
+  it('keeps every control off the Print look, which stays a read-only tile row with its buttons', () => {
+    const printLook = spec.view.blocks.filter(block => {
+      const when = (block as { when?: { all?: unknown }; field?: string; equals?: unknown }).when;
+      return JSON.stringify(when ?? {}).includes('"print"') || !when;
+    });
+    const kinds = new Set(printLook.map(block => block.type));
+    // Only notices, tiles, the bottom line and the one row of buttons: nothing that sets a temperature or a file.
+    expect([...kinds].sort()).toEqual(['buttons', 'info', 'notice', 'stat']);
+    const buttons = printLook.find(block => block.type === 'buttons') as Extract<Block, { type: 'buttons' }>;
+    expect(buttons.actions).toEqual(['pause', 'resume', 'cancel', 'files_open']);
+    expect(buttons.hideBelowHeight).toBe('md');
+  });
+});
+
+describe.skipIf(!hasSh || !hasPython)('the Klipper files and history datasets', () => {
+  /** Run one dataset script as Bosun does: the address from the widget, the dataset's output cap in the environment. */
+  async function dataset(id: 'files' | 'history', fake: Fake, maxKb = 2048) {
+    const run = await runScript(id, { moonraker_url: fake.url }, { BOSUN_MAX_OUTPUT_BYTES: String(maxKb * 1024) });
+    expect(run.code, run.stderr).toBe(0);
+    return { data: JSON.parse(run.stdout) as Obj, stdout: run.stdout };
+  }
+
+  it('lists the files with the slicer\'s own numbers, one request per folder and never one per file', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    const { data } = await dataset('files', fake);
+    expect(data.available).toBe(true);
+    // The plain file list carries no metadata, so the metadata comes from the directory endpoint: one request for the
+    // root folder, one for `parts`. Two files, two folders, no request per file and none for the disk usage.
+    expect(fake.requests.map(request => request.path)).toEqual([
+      '/server/files/directory?path=gcodes&extended=true',
+      '/server/files/directory?path=gcodes/parts&extended=true',
+    ]);
+    const files = data.files as Obj[];
+    expect(files.map(file => file.path)).toEqual(['benchy.gcode', 'parts/bracket.gcode']);
+    expect(files[0]).toMatchObject({
+      path: 'benchy.gcode', sizeBytes: 1048576, slicer: 'PrusaSlicer 2.7.1', estimatedSec: 3600, filamentLabel: '42.5 g',
+      estimatedLabel: '1h', modified: '2023-11-14T22:13:20Z', layerLabel: '0.2 mm',
+    });
+    // The printer's own address never reaches the answer: a viewer reads the list, not where the printer is.
+    expect(JSON.stringify(data)).not.toContain(fake.url.replace('http://', ''));
+    expect(files[1]).toMatchObject({ path: 'parts/bracket.gcode', estimatedSec: 900, filamentLabel: '8.0 g' });
+    expect(data).toMatchObject({ count: 2, shown: 2, diskFreeBytes: 59e9, diskUsedPct: 41 });
+  });
+
+  it('walks the subfolders, skips the hidden ones and completes the rest from the plain list', async () => {
+    // 61 folders: more than one look reads, so the last one is listed without its metadata, from the plain list.
+    const many = Array.from({ length: 61 }, (_, i) => fileEntry(`f${String(i).padStart(2, '0')}/part.gcode`));
+    const fake = await startFake(world({ live: { files: [
+      fileEntry('top.gcode'), fileEntry('a/b/c/d/e/deep.gcode'), fileEntry('a/b/c/d/e/f/too-deep.gcode'),
+      fileEntry('.thumbs/hidden.gcode'), ...many,
+    ] } }));
+    fakes.push(fake);
+    const { data } = await dataset('files', fake);
+    const paths = (data.files as Obj[]).map(file => file.path);
+    // A folder five levels down is read; the one below it is not walked into, so its file comes from the plain list,
+    // without metadata.
+    expect(paths).toContain('a/b/c/d/e/deep.gcode');
+    expect(paths).toContain('a/b/c/d/e/f/too-deep.gcode');
+    const deep = (data.files as Obj[]).find(file => file.path === 'a/b/c/d/e/f/too-deep.gcode')!;
+    expect(deep.slicer).toBeUndefined();
+    // A hidden folder is never read.
+    expect(paths.some(name => String(name).includes('.thumbs'))).toBe(false);
+    expect(fake.requests.some(request => request.path.includes('.thumbs'))).toBe(false);
+    // Every folder of the walk asked for its metadata, and the walk stopped at its folder budget.
+    const walk = fake.requests.filter(request => request.path.includes('/server/files/directory'));
+    expect(walk.length).toBeLessThanOrEqual(60);
+    for (const request of walk) expect(request.path).toContain('extended=true');
+    // The names the walk did not reach still appear, from the plain list, without their metadata.
+    expect(paths).toContain('f60/part.gcode');
+    expect(data.notice).toMatch(/more folders than Bosun reads/);
+  });
+
+  it('shows a subfolder as a path, and drops any name that is a path trick', async () => {
+    const fake = await startFake(world({ live: { files: [
+      fileEntry('deep/inside/a part.gcode'),
+      fileEntry('../printer.cfg'), fileEntry('/etc/passwd'), fileEntry('gcodes/../../x.gcode'),
+      fileEntry('ok.gcode'),
+    ] } }));
+    fakes.push(fake);
+    const { data } = await dataset('files', fake);
+    expect((data.files as Obj[]).map(file => file.path)).toEqual(['deep/inside/a part.gcode', 'ok.gcode']);
+    expect(data.count).toBe(2);
+  });
+
+  it('stops at 2000 files and says how many there are, in an answer that stays inside its cap', async () => {
+    const many = Array.from({ length: 2500 }, (_, i) => fileEntry(`part-${String(i).padStart(5, '0')}.gcode`, {
+      estimated_time: 1000 + i, filament_weight_total: 5.5,
+    }));
+    const fake = await startFake(world({ live: { files: many } }));
+    fakes.push(fake);
+    const { data, stdout } = await dataset('files', fake, 2048);
+    expect(data.count).toBe(2500);
+    expect(data).toMatchObject({ truncated: 1, shown: 2000 });
+    expect((data.files as Obj[]).length).toBe(2000);
+    expect(data.notice).toMatch(/2500 print files; 2000 are shown/);
+    expect(Buffer.byteLength(stdout, 'utf8')).toBeLessThanOrEqual(2048 * 1024);
+  }, 60_000);
+
+  it('says the files cannot be read when Moonraker hides them, with the printer\'s own sentence', async () => {
+    const fake = await startFake(world({ over: {
+      '/server/files/list': { status: 403 }, '/server/files/directory': { status: 403 } } }));
+    fakes.push(fake);
+    const { data } = await dataset('files', fake);
+    expect(data.available).toBe(false);
+    expect(String(data.notice)).toMatch(/403/);
+    expect(data.files).toBeUndefined();
+  });
+
+  it('lists the last twenty prints with their result, duration and filament', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    const { data } = await dataset('history', fake);
+    expect(fake.requests.map(request => new URL(request.path, 'http://127.0.0.1').pathname))
+      .toEqual(['/server/history/list']);
+    expect(fake.requests[0].path).toContain('limit=20');
+    const jobs = data.jobs as Obj[];
+    expect(jobs.map(job => job.file)).toEqual(['benchy.gcode', 'parts/bracket.gcode']);
+    expect(jobs[0]).toMatchObject({ file: 'benchy.gcode', status: 'completed', statusLabel: 'Completed',
+      durationSec: 3600, durationLabel: '1h', filamentLabel: '4200 mm', started: '2023-11-14T22:13:20Z' });
+    expect(jobs[1]).toMatchObject({ file: 'parts/bracket.gcode', status: 'cancelled' });
+    expect(data.available).toBe(true);
+  });
+
+  it('says the history cannot be read when the component is missing', async () => {
+    const fake = await startFake(world({ over: { '/server/history/list': { status: 404 } } }));
+    fakes.push(fake);
+    const { data } = await dataset('history', fake);
+    expect(data.available).toBe(false);
+    expect(data.jobs).toBeUndefined();
+    expect(String(data.notice)).toMatch(/history/i);
+  });
+
+  it('takes the printer address from the widget settings for both datasets', () => {
+    for (const id of ['files', 'history']) {
+      const datasetSpec = (raw.widgets[0].spec.datasets as Record<string, { args?: Obj }>)[id];
+      expect(datasetSpec.args, id).toEqual({ moonraker_url: 'config.moonraker_url' });
+    }
+  });
+});
+
+describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
+  const manifest = validateManifest(raw);
+  if (!manifest.ok) throw new Error(manifest.error);
+  const spec = raw.widgets[0].spec as {
+    scripts: Record<string, { params: Record<string, unknown>; include: Record<string, string[]> }>;
+    actions: { id: string; permission?: string; kind?: string; params?: Record<string, unknown>; when?: unknown;
+      variants?: { script: string; args: Record<string, string> }[] }[];
+    view: { blocks: Block[] };
+    screens: Record<string, { kind: string; load: Record<string, unknown>; blocks: Block[] }>;
+    menu: { id: string; screen: string }[];
+    datasets: Record<string, { script: string; permission: string; args?: Record<string, string> }>;
+  };
+
+  /** A fake printer a test steers, closed after it. */
+  async function printer(live: Partial<Live> = {}, objects?: string[]): Promise<Fake> {
+    const one = await startFake(world({ live, ...(objects ? { objects } : {}) }));
+    fakes.push(one);
+    return one;
+  }
+
+  /** The objects a printer with a `heater_generic` chamber and a filament sensor reports. */
+  const WITH_CHAMBER = [...DEFAULT_OBJECTS, 'heater_generic chamber'];
+  const chamberStatus = { 'heater_generic chamber': { temperature: 30.1, target: 0 } };
+
+  /** The parameters the runtime hands a control script for one widget: its own address and its own control setting. */
+  const widgetParams = (url: string | null, control: string | null, more: Record<string, string> = {}) =>
+    ({ moonraker_url: url ?? '', control: control ?? '', ...more });
+
+  /** Run one control script and read the one JSON line it prints. */
+  async function run(script: string, params: Record<string, string>) {
+    const result = await runScript(script, params);
+    const stdout = result.stdout.trim();
+    const lines = stdout ? stdout.split('\n') : [];
+    const answer = lines.length
+      ? JSON.parse(lines[lines.length - 1]) as { ok: boolean; confirmed: boolean; message: string; error?: string }
+      : null;
+    return { code: result.code, stderr: result.stderr, answer, stdout: result.stdout };
+  }
+
+  /** The writes a fake printer saw: every request that is not a read. */
+  const writes = (fake: Fake) => fake.requests.filter(request => request.method !== 'GET');
+  const endpoints = (fake: Fake) => writes(fake).map(request => new URL(request.path, 'http://127.0.0.1').pathname);
+  const sentScript = (request: Req) => new URL(request.path, 'http://127.0.0.1').searchParams.get('script');
+
+  /** Every control script with parameters that would otherwise be valid, so only the setting refuses it. */
+  const everyAction: [string, Record<string, string>][] = [
+    ['start', { file: 'benchy.gcode' }],
+    ['command', { command: 'pause' }],
+    ['temperature', { heater: 'extruder', target: '200' }],
+    ['preheat', { preset: 'pla' }],
+    ['delete_file', { file: 'benchy.gcode' }],
+  ];
+
+  it('refuses every action on the server when the widget is set to status only, before it touches the printer', async () => {
+    for (const [script, params] of everyAction) {
+      for (const control of ['status', '', 'Status', 'control ', '1', 'allow']) {
+        const fake = await printer({ printState: 'standby' });
+        const { code, answer } = await run(script, widgetParams(fake.url, control, params));
+        const where = `${script} with "${control}"`;
+        expect(answer, where).not.toBeNull();
+        expect(answer!.ok, where).toBe(false);
+        expect(answer!.error, where).toMatch(/Status only/);
+        expect(code, where).toBe(1);
+        // Nothing at all reaches the printer: the refusal happens before the first read.
+        expect(fake.requests, where).toEqual([]);
+      }
+    }
+  }, 60_000);
+
+  it('refuses a call that carries no control setting at all, instead of failing on it', async () => {
+    // The setting is what a REST or MCP caller never sends: a missing parameter must read as "status only", not as a
+    // traceback. `gate` reads both parameters with a default for exactly this reason.
+    for (const [script, params] of everyAction) {
+      const bare = await run(script, { moonraker_url: (await printer({ printState: 'standby' })).url, ...params });
+      expect(bare.code, script).toBe(1);
+      expect(bare.answer!.ok, script).toBe(false);
+      expect(bare.answer!.error, script).toMatch(/Status only/);
+      expect(bare.stderr, script).not.toMatch(/KeyError|Traceback/);
+      const noAddress = await run(script, { control: 'control', ...params });
+      expect(noAddress.answer!.ok, script).toBe(false);
+      expect(noAddress.answer!.error, script).toMatch(/needs the settings of a Klipper widget/);
+      expect(noAddress.stderr, script).not.toMatch(/KeyError|Traceback/);
+    }
+  }, 120_000);
+
+  it('refuses when the widget\'s settings are not there, and says why', async () => {
+    for (const [script, params] of everyAction) {
+      const none = await run(script, widgetParams(null, 'control', params));
+      expect(none.answer!.ok, script).toBe(false);
+      expect(none.answer!.error, script).toMatch(/needs the settings of a Klipper widget/);
+      // An address a caller could plant is not a widget setting either.
+      const bogus = await run(script, widgetParams('http://printer/../evil', 'control', params));
+      expect(bogus.answer!.ok, script).toBe(false);
+      expect(bogus.answer!.error, script).toMatch(/address/i);
+    }
+  }, 60_000);
+
+  it('takes the printer from the widget\'s settings, never from the caller', async () => {
+    const mine = await printer({ printState: 'standby' });
+    const theirs = await printer({ printState: 'standby' });
+    const action = spec.actions.find(a => a.id === 'start')!;
+    // What the runtime does with a REST or MCP call that carries an address of its own: the variant's setting wins.
+    const args = resolveScriptArgs(action.variants![0], spec.scripts.start as never, {
+      config: { moonraker_url: mine.url, control: 'control' },
+      param: { moonraker_url: theirs.url, control: 'control', file: 'benchy.gcode' },
+    }) as unknown as Record<string, string>;
+    expect(args.moonraker_url).toBe(mine.url);
+    expect(args.control).toBe('control');
+    const result = await run('start', args);
+    expect(result.answer!.ok, result.stdout).toBe(true);
+    expect(theirs.requests, 'the caller\'s printer was never asked').toEqual([]);
+    expect(endpoints(mine)).toEqual(['/printer/print/start']);
+    // And the same call with the widget set to status only refuses, whatever the caller asks for.
+    const refused = resolveScriptArgs(action.variants![0], spec.scripts.start as never, {
+      config: { moonraker_url: mine.url, control: 'status' },
+      param: { moonraker_url: theirs.url, control: 'control', file: 'benchy.gcode' },
+    }) as unknown as Record<string, string>;
+    expect(refused.control).toBe('status');
+  }, 60_000);
+
+  it('starts a listed file, and only a listed file', async () => {
+    const fake = await printer({ printState: 'standby' });
+    const ok = await run('start', widgetParams(fake.url, 'control', { file: 'parts/bracket.gcode' }));
+    expect(ok.answer, ok.stdout).toMatchObject({ ok: true, confirmed: true });
+    expect(ok.answer!.message).toContain('parts/bracket.gcode');
+    expect(endpoints(fake)).toEqual(['/printer/print/start']);
+    expect(new URL(writes(fake)[0].path, 'http://127.0.0.1').searchParams.get('filename')).toBe('parts/bracket.gcode');
+    // A read always comes first: the state, the object list and the print are read before anything is sent.
+    expect(fake.requests[0].method).toBe('GET');
+  }, 60_000);
+
+  it('refuses a file name the printer does not list, including every kind of injection', async () => {
+    const hostile = ['missing.gcode', 'benchy.gcode\nM112', 'benchy.gcode; M112', 'benchy.gcode M112',
+      'benchy.gcode"', '"benchy.gcode"', '../benchy.gcode', 'parts/../../benchy.gcode', '/gcodes/benchy.gcode',
+      'GCodes/benchy.gcode', 'benchy.gcode%00', 'PRINT_START', 'benchy.gcode\r\nM112'];
+    for (const file of hostile) {
+      const fake = await printer({ printState: 'standby' });
+      const { answer } = await run('start', widgetParams(fake.url, 'control', { file }));
+      expect(answer!.ok, file).toBe(false);
+      expect(answer!.error, file).toMatch(/not one of the files Moonraker lists/);
+      expect(writes(fake), file).toEqual([]);
+    }
+  }, 60_000);
+
+  it('accepts the names a printer really holds: spaces, #, %, ? and unicode', async () => {
+    const names = ['my part.gcode', 'a#b.gcode', '50%.gcode', 'why?.gcode', 'pr\u00e4zise \u00fcbung.gcode',
+      'parts/with space/bracket.gcode'];
+    for (const name of names) {
+      const fake = await printer({ printState: 'standby', files: [fileEntry(name)] });
+      const { answer } = await run('start', widgetParams(fake.url, 'control', { file: name }));
+      expect(answer!.ok, `${name}: ${answer?.error ?? undefined}`).toBe(true);
+      expect(new URL(writes(fake)[0].path, 'http://127.0.0.1').searchParams.get('filename'), name).toBe(name);
+    }
+  }, 60_000);
+
+  it('refuses to start when the printer is not in a state a print can start from', async () => {
+    const cases: [Partial<Live>, RegExp][] = [
+      [{ printState: 'printing', filename: 'benchy.gcode' }, /already printing/],
+      [{ printState: 'paused', filename: 'benchy.gcode' }, /already paused/],
+      [{ printState: 'standby', idle: 'Printing' }, /running commands/],
+      [{ klippy: 'shutdown' }, /Klipper is not ready/],
+      [{ klippy: 'startup' }, /Klipper is not ready/],
+      [{ connected: false }, /Klipper is not connected/],
+    ];
+    for (const [live, expected] of cases) {
+      const fake = await printer({ printState: 'standby', ...live });
+      const { answer } = await run('start', widgetParams(fake.url, 'control', { file: 'benchy.gcode' }));
+      expect(answer!.ok, JSON.stringify(live)).toBe(false);
+      expect(answer!.error, JSON.stringify(live)).toMatch(expected);
+      expect(writes(fake), JSON.stringify(live)).toEqual([]);
+    }
+  }, 60_000);
+
+  it('starts a new print from a failed one, which Klipper allows once it is ready', async () => {
+    const fake = await printer({ printState: 'error', filename: 'old.gcode' });
+    const { answer } = await run('start', widgetParams(fake.url, 'control', { file: 'benchy.gcode' }));
+    expect(answer, answer?.error).toMatchObject({ ok: true, confirmed: true });
+    expect(endpoints(fake)).toEqual(['/printer/print/start']);
+  }, 60_000);
+
+  it('refuses to start when an enabled filament sensor reports no filament', async () => {
+    const objects = [...DEFAULT_OBJECTS, 'filament_switch_sensor runout'];
+    const out = await startFake(world({ objects, live: { printState: 'standby', connected: true,
+      extra: { 'filament_switch_sensor runout': { filament_detected: false, enabled: true } } } }));
+    fakes.push(out);
+    const { answer } = await run('start', widgetParams(out.url, 'control', { file: 'benchy.gcode' }));
+    expect(answer!.ok).toBe(false);
+    expect(answer!.error).toMatch(/filament sensor reports no filament \(Runout\)/);
+    expect(writes(out)).toEqual([]);
+    // The same sensor turned off does not block a print.
+    const off = await startFake(world({ objects, live: { printState: 'standby', connected: true,
+      extra: { 'filament_switch_sensor runout': { filament_detected: false, enabled: false } } } }));
+    fakes.push(off);
+    const allowed = await run('start', widgetParams(off.url, 'control', { file: 'benchy.gcode' }));
+    expect(allowed.answer!.ok, allowed.stdout).toBe(true);
+  }, 60_000);
+
+  it('pauses, resumes and cancels only the state each fits, one request each', async () => {
+    const cases: [string, Partial<Live>, string | null, RegExp][] = [
+      ['pause', { printState: 'printing' }, '/printer/print/pause', /Paused benchy\.gcode/],
+      ['pause', { printState: 'paused' }, null, /not printing/],
+      ['pause', { printState: 'standby' }, null, /not printing/],
+      ['resume', { printState: 'paused' }, '/printer/print/resume', /Resumed benchy\.gcode/],
+      ['resume', { printState: 'printing' }, null, /not paused/],
+      ['cancel', { printState: 'printing' }, '/printer/print/cancel', /Cancelled benchy\.gcode/],
+      ['cancel', { printState: 'paused' }, '/printer/print/cancel', /Cancelled/],
+      ['cancel', { printState: 'standby' }, null, /Nothing is printing/],
+      ['cancel', { printState: 'cancelled' }, null, /Nothing is printing/],
+    ];
+    for (const [command, live, endpoint, expected] of cases) {
+      const fake = await printer({ printState: 'printing', filename: 'benchy.gcode', ...live });
+      const { answer } = await run('command', widgetParams(fake.url, 'control', { command }));
+      const where = `${command} in ${live.printState}`;
+      if (endpoint) {
+        expect(answer!.ok, where).toBe(true);
+        expect(answer!.message, where).toMatch(expected);
+        expect(endpoints(fake), where).toEqual([endpoint]);
+      } else {
+        expect(answer!.ok, where).toBe(false);
+        expect(answer!.error, where).toMatch(expected);
+        expect(writes(fake), where).toEqual([]);
+      }
+      // The printer was read before anything was sent.
+      expect(fake.requests[0].method, where).toBe('GET');
+    }
+  }, 60_000);
+
+  it('stops the printer at once, whatever it is doing, and polls for the shutdown', async () => {
+    const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
+    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'emergency_stop' }));
+    expect(answer, fake.requests.map(request => request.path).join(' ')).toMatchObject({ ok: true, confirmed: true });
+    expect(answer!.message).toMatch(/Klipper is now in shutdown/);
+    expect(answer!.message).toMatch(/needs a firmware restart/);
+    expect(endpoints(fake)).toEqual(['/printer/emergency_stop']);
+    // Not one G-code line: the printer's own emergency stop endpoint does it.
+    expect(fake.requests.some(request => request.path.includes('/printer/gcode'))).toBe(false);
+    // A printer already shut down takes one too: it is the button a person presses when everything else is wrong.
+    const down = await printer({ klippy: 'shutdown', printState: 'error' });
+    const again = await run('command', widgetParams(down.url, 'control', { command: 'emergency_stop' }));
+    expect(again.answer!.ok).toBe(true);
+    expect(endpoints(down)).toEqual(['/printer/emergency_stop']);
+  }, 60_000);
+
+  it('restarts the firmware only when a print would not be thrown away', async () => {
+    const idle = await printer({ printState: 'standby' });
+    const ok = await run('command', widgetParams(idle.url, 'control', { command: 'firmware_restart' }));
+    expect(ok.answer!.ok, ok.stdout).toBe(true);
+    expect(endpoints(idle)).toEqual(['/printer/firmware_restart']);
+    const shutdown = await printer({ klippy: 'shutdown', printState: 'error' });
+    const again = await run('command', widgetParams(shutdown.url, 'control', { command: 'firmware_restart' }));
+    expect(again.answer!.ok, again.stdout).toBe(true);
+    for (const live of [{ printState: 'printing' }, { printState: 'paused' },
+      { printState: 'standby', idle: 'Printing' }, { klippy: 'startup' }]) {
+      const fake = await printer({ printState: 'standby', ...live });
+      const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'firmware_restart' }));
+      expect(answer!.ok, JSON.stringify(live)).toBe(false);
+      expect(writes(fake), JSON.stringify(live)).toEqual([]);
+    }
+  }, 60_000);
+
+  it('sends one fixed G-code line for a temperature, and nothing a caller wrote', async () => {
+    const fake = await printer({ printState: 'standby', targets: { extruder: 0, heater_bed: 0 } });
+    const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target: '200' }));
+    expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true, confirmed: true });
+    expect(endpoints(fake)).toEqual(['/printer/gcode/script']);
+    expect(sentScript(writes(fake)[0])).toBe('SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200');
+    expect(fake.requests.some(request => request.path.includes('configfile=settings'))).toBe(true);
+    // Every heater the printer reports can be set, by the name the widget shows it.
+    const bed = await printer({ printState: 'standby' });
+    const bedAnswer = await run('temperature', widgetParams(bed.url, 'control', { heater: 'bed', target: '60' }));
+    expect(bedAnswer.answer!.ok, bedAnswer.stdout).toBe(true);
+    expect(sentScript(writes(bed)[0])).toBe('SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=60');
+  }, 60_000);
+
+  it('refuses a temperature a caller writes into the heater name, the number or a macro name', async () => {
+    const heaters = ['extruder\nM112', 'extruder; M112', 'extruder M112', 'PRINT_START', 'extruder"', 'heater_bed;',
+      'M104 S300', 'G28', '/extruder', '../extruder', 'heater_generic chamber; M112'];
+    for (const heater of heaters) {
+      const fake = await printer({ printState: 'standby' });
+      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater, target: '200' }));
+      expect(answer!.ok, heater).toBe(false);
+      expect(writes(fake), heater).toEqual([]);
+    }
+    // The number is a number: text, a second command and an out-of-range target are refused before anything is sent.
+    for (const target of ['abc', '200; M112', '200 M104 S300', '-5', '1000', '1e9', '200\nM112']) {
+      const fake = await printer({ printState: 'standby' });
+      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target }));
+      expect(answer!.ok, target).toBe(false);
+      expect(writes(fake), target).toEqual([]);
+    }
+  }, 60_000);
+
+  it('never heats above the heater\'s own max_temp, and never cools during a print', async () => {
+    const above = await printer({ printState: 'standby' });
+    const hot = await run('temperature', widgetParams(above.url, 'control', { heater: 'extruder', target: '301' }));
+    expect(hot.answer!.ok).toBe(false);
+    expect(hot.answer!.error).toMatch(/not allowed above 300 \u00b0C/);
+    expect(writes(above)).toEqual([]);
+    const chamber = await printer({ printState: 'standby', extra: chamberStatus }, WITH_CHAMBER);
+    const tooHot = await run('temperature', widgetParams(chamber.url, 'control', { heater: 'chamber', target: '80' }));
+    expect(tooHot.answer!.error).toMatch(/not allowed above 70 \u00b0C/);
+    // During a print: raising is fine, lowering and turning off are not.
+    const printing = await printer({ printState: 'printing', filename: 'benchy.gcode',
+      targets: { extruder: 210, heater_bed: 60 } });
+    const up = await run('temperature', widgetParams(printing.url, 'control', { heater: 'extruder', target: '220' }));
+    expect(up.answer!.ok, up.stdout).toBe(true);
+    for (const target of ['200', '0']) {
+      const fake = await printer({ printState: 'printing', filename: 'benchy.gcode',
+        targets: { extruder: 210, heater_bed: 60 } });
+      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target }));
+      expect(answer!.ok, target).toBe(false);
+      expect(answer!.error, target).toMatch(/does not lower or turn off a heater during a print/);
+      expect(writes(fake), target).toEqual([]);
+    }
+  }, 60_000);
+
+  it('turns every heater off, but never during a print', async () => {
+    const fake = await printer({ printState: 'standby', targets: { extruder: 200, heater_bed: 60 } });
+    const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: '', target: '0' }));
+    expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true });
+    expect(answer!.message).toMatch(/Heaters off: Nozzle, Bed/);
+    expect(writes(fake).map(sentScript)).toEqual(['SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0',
+      'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=0']);
+    const printing = await printer({ printState: 'printing', filename: 'benchy.gcode' });
+    const refused = await run('temperature', widgetParams(printing.url, 'control', { heater: '', target: '0' }));
+    expect(refused.answer!.ok).toBe(false);
+    expect(refused.answer!.error).toMatch(/turning them off would end it/);
+    expect(writes(printing)).toEqual([]);
+  }, 60_000);
+
+  it('preheats from the widget\'s own presets, and refuses a preset it does not have', async () => {
+    const fake = await printer({ printState: 'standby', targets: { extruder: 0, heater_bed: 0 } });
+    const { answer } = await run('preheat', widgetParams(fake.url, 'control',
+      { preset: 'petg', petg_nozzle: '235', petg_bed: '80' }));
+    expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true });
+    expect(writes(fake).map(sentScript)).toEqual(['SET_HEATER_TEMPERATURE HEATER=extruder TARGET=235',
+      'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=80']);
+    for (const preset of ['nylon', '../pla', 'PLA', 'pla; M112']) {
+      const none = await printer({ printState: 'standby' });
+      const refused = await run('preheat', widgetParams(none.url, 'control', { preset }));
+      expect(refused.answer!.ok, preset).toBe(false);
+      expect(writes(none), preset).toEqual([]);
+    }
+    // A preset whose target is above the heater's own limit is refused before the first line.
+    const hot = await printer({ printState: 'standby' });
+    const tooHot = await run('preheat', widgetParams(hot.url, 'control',
+      { preset: 'abs', abs_nozzle: '320', abs_bed: '100' }));
+    expect(tooHot.answer!.ok).toBe(false);
+    expect(tooHot.answer!.error).toMatch(/not allowed above 300 \u00b0C/);
+    expect(writes(hot)).toEqual([]);
+  }, 60_000);
+
+  it('deletes only a file the printer lists, and never the print that is running', async () => {
+    const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
+    const running = await run('delete_file', widgetParams(fake.url, 'control', { file: 'benchy.gcode' }));
+    expect(running.answer!.ok).toBe(false);
+    expect(running.answer!.error).toMatch(/is the print that is printing/);
+    expect(writes(fake)).toEqual([]);
+    const other = await run('delete_file', widgetParams(fake.url, 'control', { file: 'parts/bracket.gcode' }));
+    expect(other.answer, other.stdout).toMatchObject({ ok: true });
+    expect(endpoints(fake)).toEqual(['/server/files/gcodes/parts/bracket.gcode']);
+    expect(writes(fake)[0].method).toBe('DELETE');
+    for (const file of ['missing.gcode', '../printer.cfg', 'parts/../../benchy.gcode']) {
+      const none = await printer({ printState: 'standby' });
+      const refused = await run('delete_file', widgetParams(none.url, 'control', { file }));
+      expect(refused.answer!.ok, file).toBe(false);
+      expect(writes(none), file).toEqual([]);
+    }
+  }, 60_000);
+
+  it("deletes several files one at a time, as the table's bulk run does, and refuses the one that is not listed",
+    async () => {
+      // A bulk run in the browser sends one request per selected row through the same script, so each name is checked
+      // against the printer's own list on its own and one bad name does not delete the others by accident.
+      const fake = await printer({ printState: 'standby' });
+      for (const file of ['benchy.gcode', 'parts/bracket.gcode']) {
+        const { answer } = await run('delete_file', widgetParams(fake.url, 'control', { file }));
+        expect(answer, file).toMatchObject({ ok: true });
+      }
+      expect(endpoints(fake)).toEqual([
+        '/server/files/gcodes/benchy.gcode', '/server/files/gcodes/parts/bracket.gcode',
+      ]);
+      expect(writes(fake).map(write => write.method)).toEqual(['DELETE', 'DELETE']);
+      // A second row naming a file the printer no longer has (or never had) refuses on its own, and sends nothing.
+      for (const file of ['benchy.gcode', 'gone.gcode']) {
+        const bad = await run('delete_file', widgetParams(fake.url, 'control', { file }));
+        expect(bad.answer!.ok, file).toBe(false);
+      }
+      expect(writes(fake)).toHaveLength(2);
+    }, 60_000);
+
+  it('reports a refused write with the printer\'s own sentence, and sends nothing twice', async () => {
+    const fake = await printer({ printState: 'printing', refuse: {
+      '/printer/print/pause': { status: 400, message: 'Cannot pause, the printer is not printing' },
+    } });
+    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    expect(answer!.ok).toBe(false);
+    expect(answer!.error).toContain('Cannot pause, the printer is not printing');
+    expect(endpoints(fake)).toEqual(['/printer/print/pause']);
+  }, 60_000);
+
+  it('says "sent, but not confirmed" when the printer never reports the state, and never sends it again', async () => {
+    // The pause arrives but its answer is lost: the print does pause, so the poll sees it and Bosun says what it saw.
+    const lost = await printer({ printState: 'printing', filename: 'benchy.gcode',
+      targets: { extruder: 210, heater_bed: 60 }, hang: ['/printer/print/pause'] });
+    const stopped = await run('command', widgetParams(lost.url, 'control', { command: 'pause' }));
+    expect(endpoints(lost), 'one request only').toEqual(['/printer/print/pause']);
+    // A timeout with the printer at temperature is not a heating queue: Bosun cannot tell what happened, and says so.
+    expect(stopped.answer!.ok, stopped.stdout).toBe(false);
+    expect(stopped.answer!.error).toMatch(/did not answer in time/);
+    expect(stopped.answer!.error).toMatch(/did not send it a second time/);
+  }, 60_000);
+
+  it('says a pause or a cancel waits while the print heats up, instead of claiming it is done', async () => {
+    // Klipper runs M109/M190 as one long step and queues every command behind it: the write arrives, the answer does
+    // not come back, and the print keeps printing for a while. The answer must not say "paused".
+    for (const command of ['pause', 'cancel']) {
+      const heating = await printer({ printState: 'printing', filename: 'benchy.gcode',
+        targets: { extruder: 250, heater_bed: 60 }, hang: [`/printer/print/${command}`] });
+      const started = Date.now();
+      const { answer } = await run('command', widgetParams(heating.url, 'control', { command }));
+      expect(answer!.ok, command).toBe(true);
+      expect(answer!.confirmed, command).toBe(false);
+      expect(answer!.message, command).toMatch(/still heating up and carries it out when that step ends/);
+      expect(answer!.message, command).toMatch(/emergency stop/);
+      expect(answer!.message, command).not.toMatch(/Paused|Cancelled/);
+      // The short timeout means the answer comes back quickly instead of after the whole poll budget.
+      expect(Date.now() - started, command).toBeLessThan(15_000);
+      // One write, never a second one.
+      expect(endpoints(heating), command).toEqual([`/printer/print/${command}`]);
+    }
+  }, 60_000);
+
+  it('refuses a temperature change while the print is heating up', async () => {
+    // Just started: printing, and the start commands have not set a nozzle target yet.
+    const fresh = await printer({ printState: 'printing', filename: 'benchy.gcode', targets: { extruder: 0, heater_bed: 0 } });
+    const early = await run('temperature', widgetParams(fresh.url, 'control', { heater: 'bed', target: '40' }));
+    expect(early.answer!.error).toMatch(/heating up for the print/);
+    expect(endpoints(fresh)).toEqual([]);
+    const heating = await printer({ printState: 'printing', filename: 'benchy.gcode',
+      targets: { extruder: 250, heater_bed: 60 } });
+    for (const params of [{ heater: 'extruder', target: '260' }, { heater: 'extruder', target: '200' }]) {
+      const { answer } = await run('temperature', widgetParams(heating.url, 'control', params));
+      expect(answer!.ok, JSON.stringify(params)).toBe(false);
+      expect(answer!.error).toMatch(/heating up for the print; try again when it prints/);
+    }
+    const preheat = await run('preheat', widgetParams(heating.url, 'control',
+      { preset: 'pla', pla_nozzle: '200', pla_bed: '60' }));
+    expect(preheat.answer!.ok).toBe(false);
+    expect(preheat.answer!.error).toMatch(/heating up for the print/);
+    expect(writes(heating), 'nothing was sent').toEqual([]);
+  }, 60_000);
+
+  it('reads the printer before every action and never sends a request it was not asked to', async () => {
+    const allowed = new Set(['GET:/server/info', 'GET:/printer/info', 'GET:/printer/objects/list',
+      'GET:/printer/objects/query', 'GET:/server/files/list', 'POST:/printer/print/pause']);
+    const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
+    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    expect(answer!.ok, answer!.message).toBe(true);
+    for (const request of fake.requests) {
+      const pathname = new URL(request.path, 'http://127.0.0.1').pathname;
+      expect(allowed, `${request.method} ${pathname}`).toContain(`${request.method}:${pathname}`);
+    }
+  }, 60_000);
+
+  it('keeps redirects, proxies and oversized answers out of the way of a write', async () => {
+    const text = composed('command');
+    expect(text).toContain('ProxyHandler({})');
+    expect(text).toContain('HTTPRedirectHandler');
+    expect(text).toContain('MAX_ANSWER_BYTES = 1024 * 1024');
+    expect(text).toContain('REQUEST_TIMEOUT = 4.0');
+    // The control program never follows an answer to another address.
+    const fake = await startFake(world({ live: { printState: 'printing', filename: 'benchy.gcode' },
+      over: { '/printer/objects/query': { status: 302, location: 'http://127.0.0.1:1/elsewhere' } } }));
+    fakes.push(fake);
+    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    expect(answer!.ok).toBe(false);
+    expect(answer!.error).toMatch(/redirect/i);
+    expect(writes(fake)).toEqual([]);
+  }, 60_000);
 });
 
 describe.skipIf(!hasSh || !hasPython)('the Klipper busy guard', () => {
