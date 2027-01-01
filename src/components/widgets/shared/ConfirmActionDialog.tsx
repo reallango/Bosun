@@ -5,6 +5,7 @@ import { AlertTriangle, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import type { ApiActionError } from '@/lib/api/power';
 
 interface ConfirmActionDialogProps {
   open: boolean;
@@ -114,15 +115,20 @@ export function ConfirmActionDialog({
   );
 }
 
-/** POST/DELETE JSON and throw the API's error message on failure. */
+/** POST/DELETE JSON and throw the API's error message on failure, with `code` and `status` set on the error. */
 export async function apiAction(fetcher: (url: string, init?: RequestInit) => Promise<Response>, url: string, method: string, body?: unknown) {
   const res = await fetcher(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  let json: { data?: unknown; error?: { message?: string } } = {};
+  let json: { data?: unknown; error?: { message?: string; code?: string } } = {};
   try { json = await res.json(); } catch { /* empty body */ }
-  if (!res.ok || json.error) throw new Error(json.error?.message || `Request failed (HTTP ${res.status})`);
+  if (!res.ok || json.error) {
+    const error = new Error(json.error?.message || `Request failed (HTTP ${res.status})`) as ApiActionError;
+    error.code = json.error?.code;
+    error.status = res.status;
+    throw error;
+  }
   return json.data;
 }

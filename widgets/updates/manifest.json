@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.8.2",
+  "version": "1.10.0",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Unraid OS on Unraid, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
-    "api": 26
+    "api": 35
   },
   "permissions": [
     {
@@ -473,6 +473,7 @@
             "icon": "download",
             "kind": "script",
             "job": true,
+            "disruptive": true,
             "after": "refresh",
             "params": {},
             "confirm": {
@@ -515,6 +516,7 @@
             "icon": "download",
             "kind": "script",
             "job": true,
+            "disruptive": true,
             "after": "refresh",
             "params": {},
             "confirm": {

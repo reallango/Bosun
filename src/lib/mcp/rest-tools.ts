@@ -365,7 +365,7 @@ export function restTools(): CatalogTool[] {
       name: 'server_power', title: 'Restart or shut down a server', method: 'POST', route: 'servers/[serverId]/power',
       path: { serverId: 'server_id' }, destructive: true, openWorld: true, keepConfirm: true,
       confirmText: 'Restarting or shutting down a host interrupts everything running on it.',
-      description: 'Restart or shut down a server over SSH. Needs power.restart or power.shutdown. Requires confirm: true.',
+      description: 'Restart or shut down a server over SSH. Needs power.restart or power.shutdown. Requires confirm: true. A host whose widget guard reports it busy is refused with HOST_BUSY (or HOST_BUSY_UNKNOWN when a guard cannot tell) and nothing runs; only a signed-in person can override that, so retrying will not help until the work has finished.',
       properties: {
         server_id: SERVER_ID, action: str('What to do.', { enum: ['restart', 'shutdown'] }),
       },

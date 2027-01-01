@@ -100,6 +100,36 @@ describe('buildOpenApi', () => {
     expect(op['x-bosun-runs-as']).toBe('shell');
   });
 
+  it('documents the busy guard on a disruptive action, and the override only there', () => {
+    const r = validateWidgetSpec({
+      version: 2,
+      data: { source: 'command', script: 'probe', as: 'service', parse: 'json', permission: 'dk.view' },
+      view: { type: 'text', text: '{output}' },
+      scripts: {
+        probe: { as: 'service', linux: 'scripts/probe.sh', params: {} },
+        busy: { as: 'service', linux: 'scripts/busy.sh', params: {} },
+        install: { as: 'service', linux: 'scripts/install.sh', params: {} },
+      },
+      actions: [
+        { id: 'install', label: 'Install', kind: 'script', permission: 'dk.control', variants: [{ script: 'install' }], disruptive: true },
+        { id: 'check', label: 'Check', kind: 'script', permission: 'dk.control', variants: [{ script: 'probe' }] },
+      ],
+      guard: { script: 'busy' },
+    }, ['dk.view', 'dk.control']);
+    if (!r.ok) throw new Error(r.error);
+    const d = buildOpenApi([{ type: 'dk_w', packageId: 'dk', displayName: 'Docker', spec: r.value, permissionLabels: {} }], 'https://b.example') as any;
+    const install = d.paths['/api/servers/{serverId}/widget-actions/dk_w/install'].post;
+    expect(Object.keys(install.requestBody.content['application/json'].schema.properties)).toEqual(expect.arrayContaining(['override_busy', 'override_text']));
+    expect(install.description).toMatch(/HOST_BUSY/);
+    expect(install.description).toMatch(/HOST_BUSY_UNKNOWN/);
+    const check = d.paths['/api/servers/{serverId}/widget-actions/dk_w/check'].post;
+    expect(Object.keys(check.requestBody?.content['application/json'].schema.properties ?? {})).not.toContain('override_busy');
+    expect(d.paths['/api/servers/{serverId}/power'].post.description).toMatch(/HOST_BUSY_UNKNOWN/);
+    expect(d.paths['/api/servers/{serverId}/power'].post.requestBody.content['application/json'].schema.properties.override_busy).toBeDefined();
+    // The guard script itself never reaches the document.
+    expect(JSON.stringify(d)).not.toMatch(/busy\.sh/);
+  });
+
   it('never exposes the commands themselves', () => {
     expect(JSON.stringify(doc)).not.toMatch(/docker (ps|restart)|echo ok/);
   });

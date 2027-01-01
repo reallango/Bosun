@@ -144,7 +144,11 @@ vi.mock('@/lib/audit/logger', () => ({ logAudit: async () => {} }));
 vi.mock('@/lib/access/requester', () => ({ requesterPayload: async () => h.state.requester }));
 vi.mock('@/lib/exec/run-command', () => ({ runServerCommand: h.runServerCommand }));
 // One widget action whose declared permission and target a test can change between the request and the approval.
-const w = vi.hoisted(() => ({ permission: 'docker.manage', targetName: 'web' }));
+const w = vi.hoisted(() => ({
+  permission: 'docker.manage', targetName: 'web',
+  calls: [] as unknown[][],
+  response: () => new Response(JSON.stringify({ data: { ok: true } }), { status: 200 }) as Response,
+}));
 vi.mock('@/lib/widgets/runtime/execute', () => ({
   loadWidgetSpec: async () => ({ type: 'docker_containers', spec: { actions: [{ id: 'restart', kind: 'script', label: 'Restart', permission: w.permission, params: {}, target: { kind: 'container', param: 'name' } }] } }),
 }));
@@ -153,7 +157,7 @@ vi.mock('@/lib/widgets/runtime/resource-check', () => ({
   TargetError: class extends Error {},
 }));
 vi.mock('@/lib/widgets/runtime/run-action', () => ({
-  runWidgetAction: async () => new Response(JSON.stringify({ data: { ok: true } }), { status: 200 }),
+  runWidgetAction: async (...args: unknown[]) => { w.calls.push(args); return w.response(); },
 }));
 vi.mock('@/lib/terminal/mcp-sessions', () => ({
   getMcpTerminalManager: () => ({ open: h.openTerminal }),
@@ -304,7 +308,13 @@ describe('getRequest after a decision', () => {
 });
 
 describe('one-time widget action approvals check the action as it is now (#76)', () => {
-  beforeEach(() => { h.reset(); w.permission = 'docker.manage'; w.targetName = 'web'; });
+  beforeEach(() => {
+    h.reset();
+    w.permission = 'docker.manage';
+    w.targetName = 'web';
+    w.calls = [];
+    w.response = () => new Response(JSON.stringify({ data: { ok: true } }), { status: 200 });
+  });
   const ask = () => createRequest(requester(), { kind: 'one_time', serverId: 'srv-1', widgetType: 'docker_containers', actionId: 'restart', params: { name: 'web' }, reason: null } as never);
 
   it('runs when nothing changed', async () => {
@@ -325,6 +335,16 @@ describe('one-time widget action approvals check the action as it is now (#76)',
     const created = await ask();
     w.targetName = 'other';
     await expect(decideRequest(approver(), created.id, 'approve', null)).rejects.toMatchObject({ code: 'ACTION_CHANGED' });
+  });
+
+  it('cannot skip the busy guard: a refusal is recorded as failed with its reason', async () => {
+    const created = await ask();
+    w.response = () => new Response(JSON.stringify({ error: { message: 'Parity check is busy: 62% done.', code: 'HOST_BUSY' } }), { status: 409 });
+    const approved = await decideRequest(approver(), created.id, 'approve', null);
+    expect(approved.status).toBe('failed');
+    expect(JSON.stringify(approved.result)).toContain('Parity check is busy: 62% done.');
+    // The approved request runs as the requester with no override, exactly like any other unattended caller.
+    expect(w.calls[0][5]).toEqual({ ip: undefined, approvedBy: 'admin', requestId: created.id });
   });
 
   it('still lets a changed request be denied', async () => {

@@ -157,6 +157,9 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
                 ? 'Runs the package\'s display script and returns a display session id. Use display_screenshot with that session_id, then display_click/display_move/display_scroll/display_type/display_key.'
                 : `Runs as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'}.`,
           a.confirm ? `Asks for confirmation: ${a.confirm.title}${a.confirm.text ? ` — ${a.confirm.text}` : ''} Send confirm: true.` : undefined,
+          a.disruptive
+            ? 'Disruptive: Bosun asks the busy guards of the widget instances on this server first and refuses while one reports the host busy (409 HOST_BUSY) or cannot tell (409 HOST_BUSY_UNKNOWN). There is no override here; only a signed-in person with Full access can override it in the web UI.'
+            : undefined,
           a.job ? 'Starts a job: use job_wait with the returned job_id to follow it.' : undefined,
           a.target ? `Acts on ${targetLabel(a.target)}; pass "${a.target.param}".` : undefined,
           'Use servers_list to find server ids.',

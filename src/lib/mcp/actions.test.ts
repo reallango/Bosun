@@ -160,3 +160,32 @@ describe('MCP widget actions', () => {
     expect(d.runWidgetAction).not.toHaveBeenCalled();
   });
 });
+
+describe('MCP widget actions and the busy guard', () => {
+  it('returns the refusal as an error naming the code, and never sets the override', async () => {
+    const runWidgetAction = vi.fn<(...args: unknown[]) => Promise<NextResponse>>().mockResolvedValue(NextResponse.json(
+      { error: { message: 'Parity check is busy: 62% done.', code: 'HOST_BUSY' } }, { status: 409 }));
+    const d = deps({ runWidgetAction });
+    const result = await callWidgetAction(ctx, restart, { server_id: 's1', name: 'web', force: true, confirm: true }, d);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('Parity check is busy: 62% done. (HOST_BUSY)');
+    // No MCP call can ask for an override: the option is never passed, so the guard always decides.
+    expect(runWidgetAction.mock.calls[0][5]).toEqual({ ip: '127.0.0.1', ownMode: false });
+  });
+
+  it('names an unknown answer too, so an agent does not retry it as transient', async () => {
+    const runWidgetAction = vi.fn<(...args: unknown[]) => Promise<NextResponse>>().mockResolvedValue(NextResponse.json(
+      { error: { message: 'Parity check could not tell whether the host is busy: the check timed out', code: 'HOST_BUSY_UNKNOWN' } }, { status: 409 }));
+    const result = await callWidgetAction(ctx, restart, { server_id: 's1', name: 'web', force: true, confirm: true }, deps({ runWidgetAction }));
+    expect(result.content[0].text).toMatch(/could not tell whether the host is busy.*\(HOST_BUSY_UNKNOWN\)$/);
+  });
+
+  it('drops override_busy and override_text from the arguments, so they never become parameters', async () => {
+    const runWidgetAction = vi.fn<(...args: unknown[]) => Promise<NextResponse>>()
+      .mockResolvedValue(NextResponse.json({ data: { success: true, message: 'done' } }));
+    await callWidgetAction(ctx, restart, { server_id: 's1', name: 'web', force: true, confirm: true, override_busy: true, override_text: 'tower' }, deps({ runWidgetAction }));
+    const body = runWidgetAction.mock.calls[0][4] as { params: Record<string, unknown>; override_busy?: unknown };
+    expect(body.params).toEqual({ name: 'web', force: true });
+    expect(body.override_busy).toBeUndefined();
+  });
+});

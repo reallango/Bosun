@@ -1,6 +1,6 @@
 # Creating a widget
 
-Written against widget API level **33**
+Written against widget API level **35**
 (`WIDGET_API_LEVEL` in `src/lib/widgets/api-level.ts`). Everything below was checked against the code, not against the
 old docs. Items marked "not verified live" were checked in the validator and unit tests only, not on a running Bosun.
 
@@ -372,7 +372,7 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | --- | --- | --- |
 | `data` | Where rows come from. `source: "snapshot"` (a poller section: `cpu_memory`, `disks`, `disk_io`, `gpus`, `system`, `net_rates`, `network`, `network_headline`, `services`, `metrics`; `also`, `server`) or `"command"` (a script via `script` + `args`, or an inline `command`). | `permission` required. Script data: `cacheSec` 5-86400, `timeoutSec` 1-900, `initialDelaySec` 0-3600, `cacheSecFrom: "config.<key>"`. `parse`: json, jsonlines, lines, text. `when` (level 20) skips collection per widget instance. `resources` limits rows to granted stacks/containers. Datasets may set `maxOutputKb` (level 30; 1-8192) for a large result. |
 | `view` | `list`, `table`, `fields`, `chart`, `text` or `layout` (v2). | Layout blocks: `section`, `kv`, `stat`, `gauges`, `meters`, `info`, `text`, `notice`, `buttons`, `form`, `select`, `jobProgress`, `view`, `tabs`, `editor`, `code`, `credentials`, `gates`, `terminal`, `files` (level 30). A list `row` may carry `icon` and `link` (level 30; see section 9). |
-| `actions` | Up to 64 (40 before level 6). Kinds: `command` (inline), `script` (variants), `terminal`, `screen`, `power`, `display`, `download` and `upload` (level 30). | Needs one of your permissions, except `power` (fixed to `power.restart` / `power.shutdown`). Icons for actions are limited to: play, square, rotate-cw, scroll-text, trash-2, download, upload, power, refresh-cw, terminal-square, pause, info, pencil, plus, copy, settings, external-link, layers. `confirm` (`title`, `text`, `destructive`, `requireText`), `result` toast/text/none, `after` refresh/none, `invalidates`, `followUp` (level 24), `target`, `when`. |
+| `actions` | Up to 64 (40 before level 6). Kinds: `command` (inline), `script` (variants), `terminal`, `screen`, `power`, `display`, `download` and `upload` (level 30). | Needs one of your permissions, except `power` (fixed to `power.restart` / `power.shutdown`). Icons for actions are limited to: play, square, rotate-cw, scroll-text, trash-2, download, upload, power, refresh-cw, terminal-square, pause, info, pencil, plus, copy, settings, external-link, layers. `confirm` (`title`, `text`, `destructive`, `requireText`), `result` toast/text/none, `after` refresh/none, `invalidates`, `followUp` (level 24), `disruptive` (level 35), `target`, `when`. |
 | `scripts` | Host scripts (section 5). | 48 max. |
 | `state` | A probe script run on a timer; its typed `key=value` output is the widget's `state.` context. | Script must have no parameters; `periodSec` 30-86400, `initialDelaySec` 0-3600, `cacheSec` 0-3600, up to 40 fields. |
 | `lookups` | Plain HTTPS GETs of listed hosts, JSON path (and optional one-capture-group `match`). | Up to 8; `https` only, host name only (no IP, port or credentials); `ttlSec` 300-86400; each host must be in the manifest's `network`. |
@@ -385,6 +385,7 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | `stacks`, `setup` | Compose stack import and "install software on this server" entries. | Level 2-3. |
 | `reachability` | Run a resource only while a URL answers. | Level 15; see `spec-reachability.ts` header (the old docs point at a README section that does not exist). |
 | `density` | Widget-level density of stat tiles and gauges. | Level 8. |
+| `guard` | A read-only script that says whether the host is busy, asked before a restart and before every `disruptive` action. | Level 35; `{ "script": "<scriptId>", "args": { "<param>": "config.<path>" }, "when": ..., "timeoutSec": 1-20 }`. The script takes no caller input and prints `{ "busy": true, "reason": "...", "label": "..." }`. See "Busy guard". |
 
 Dataset `args` (level 29): a dataset whose script needs values a scan stored in the widget's settings declares them,
 for example `"args": { "backends": "config.vm.usable_csv", "access": "config.vm.access" }`. A caller that leaves
@@ -394,6 +395,47 @@ scan arguments. An explicit argument always wins, a missing setting falls back t
 value that fails the parameter's own validation is ignored. Use it when a dataset cannot return useful rows without a
 scan result and clients other than the screens must get the same data. Only `config.<dotted path>` is read, never
 anything outside the widget's own stored settings.
+
+### Busy guard (level 35)
+
+A host can be doing something a restart or an update would destroy. A package that knows how to ask declares a
+read-only guard script on the widget:
+
+```json
+"guard": { "script": "busy", "args": { "target": "config.target" }, "when": { "field": "config.target", "exists": true }, "timeoutSec": 5 }
+```
+
+and marks the actions that must not run while the host is busy:
+
+```json
+{ "id": "install", "kind": "script", "job": true, "disruptive": true, ... }
+```
+
+The guard script is asked with no caller input: every parameter comes from `args` (a `config.<path>` setting of the
+widget instance) or from the parameter's own default, and a parameter with neither is a validation error. It must print
+one JSON object on stdout and exit 0:
+
+```json
+{ "busy": true, "reason": "The check is 62% done and has about 40 minutes left.", "label": "Parity check" }
+```
+
+`busy` may be `true`, `false` or `null`; `reason` is one plain sentence for a person and `label` a short noun. A guard
+is active on a server when an enabled widget instance of that type is on one of that server's dashboards and its `when`
+holds (the condition reads `config.` and `server.`, like an action's). Several guards are asked in parallel and any of
+them saying busy, or not answering clearly, blocks. With no guard on a server nothing is asked and nothing extra is
+sent to the host.
+
+Anything other than a clear `busy: true` / `busy: false` is UNKNOWN and also blocks: `null`, unreadable output, a
+non-zero exit, a timeout (default `scripts.<id>.timeoutSec`, capped at `timeoutSec` on the guard, 1-20 s) and a lost
+connection. The refusals are `409 HOST_BUSY` (with the reason) and `409 HOST_BUSY_UNKNOWN` (naming the widget that
+could not tell and why), and nothing runs on the host. A signed-in person with Full access and the action's own
+permission may override one refusal by sending `override_busy: true` with `override_text` equal to the server's name;
+an API key, an MCP call, a schedule and an approved access request cannot, and an API key that sends the field gets
+`403 OVERRIDE_NOT_ALLOWED`. Every refusal and every override is audited.
+
+The check runs immediately before the command or job starts, so it protects what is already running: work that begins
+after the check is not covered. Raw commands are not covered either: a terminal, `server_command` through MCP, or a
+shell session started by a person runs without a guard.
 
 Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its old Windows alias. Level 26 adds
 `commands: { "<platformId>": "..." }`; the two old fields are aliases of `commands.linux` / `commands.windows` and may
@@ -455,7 +497,7 @@ default.
 
 `requires.api` is the level your package needs. Bosun refuses a package above its own level (on install, upgrade,
 zip import and in the available list), and in a cluster defers a version until every voting node has the level.
-`GET /api/health` reports `widget_api_level`. The level of this Bosun is 30.
+`GET /api/health` reports `widget_api_level`. The level of this Bosun is 35.
 
 | Level | What it added |
 | --- | --- |
@@ -492,6 +534,8 @@ zip import and in the available list), and in a cluster defers a version until e
 | 31 | The `boot` mapping on a `files` layout block and `defaultLevel: "explicit"` on a package permission. `boot` names the widget setting and the read-only dataset/action variants used for the Unraid flash drive (`{ "setting": "bootAccess", "list": "list_boot", "info": "info_boot", "preview": "preview_boot", "download": "download_boot" }`); the UI offers Flash (/boot) only when the setting is true and the caller holds the permission, and core still checks both on every dataset and action. `explicit` means no access level holds the permission, not even Full access: it needs a permission group grant or an approved access request. A package that uses either sets `requires.api` to 31. |
 | 32 | The `post` step on a script or upload action. `{ "script": "...", "as": "service", "settings": ["..."], "when": ... }` runs one more package script after a successful action as the service account, with those widget settings read server-side (never from the request) and the destination paths the action reported in its `touched` result array; a post failure is a warning on a successful action, never a failed write. A package that uses it sets `requires.api` to 32. |
 | 33 | Windows stream actions and per-platform parameter patterns. A stream action's script may ship a `.ps1` file (or both `.sh` and `.ps1`); on Windows the script travels on stdin before the body (`$in` / `$out` are handle-backed streams, `$env:BOSUN_STREAM_SIZE` is the declared upload size, and an abort looks like EOF so the script must check the size). A string parameter's `pattern` may be a map keyed by a platform id, `posix` / `powershell` or `default` (looked up by exact id, then family, then `default`). The view context exposes `platform.id` and `platform.family` (`posix` / `powershell`) for `when`. A package that uses any of these sets `requires.api` to 33. |
+| 34 | `own` on a script action (`{ "permission": "<your own permission>" }`) runs it for a caller who holds only that own permission, with `BOSUN_OWN_PRINCIPAL` set to the caller's id, and `stamp` passes the caller's id and the instance label to a script that does not run in own mode; `dismiss` clears one row of the ownership suggestion; `ownership` on the widget (`{ "scan": "<script>" }`) is a read-only scan the poller runs so core can report which objects the package owns (see [Ownership](docker-own-resources.md)). A package that uses any of these sets `requires.api` to 34. |
+| 35 | The busy guard: `guard` on a widget and `disruptive: true` on a script or command action (section 6, "Busy guard"). A package that uses either sets `requires.api` to 35. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for

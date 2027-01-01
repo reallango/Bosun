@@ -21394,6 +21394,7 @@
           },
           {
             "id": "install",
+            "disruptive": true,
             "label": "Install updates",
             "description": "Install the pending updates on the host",
             "icon": "download",
@@ -21440,6 +21441,7 @@
           },
           {
             "id": "install_unraid",
+            "disruptive": true,
             "label": "Install Unraid update",
             "description": "Install the offered Unraid OS release on the USB flash drive; restart afterwards to finish",
             "icon": "download",

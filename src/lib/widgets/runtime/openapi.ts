@@ -40,7 +40,7 @@ const errorResponses: Json = {
   '401': { description: 'Missing or invalid API key' },
   '403': { description: 'The API key lacks the required permission' },
   '404': { description: 'Unknown server, widget or action' },
-  '409': { description: 'Not available for this host (for example Windows)' },
+  '409': { description: 'Not available for this host (for example Windows), or refused by a busy guard: HOST_BUSY (a package says the host is busy) or HOST_BUSY_UNKNOWN (a guard could not tell)' },
   '429': { description: 'Rate limited' },
 };
 
@@ -360,6 +360,10 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
       if (a.kind === 'script' || a.kind === 'command' || a.kind === 'power') {
         props.instance_id = { type: 'string', pattern: INSTANCE_ID_PATTERN, minLength: 1, maxLength: 64, description: 'Optional test-lab instance id, stamped on the audit entries of this run. A label only: it changes no permission.' };
       }
+      if (a.disruptive) {
+        props.override_busy = { type: 'boolean', enum: [true], description: 'Skip the busy guard. Only a signed-in person with Full access and this action\'s permission; an API key gets 403.' };
+        props.override_text = { type: 'string', maxLength: 100, description: 'The server name, typed by that person, to confirm the override' };
+      }
       const required = [...(requiredNames.length ? ['params'] : []), ...((a.confirm || a.kind === 'power') ? ['confirm'] : [])];
       const permissionLabel = w.permissionLabels[a.permission] ?? CATALOG.find(d => d.id === a.permission)?.label ?? a.permission;
       paths[`/api/servers/{serverId}/widget-actions/${w.type}/${a.id}`] = {
@@ -371,6 +375,9 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
               ? `Needs the "${permissionLabel}" permission. Runs Bosun's built-in server ${a.power ?? 'power'} through the same route as the server power menu (permission, confirmation, rate limit, sudo check and audit log).`
               : `Needs the "${permissionLabel}" permission. Runs on the host as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'}.`,
             a.confirm ? `Asks for confirmation: ${a.confirm.title}` : a.kind === 'power' ? 'Asks for confirmation: the server will restart.' : undefined,
+            a.disruptive
+              ? 'Disruptive: before anything runs Bosun asks the busy guards of the widget instances on this server and refuses with 409 HOST_BUSY (busy) or 409 HOST_BUSY_UNKNOWN (a guard could not tell). A signed-in person with Full access may send override_busy: true with override_text equal to the server name; an API key gets 403 OVERRIDE_NOT_ALLOWED.'
+              : undefined,
             a.job ? `Runs as a job: answers 202 with a jobId at once; follow it with GET /api/servers/{serverId}/widget-jobs/${w.type}.` : undefined,
           ].filter(Boolean).join(' '),
           parameters: [serverIdParam],
@@ -431,8 +438,12 @@ function systemOperations(): Record<string, Json> {
   });
   return {
     '/api/servers/{serverId}/power': { post: op('power', 'Restart or shut down a host', 'Power (system)', 'power.restart', {
-      description: 'Restart needs "Restart a server"; shutdown needs "Shut down a server".',
-      requestBody: body({ action: { type: 'string', enum: ['restart', 'shutdown'] }, confirm: { type: 'boolean', enum: [true] } }, ['action', 'confirm']) }) },
+      description: 'Restart needs "Restart a server"; shutdown needs "Shut down a server". Before anything runs, Bosun asks the busy guards of the widget instances on this server: a host that is busy is refused with 409 HOST_BUSY, and one whose guard cannot tell with 409 HOST_BUSY_UNKNOWN. A signed-in person with Full access may send override_busy: true with override_text equal to the server name to skip that one check (an API key gets 403 OVERRIDE_NOT_ALLOWED).',
+      requestBody: body({
+        action: { type: 'string', enum: ['restart', 'shutdown'] }, confirm: { type: 'boolean', enum: [true] },
+        override_busy: { type: 'boolean', enum: [true], description: 'Skip the busy guard. Only a signed-in person with Full access and the power permission; an API key gets 403.' },
+        override_text: { type: 'string', maxLength: 100, description: 'The server name, typed by that person, to confirm the override' },
+      }, ['action', 'confirm']) }) },
     '/api/servers/{serverId}/wake': { post: op('wake', 'Send a Wake-on-LAN packet', 'Power (system)', 'power.wake') },
   };
 }

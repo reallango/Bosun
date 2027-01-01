@@ -111,6 +111,15 @@ export function reviewPackage(m: PackageManifest, files?: PackageFiles): Package
       use(d.script, `the dataset "${id}" (read-only, runs when a screen of the widget opens)`);
       commands.push({ what: `dataset "${id}" (read-only, loaded when a screen opens)`, permission: d.permission, as: spec?.scripts?.[d.script]?.as ?? 'service', command: `script "${d.script}"`, confirm: false });
     }
+    if (spec?.guard) {
+      // Level 35: the busy guard runs on every restart and every disruptive action of the server, before it starts.
+      use(spec.guard.script, 'the busy guard (read-only, asked before a restart or a disruptive action runs)');
+      commands.push({
+        what: 'busy guard (read-only, asked before a restart or a disruptive action runs)',
+        as: spec.scripts?.[spec.guard.script]?.as ?? 'service',
+        command: `script "${spec.guard.script}"`, confirm: false,
+      });
+    }
     for (const a of spec?.actions ?? []) {
       if (a.kind === 'screen') continue;
       if (a.kind === 'terminal') {

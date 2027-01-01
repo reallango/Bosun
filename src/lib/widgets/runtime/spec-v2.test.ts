@@ -62,8 +62,12 @@ describe('the three ported packages (Ollama, OS Update Check, Custom Command)', 
     const spec = m.value.widgets[0].spec!;
     expect(spec.data).toMatchObject({ cacheSec: 21600, initialDelaySec: 60, timeoutSec: 600 });
     expect(spec.actions.find(a => a.id === 'check_now')).toMatchObject({ job: true, stores: 'data' });
-    expect(spec.actions.find(a => a.id === 'install')).toMatchObject({ job: true, after: 'refresh' });
-    expect(m.value.requires?.api).toBe(26);
+    expect(spec.actions.find(a => a.id === 'install')).toMatchObject({ job: true, after: 'refresh', disruptive: true });
+    expect(spec.actions.find(a => a.id === 'install_unraid')).toMatchObject({ disruptive: true });
+    // A restart goes through the power path, which is always checked; it is not a disruptive action of its own.
+    expect(spec.actions.find(a => a.id === 'restart_now')).toMatchObject({ power: 'restart' });
+    expect(spec.actions.find(a => a.id === 'restart_now')?.disruptive).toBeUndefined();
+    expect(m.value.requires?.api).toBe(35);
   });
 
   it('OS Update Check offers "Restart now" next to the restart notice', () => {
