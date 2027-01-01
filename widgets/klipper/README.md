@@ -136,17 +136,38 @@ under a 12 s cap, so it always prints an answer. It also has these honest limits
 
 ## Looks
 
+The default size is **6×5**, the largest 12×8, and each look has its own floor:
+
 | Look | What it shows | Minimum |
 | --- | --- | --- |
-| **Print** (default) | state (with the file name as its sub-line), a progress bar with the percentage, the time left, the layer (or the layer count), the nozzle and the bed with their targets; a bottom line with the elapsed time, the fan, the printer name and the Klipper version | 4×3 or 3×5 |
-| **Temperatures** | every heater with its target in one table — the nozzles first, then the bed, then `heater_generic` and `temperature_fan` — every read-only sensor (`temperature_sensor`, `temperature_host`), the filament sensors with detected/enabled | 5×4 or 3×6 |
-| **Compact** | the state, the percentage and the time left in the smallest tile | 2×2 |
+| **Print** (default) | one tile while the widget is short — the state as its label, the percentage as its value with the progress bar, the time left under it when there is room — and one tile per number from `md` tall: state, progress, time left, then the nozzle and the bed with their targets (from `sm` wide) and the layer (from `lg` tall). A bottom line under it all, led by the file name: the time left, the nozzle, the bed, the layer, the elapsed time, the fan and the Klipper version follow in that order of importance | 6×5 |
+| **Temperatures** | every heater with its target in one table — the nozzles first, then the bed, then `heater_generic` and `temperature_fan`; then every read-only sensor (`temperature_sensor`, `temperature_host`) and the filament sensors with detected/enabled, each of those two only when it has rows and only from `md` tall, so the heaters always have the room | 5×5 or 4×6 |
+| **Compact** | one tile: the state as its label, the percentage as its value with the progress bar, the time left under it when there is room — an idle printer shows its state as the value instead | 6×4 |
 
-An idle printer is calm: no 0 % bar, no empty time-left or layer tile, no empty info line — a cold idle printer is one
-state tile. Long file names truncate. Tiles that only matter while a print runs (progress, time left, layer) appear when
-they have something to say, and the nozzle/bed tiles appear once the widget is at least `md` tall. A "no filament" notice
-is only shown while a print is printing or paused (an empty sensor on an idle printer is not an interruption); the
-Temperatures look lists the sensor instead.
+### Why those floors, and why nothing is cut
+
+A value is never clipped: a look shows **fewer** tiles at a small size rather than narrower ones. The numbers come from
+the dashboard's own rules, measured on the reference grid (a 1200 px container):
+
+- the frame's title strip (36 px) and its padding (24 px) come off a widget before anything is drawn, so a 5-row widget
+  has 83 px of body, a 4-row one 52 px, and a tile needs about 50 px for its label and its value;
+- a tile shows a value at no less than 14.4 px, and the longest state label ("Cancelled") needs about 70 px of that, so
+  a full-width tile has to be at least 114 px wide — 6 columns;
+- one tile plus the bottom line therefore needs 6×5, one tile alone 6×4, and a heater table with its header and two rows
+  (the nozzle and the bed) 5×5.
+
+The bottom line **drops its last pairs as the widget narrows** rather than cutting one, so the first pair — the file name,
+truncated with an ellipsis — is always there, and the whole line is in its hover title. That is why the file name stays
+during a print instead of disappearing when the tiles grow, which it did while it was a tile's sub-line (a tile under
+160 px tall drops its sub-line).
+
+An idle printer is calm: no 0 % bar, no empty layer tile, no empty bottom line — a cold idle printer is one state tile
+(plus its temperatures on the bottom line, if it has them). Percentages have no decimals in a tile ("75 %", never
+"0.2 %"). The layer is "12 / 120", so the total is never lost. A target of 0 reads "off", not "0 °C".
+
+A "no filament" notice is one line — "No filament detected." while printing, "No filament detected. Load filament, then
+resume." while paused (nothing is paused during a print, so it is not told to resume) — and it is never shown on Compact,
+where it would push the state out of the only tile, nor on Temperatures, which lists the sensor itself.
 
 ## The data it shapes
 
@@ -159,10 +180,10 @@ One JSON object. Nothing here is a raw Moonraker answer.
 | `klipperState` | Klipper's own `webhooks.state`: `ready` \| `startup` \| `shutdown` \| `error` \| `disconnected` |
 | `message` | Klipper's own error text, trimmed; empty when there is nothing wrong |
 | `filename` | the print file, when one is set |
-| `progressPct`, `elapsedSec`, `remainingSec` | the percentage (printing, paused or done), the time printed, and what is left: the slicer's `estimated_time` minus `print_duration` when that is sensible, else from the progress — and `null` (left out) early in a print instead of a wild number |
+| `progressPct`, `elapsedSec`, `remainingSec`, `remainingLabel` | the percentage (printing, paused or done), the time printed, and what is left: the slicer's `estimated_time` minus `print_duration` when that is sensible, else from the progress — and `null` (left out) early in a print instead of a wild number. `remainingLabel` is the same time as words ("2 h 10 min"), for the places a view cannot format a number |
 | `layer`, `layers` | Klipper's `print_stats.info` numbers when it reports them; `layers` falls back to the slicer's `layer_count`. The current layer is not guessed from the Z position, so it is left out when Klipper does not know it |
-| `extruders[]`, `nozzle` | `{name, label, temp, target}` for `extruder`, `extruder1`, ...; `nozzle` is the first of them |
-| `bed`, `heaters[]` | `bed` alone, and every heater in one list with the nozzles first: `{name, label, temp, target}` |
+| `extruders[]`, `nozzle` | `{name, label, temp, target, targetLabel}` for `extruder`, `extruder1`, ...; `nozzle` is the first of them. `targetLabel` is the target as a person reads it — `"200 °C"`, or `"off"` when the target is 0, so a cold heater never reads "0 °C" |
+| `bed`, `heaters[]` | `bed` alone, and every heater in one list with the nozzles first: `{name, label, temp, target, targetLabel}` |
 | `sensors[]` | the read-only ones, one entry per sensor name (Klipper lists the same sensor as both `temperature_host X` and `temperature_sensor X`): `{name, label, temp}` |
 | `filament[]` | `{name, label, detected, enabled}` |
 | `fanPct`, `klipperVersion`, `moonrakerVersion`, `memAvailMb`, `load` | the part fan, both versions, Klipper's free memory and load average |
@@ -212,7 +233,8 @@ Example rules, as `POST /api/alert-rules` takes them:
 
 `summary` (same permission, cached 15 seconds) runs the same reader and prints only the state and the numbers an MCP
 caller asks for: `available`, `notice`, `state`, `stateLabel`, `tone`, `klipperState`, `message`, `filename`,
-`progressPct`, `elapsedSec`, `remainingSec`, `layer`, `layers`, `nozzle`, `bed`, `flags`, `klipperVersion`,
+`progressPct`, `elapsedSec`, `remainingSec`, `remainingLabel`, `layer`, `layers`, `nozzle`, `bed`, `flags`,
+`klipperVersion`,
 `moonrakerVersion`. Its `args` read the Moonraker address from the widget's own settings, so an MCP caller gets the same
 answer as the screen without repeating the address. Over MCP it is the read-only tool `klipper__summary`.
 

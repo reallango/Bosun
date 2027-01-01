@@ -253,12 +253,14 @@ def extruder_label(name):
 
 
 def add_temp(entry, obj):
+    """The temperature and the target of one heater, plus the target as a person reads it: "200 °C", or "off"."""
     temp = num(obj.get("temperature"))
     target = num(obj.get("target"))
     if temp is not None:
         entry["temp"] = round(temp, 1)
     if target is not None:
         entry["target"] = round(target, 1)
+        entry["targetLabel"] = "off" if target <= 0 else "%d \u00b0C" % round(target)
 
 
 def progress_of(status):
@@ -549,6 +551,8 @@ def collect():
         payload["elapsedSec"] = elapsed_sec
     if remaining is not None:
         payload["remainingSec"] = remaining
+        # The same time as words, for the places a view cannot format a number (a tile's sub-line).
+        payload["remainingLabel"] = human_duration(remaining)
     if layer is not None:
         payload["layer"] = layer
     if layers is not None:
@@ -579,7 +583,8 @@ def summarise(full):
     """The small answer of the `summary` dataset: the state and the numbers an MCP caller asks for, nothing else."""
     out = {}
     for key in ("available", "notice", "state", "stateLabel", "tone", "klipperState", "message", "filename",
-                "progressPct", "elapsedSec", "remainingSec", "layer", "layers", "klipperVersion", "moonrakerVersion"):
+                "progressPct", "elapsedSec", "remainingSec", "remainingLabel", "layer", "layers", "klipperVersion",
+                "moonrakerVersion"):
         if key in full:
             out[key] = full[key]
     if full.get("nozzle"):

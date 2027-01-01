@@ -10,6 +10,9 @@ import { composeScript, includePathsFor } from './runtime/script-compose';
 import { evalCond, getPath } from './runtime/spec';
 import type { Block, StatItem } from './runtime/spec-v2';
 import { pickAdaptive, visibleInfo } from './runtime/adaptive';
+import { fitsBox, heightClassFor, sizeClassFor } from './runtime/size';
+import { sizeInPixels } from '@/lib/widgets/min-sizes';
+import { tileMinWidth } from './runtime/arrangement';
 import { extractMetrics } from './runtime/data';
 import { WIDGET_API_LEVEL } from './api-level';
 import { supportsPlatform } from '@/components/widgets/registry-loader';
@@ -291,7 +294,7 @@ function manifestLevel(raw: Obj): number {
 }
 
 /** What the data script prints: the fields the widget shapes, all optional because an idle printer has few of them. */
-interface Temperature { name: string; label: string; temp?: number; target?: number }
+interface Temperature { name: string; label: string; temp?: number; target?: number; targetLabel?: string }
 interface Reading {
   available?: boolean;
   notice?: string;
@@ -304,6 +307,7 @@ interface Reading {
   progressPct?: number;
   elapsedSec?: number;
   remainingSec?: number;
+  remainingLabel?: string;
   layer?: number;
   layers?: number;
   extruders?: Temperature[];
@@ -556,7 +560,7 @@ describe('the Klipper package', () => {
     if (!manifest.ok) return;
     expect(manifest.value.id).toBe('klipper');
     expect(manifest.value.name).toBe('Klipper printer');
-    expect(manifest.value.version).toBe('1.1.0');
+    expect(manifest.value.version).toBe('1.1.1');
     expect(manifest.value.requires?.api).toBe(35);
     expect(manifest.value.requires?.api).toBeLessThanOrEqual(WIDGET_API_LEVEL);
     // 35 is the level of `spec.guard` (the busy check a restart asks); the rest of the spec (`datasets.<id>.args` at
@@ -669,7 +673,8 @@ describe('the Klipper package', () => {
 describe('the Klipper views', () => {
   const manifest = validateManifest(raw);
   if (!manifest.ok) throw new Error(manifest.error);
-  const view = manifest.value.widgets[0].spec?.view;
+  const widget = manifest.value.widgets[0];
+  const view = widget.spec?.view;
   if (!view) throw new Error('the Klipper spec has no view');
   const blocks = (view.blocks ?? []) as Block[];
   const looks = ['print', 'temperatures', 'compact'];
@@ -679,11 +684,12 @@ describe('the Klipper views', () => {
 
   const printing = (): Reading => ({
     available: true, notice: '', state: 'printing', stateLabel: 'Printing', tone: 'success', klipperState: 'ready',
-    message: '', filename: 'benchy.gcode', progressPct: 42, elapsedSec: 600, remainingSec: 3000, layer: 12, layers: 120,
-    extruders: [{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210 }],
-    nozzle: { name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210 },
-    bed: { name: 'bed', label: 'Bed', temp: 60.2, target: 60 },
-    heaters: [{ name: 'bed', label: 'Bed', temp: 60.2, target: 60 }, { name: 'chamber', label: 'Chamber', temp: 34.9, target: 35 }],
+    message: '', filename: 'benchy.gcode', progressPct: 42, elapsedSec: 600, remainingSec: 3000, remainingLabel: '50 min', layer: 12, layers: 120,
+    extruders: [{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' }],
+    nozzle: { name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' },
+    bed: { name: 'bed', label: 'Bed', temp: 60.2, target: 60, targetLabel: '60 °C' },
+    heaters: [{ name: 'bed', label: 'Bed', temp: 60.2, target: 60, targetLabel: '60 °C' },
+      { name: 'chamber', label: 'Chamber', temp: 34.9, target: 35, targetLabel: '35 °C' }],
     sensors: [{ name: 'board', label: 'Board', temp: 41.3 }],
     filament: [{ name: 'runout', label: 'Runout', detected: true, enabled: true }],
     fanPct: 75, klipperVersion: 'v0.12.0-115', moonrakerVersion: 'v0.8.0-42', memAvailMb: 512, load: 0.42,
@@ -762,20 +768,30 @@ describe('the Klipper views', () => {
     expect(tile(disconnected(), 'compact')).toBe('warning');
   });
 
-  it('shows the filament notice only while a print runs, and not where the sensor table already says it', () => {
-    const notice = blocks.find(b => b.type === 'notice' && JSON.stringify(b).includes('filament sensor'))!;
+  it('says "no filament" in one line, and only asks for a resume while the print is paused', () => {
+    const notices = blocks.filter(b => b.type === 'notice' && (b as { text: string }).text.startsWith('No filament'));
+    expect(notices.map(n => (n as { text: string }).text)).toEqual([
+      'No filament detected.',
+      'No filament detected. Load filament, then resume.',
+    ]);
     const noFilament = (state: string): Reading => ({
       ...printing(), state, stateLabel: state,
       flags: { printing: state === 'printing' ? 1 : 0, paused: state === 'paused' ? 1 : 0, failed: 0, ready: 1, filamentOut: 1 },
     });
-    const shows = (data: Reading, look: string) => evalCond(notice.when!, { data, config: { look } });
-    expect(shows(noFilament('printing'), 'print')).toBe(true);
-    expect(shows(noFilament('paused'), 'print')).toBe(true);
+    const shows = (notice: Block, data: Reading, look: string) =>
+      evalCond((notice as { when: Parameters<typeof evalCond>[0] }).when, { data, config: { look } });
+    // While it prints, nothing is paused: the notice does not tell anyone to resume.
+    expect(shows(notices[0], noFilament('printing'), 'print')).toBe(true);
+    expect(shows(notices[1], noFilament('printing'), 'print')).toBe(false);
+    expect(shows(notices[0], noFilament('paused'), 'print')).toBe(false);
+    expect(shows(notices[1], noFilament('paused'), 'print')).toBe(true);
     // An idle printer with an empty sensor is not an interruption: no notice.
-    expect(shows(noFilament('standby'), 'print')).toBe(false);
-    expect(shows(noFilament('complete'), 'compact')).toBe(false);
+    expect(shows(notices[0], noFilament('standby'), 'print')).toBe(false);
+    // The compact look is one tile: a notice there would push the state out of it.
+    expect(shows(notices[0], noFilament('printing'), 'compact')).toBe(false);
+    expect(shows(notices[1], noFilament('paused'), 'compact')).toBe(false);
     // The Temperatures look lists the sensor itself.
-    expect(shows(noFilament('printing'), 'temperatures')).toBe(false);
+    expect(shows(notices[0], noFilament('printing'), 'temperatures')).toBe(false);
   });
 
   it('shows the plain sentence of a state it could not read', () => {
@@ -785,14 +801,49 @@ describe('the Klipper views', () => {
     expect(evalCond(warning.when!, { data: idle(), config: { look: 'print' } })).toBe(false);
   });
 
-  it('shows the state, the progress bar, the file, the time left and the layer while printing', () => {
+  it('splits into one tile per number once the widget is tall enough, in the order of importance', () => {
     const ctx = { data: printing(), config: { look: 'print' } };
-    const stat = blocks.find(b => b.type === 'stat' && evalCond(b.when ?? {}, ctx)) as Extract<Block, { type: 'stat' }>;
-    const shown = stat.items.map(item => pickAdaptive(item as StatItem, ctx)).filter(Boolean) as StatItem[];
-    expect(shown.map(item => item.label)).toEqual(['State', 'Progress', 'Time left', 'Layer', 'Nozzle', 'Bed']);
-    expect(shown[0].sub).toBe('{data.filename}');
+    const tall = blocks.filter((b): b is Extract<Block, { type: 'stat' }> => b.type === 'stat'
+      && evalCond(b.when ?? {}, ctx) && fitsBox(b, 'sm', 'lg'));
+    expect(tall).toHaveLength(1);
+    const shown = tall[0].items.map(item => pickAdaptive(item as StatItem, ctx)).filter(Boolean) as StatItem[];
+    expect(shown.map(item => item.label)).toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed', 'Layer']);
+    expect(shown[0].value).toBe('{data.stateLabel}');
     expect(shown[1].bar).toBe('{data.progressPct}');
-    expect(shown[3].alternatives?.[0].label).toBe('Layers');
+    expect(shown[1].decimals).toBe(0);
+    expect(shown[2].format).toBe('duration');
+    expect(shown[3].sub).toBe('{data.nozzle.targetLabel}');
+    // The layer is "12 / 120" when both numbers are known, and never loses the total.
+    expect(shown[5].value).toBe('{data.layer} / {data.layers}');
+    expect(shown[5].alternatives?.map(a => a.label)).toEqual(['Layer', 'Layers']);
+    // Below `md` tall the same numbers share one tile instead: the state as its label, the percentage as its value.
+    const short = blocks.filter((b): b is Extract<Block, { type: 'stat' }> => b.type === 'stat'
+      && evalCond(b.when ?? {}, ctx) && fitsBox(b, 'xs', 'sm'));
+    expect(short).toHaveLength(1);
+    expect(short[0].items).toHaveLength(1);
+  });
+
+  it('leads the bottom line with the file name, and keeps every pair in its hover title', () => {
+    const ctx = { data: printing(), config: { look: 'print' } };
+    const info = blocks.filter((b): b is Extract<Block, { type: 'info' }> => b.type === 'info' && evalCond(b.when ?? {}, ctx));
+    expect(info).toHaveLength(1);
+    expect(visibleInfo(info[0].items, ctx)[0]).toEqual({ label: 'File', value: '{data.filename}', when: { field: 'data.filename', exists: true } });
+  });
+
+  it('puts the numbers the tiles cannot hold on the info line, most important first', () => {
+    const ctx = { data: printing(), config: { look: 'print' } };
+    const info = blocks.filter((b): b is Extract<Block, { type: 'info' }> => b.type === 'info' && evalCond(b.when ?? {}, ctx));
+    expect(info).toHaveLength(1);
+    expect(visibleInfo(info[0].items, ctx).map(pair => pair.label))
+      .toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
+    expect(visibleInfo(info[0].items, ctx).map(pair => pair.value)).toEqual([
+      '{data.filename}', '{data.remainingLabel}', '{data.nozzle.temp}/{data.nozzle.targetLabel}',
+      '{data.bed.temp}/{data.bed.targetLabel}', '{data.layer} / {data.layers}', '{data.elapsedSec}', '{data.fanPct}',
+      '{data.klipperVersion}',
+    ]);
+    // An idle printer has no file and no time left, so the line starts at the heaters and stays calm.
+    const idleInfo = visibleInfo(info[0].items, { data: idle(), config: { look: 'print' } });
+    expect(idleInfo).toEqual([]);
   });
 
   it('leaves an idle printer calm: one state tile, no 0 % bar, no empty time or layer tile', () => {
@@ -804,14 +855,131 @@ describe('the Klipper views', () => {
     expect(visibleInfo(info.items, ctx)).toEqual([]);
   });
 
-  it('shows the state, the percent and the time left in the compact look', () => {
+  it('shows the state, the percent and the time left in one compact tile', () => {
     const ctx = { data: printing(), config: { look: 'compact' } };
     const stat = blocks.find(b => b.type === 'stat' && evalCond(b.when ?? {}, ctx)) as Extract<Block, { type: 'stat' }>;
-    const shown = stat.items.map(item => pickAdaptive(item as StatItem, ctx)).filter(Boolean) as StatItem[];
-    expect(shown.map(item => item.label)).toEqual(['State', 'Progress', 'Left']);
-    const idleCtx = { data: idle(), config: { look: 'compact' } };
-    const idleShown = stat.items.map(item => pickAdaptive(item as StatItem, idleCtx)).filter(Boolean) as StatItem[];
-    expect(idleShown.map(item => item.label)).toEqual(['State']);
+    // One item, so one tile: the state is its label, the percentage its value, the time left its sub-line.
+    expect(stat.items).toHaveLength(1);
+    const shown = pickAdaptive(stat.items[0] as StatItem, ctx)!;
+    expect(shown.label).toBe('{data.stateLabel}');
+    expect(shown.value).toBe('{data.progressPct}');
+    expect(shown.unit).toBe('%');
+    expect(shown.decimals).toBe(0);
+    expect(shown.bar).toBe('{data.progressPct}');
+    expect(shown.sub).toBe('{data.remainingLabel}');
+    // Early in a print there is no time left yet: the same tile without the sub-line, never a second one.
+    const early = { ...printing(), remainingSec: undefined, remainingLabel: undefined };
+    const earlyShown = pickAdaptive(stat.items[0] as StatItem, { data: early, config: { look: 'compact' } })!;
+    expect(earlyShown.value).toBe('{data.progressPct}');
+    expect(earlyShown.sub).toBeUndefined();
+    // An idle printer shows its state as the value.
+    const idleShown = pickAdaptive(stat.items[0] as StatItem, { data: idle(), config: { look: 'compact' } })!;
+    expect(idleShown).toMatchObject({ label: 'State', value: '{data.stateLabel}' });
+    expect(stat.items).toHaveLength(1);
+  });
+
+  it('shows only what fits at each look\'s smallest size, and nothing clipped', () => {
+    // The pixels a footprint takes on the dashboard's reference grid, then the widget body inside the frame: the
+    // `p-3` padding (12 px a side) and the title strip (~36 px) come off it before the size classes are measured.
+    const boxOf = (size: { w: number; h: number }) => {
+      const px = sizeInPixels(size);
+      const body = { w: px.w - 24, h: px.h - 36 - 24 };
+      return { width: body.w, height: body.h, size: sizeClassFor(body.w), heightSize: heightClassFor(body.h) };
+    };
+    const lookFloors = (id: string): { w: number; h: number }[] => {
+      const looks = (widget.spec?.looks ?? { options: [] }) as {
+        options: { id: string; min_size?: { w: number; h: number }; min_sizes?: { w: number; h: number }[] }[];
+      };
+      const look = looks.options.find(option => option.id === id)!;
+      return look.min_sizes ?? (look.min_size ? [look.min_size] : []);
+    };
+    const shownAt = (look: string, size: { w: number; h: number }, data: Reading) => {
+      const box = boxOf(size);
+      const ctx = { data, config: { look } };
+      const visible = blocks.filter(b => (!b.when || evalCond(b.when, ctx)) && fitsBox(b, box.size, box.heightSize));
+      const stat = visible.find(b => b.type === 'stat') as Extract<Block, { type: 'stat' }> | undefined;
+      const tiles = (stat?.items ?? [])
+        .filter(item => fitsBox(item as StatItem, box.size, box.heightSize))
+        .map(item => pickAdaptive(item as StatItem, ctx))
+        .filter((item): item is StatItem => item !== null);
+      const tables = visible.filter(b => b.type === 'view').map(b => (b as { path?: string }).path);
+      const info = visible.filter(b => b.type === 'info').flatMap(b => visibleInfo((b as Extract<Block, { type: 'info' }>).items, ctx));
+      const notices = visible.filter(b => b.type === 'notice').length;
+      return { box, tiles, tables, info, notices };
+    };
+
+    // Print: one tile at the smallest size (the state as its label, the percentage as its value with the bar), and the
+    // bottom line under it, which holds the numbers a single tile cannot.
+    const printFloor = lookFloors('print');
+    expect(printFloor).toEqual([{ w: 6, h: 5 }]);
+    // The sizes as the manifest declares them (the parsed widget keeps them in its columns, not on the spec).
+    const declared = raw.widgets[0] as { default_size: { w: number; h: number }; min_size: { w: number; h: number } };
+    expect(declared.default_size).toEqual({ w: 6, h: 5 });
+    expect(declared.min_size).toEqual({ w: 4, h: 4 });
+    for (const size of [printFloor[0], declared.default_size]) {
+      const { tiles, info, box } = shownAt('print', size, printing());
+      expect(tiles.map(t => t.label), `${size.w}x${size.h}`).toEqual(['{data.stateLabel}']);
+      expect(tiles[0].value).toBe('{data.progressPct}');
+      expect(tiles[0].bar).toBe('{data.progressPct}');
+      // The tile is the whole width: the longest state label ("Cancelled") must fit it without clipping.
+      expect(tileMinWidth(9), 'the framework agrees a full-width tile holds the longest state').toBeLessThanOrEqual(box.width);
+      // The file name leads the bottom line; the rest follows in the order of importance.
+      expect(info.map(pair => pair.label)).toEqual(['File', 'Left', 'Nozzle', 'Bed', 'Layer', 'Elapsed', 'Fan', 'Klipper']);
+    }
+    // A taller widget splits into one tile per number, in the order of importance; the heaters and the layer join in
+    // once the widget is also wide enough for them.
+    const tallPrint = shownAt('print', { w: 12, h: 8 }, printing());
+    expect(tallPrint.box).toMatchObject({ size: 'xs', heightSize: 'md' });
+    expect(tallPrint.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Left']);
+    const widePrint = shownAt('print', { w: 20, h: 10 }, printing());
+    expect(widePrint.box).toMatchObject({ size: 'md', heightSize: 'md' });
+    expect(widePrint.tiles.map(t => t.label)).toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed']);
+    expect(widePrint.tiles[4].value).toBe('{data.bed.temp}');
+    // The layer is the last of the six, so it only becomes a tile on a widget tall enough for all of them.
+    expect(shownAt('print', { w: 20, h: 12 }, printing()).tiles.map(t => t.label))
+      .toEqual(['State', 'Progress', 'Left', 'Nozzle', 'Bed', 'Layer']);
+
+    // Compact: one tile in every state, never two, and the state is always on it.
+    const compactFloor = lookFloors('compact');
+    expect(compactFloor).toEqual([{ w: 6, h: 4 }]);
+    for (const [name, data] of states) {
+      const { tiles, box } = shownAt('compact', compactFloor[0], data);
+      expect(tiles, name).toHaveLength(1);
+      const tile = tiles[0];
+      const stateShown = tile.label === '{data.stateLabel}' || tile.value === '{data.stateLabel}';
+      expect(stateShown, `${name}: the state is on the tile`).toBe(true);
+      // The longest state label fits one full-width tile.
+      expect(tileMinWidth(9), name).toBeLessThanOrEqual(box.width);
+      if (data.state === 'printing' || data.state === 'paused') {
+        expect(tile.value, name).toBe('{data.progressPct}');
+        expect(tile.bar, name).toBe('{data.progressPct}');
+      }
+    }
+
+    // Temperatures: the heaters table alone at the smallest sizes, so the nozzle and the bed always show; the other
+    // two tables only appear with rows and with the height to show them.
+    const [wide, tall] = lookFloors('temperatures');
+    expect(wide).toEqual({ w: 5, h: 5 });
+    expect(tall).toEqual({ w: 4, h: 6 });
+    for (const size of [wide, tall]) {
+      expect(shownAt('temperatures', size, printing()).tables, `${size.w}x${size.h}`).toEqual(['heaters']);
+    }
+    // A taller widget gets the other two, and only when they have rows.
+    expect(shownAt('temperatures', { w: 8, h: 8 }, printing()).tables).toEqual(['heaters', 'sensors', 'filament']);
+    expect(shownAt('temperatures', { w: 8, h: 8 }, { ...printing(), sensors: [], filament: [] }).tables).toEqual(['heaters']);
+
+    // The two notices of an unread or a stopped printer show at every floor, and nothing else appears twice.
+    const paused = { ...printing(), state: 'paused', stateLabel: 'Paused', flags: { ...printing().flags, printing: 0, paused: 1 } };
+    for (const [look, floors] of [['print', printFloor], ['compact', compactFloor], ['temperatures', lookFloors('temperatures')]] as const) {
+      for (const floor of floors) {
+        expect(shownAt(look, floor, stopped()).notices, `${look}/${floor.w}x${floor.h}: error notice`).toBe(1);
+        expect(shownAt(look, floor, unknown()).notices, `${look}/${floor.w}x${floor.h}: unread notice`).toBe(1);
+        // The two looks built on tiles still draw one; Temperatures is a table and has no tile to draw.
+        if (look !== 'temperatures') {
+          expect(shownAt(look, floor, paused).tiles.length, `${look}: the paused state still draws`).toBeGreaterThan(0);
+        }
+      }
+    }
   });
 
   it('lists every heater with its target and the sensors in the temperatures look', () => {
@@ -820,6 +988,17 @@ describe('the Klipper views', () => {
     expect(tables.map(t => (t as { path?: string }).path)).toEqual(['heaters', 'sensors', 'filament']);
     const heater = tables[0].view as { columns: { title: string; value: string }[] };
     expect(heater.columns.map(c => c.title)).toEqual(['Heater', 'Temp', 'Target']);
+    // A target of 0 reads "off": the column shows the shaped label, not a formatted 0 °C.
+    expect(heater.columns[2].value).toBe('{targetLabel}');
+  });
+
+  it('leaves out a sensors or filament table that has no rows, so the heaters keep the room', () => {
+    const empty = { ...printing(), sensors: [], filament: [] };
+    const tables = (data: Reading) => blocks
+      .filter(b => b.type === 'view' && evalCond(b.when ?? {}, { data, config: { look: 'temperatures' } }))
+      .map(t => (t as { path?: string }).path);
+    expect(tables(empty)).toEqual(['heaters']);
+    expect(tables(printing())).toEqual(['heaters', 'sensors', 'filament']);
   });
 });
 
@@ -885,8 +1064,8 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
     expect(data.remainingSec).toBeUndefined();
     expect(data.layer).toBeUndefined();
     expect(data.layers).toBeUndefined();
-    expect(data.extruders).toEqual([{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210 }]);
-    expect(data.bed).toEqual({ name: 'bed', label: 'Bed', temp: 60.2, target: 60 });
+    expect(data.extruders).toEqual([{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' }]);
+    expect(data.bed).toEqual({ name: 'bed', label: 'Bed', temp: 60.2, target: 60, targetLabel: '60 °C' });
     expect(data.fanPct).toBe(75);
     // `/printer/info` reports `software_version`; there is no `klippy_version` in a real answer.
     expect(data.klipperVersion).toBe('v0.13.0-311-g6c2d0c0b');
@@ -924,7 +1103,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
     expect(data.remainingSec).toBe(3000);
     expect(data.layers).toBe(120);
     expect(data.layer).toBeUndefined();
-    expect(data.nozzle).toEqual({ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210 });
+    expect(data.nozzle).toEqual({ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' });
     expect(data.flags).toEqual({ printing: 1, paused: 0, failed: 0, ready: 1, filamentOut: 0 });
     expect(requests.some(r => r.path.startsWith('/server/files/metadata?filename=benchy.gcode'))).toBe(true);
     expect(requests.some(r => r.path.startsWith('/server/files/directory'))).toBe(true);
@@ -1200,7 +1379,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
     delete (status as Obj).heater_bed;
     const { data } = await collect(world({ status, objects: ['webhooks', 'print_stats', 'virtual_sdcard', 'display_status', 'extruder', 'fan'] }));
     expect(data.bed).toBeUndefined();
-    expect(data.heaters).toEqual([{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210 }]);
+    expect(data.heaters).toEqual([{ name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' }]);
     expect(data.extruders).toHaveLength(1);
     expect(data.stateLabel).toBe('Printing');
   });
@@ -1228,6 +1407,8 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
     expectAllowed(requests);
     expect(data.extruders?.map(e => e.label)).toEqual(['Nozzle', 'Nozzle 1', 'Nozzle 2']);
     expect(data.extruders?.[2].temp).toBeUndefined();
+    // A cold heater says so in words: a target of 0 is "off", not "0 °C".
+    expect(data.extruders?.[2].targetLabel).toBe('off');
     // Every heater in one list, the nozzles first: that is what the Temperatures look shows.
     expect(data.heaters?.map(h => h.name)).toEqual(['extruder', 'extruder1', 'extruder2', 'bed', 'chamber', 'dry_box', 'exhaust']);
     expect(data.heaters?.map(h => h.label)).toEqual(['Nozzle', 'Nozzle 1', 'Nozzle 2', 'Bed', 'Chamber', 'Dry box', 'Exhaust']);
@@ -1315,7 +1496,8 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper script against a fake Moonrak
     expectAllowed(compact.requests);
     expect(Object.keys(compact.data).sort()).toEqual([
       'available', 'bed', 'elapsedSec', 'filename', 'flags', 'klipperState', 'klipperVersion', 'layers', 'message',
-      'moonrakerVersion', 'notice', 'nozzle', 'progressPct', 'remainingSec', 'state', 'stateLabel', 'tone',
+      'moonrakerVersion', 'notice', 'nozzle', 'progressPct', 'remainingLabel', 'remainingSec', 'state', 'stateLabel',
+      'tone',
     ]);
     expect(compact.data.state).toBe(full.data.state);
     expect(compact.data.progressPct).toBe(full.data.progressPct);
