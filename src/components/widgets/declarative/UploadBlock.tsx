@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import { Loader2, Upload, X } from 'lucide-react';
 import type { Block } from '@/lib/widgets/runtime/spec-v2';
-import { fillTemplate } from '@/lib/widgets/runtime/spec';
+import { fillTemplate, getPath } from '@/lib/widgets/runtime/spec';
 import { formatLimit, oversizeNotice } from '@/lib/widgets/runtime/files';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { LayoutUi } from './LayoutView';
@@ -44,14 +44,12 @@ export function UploadBlock({ block, ctx, ui }: { block: UploadBlockSpec; ctx: V
 
   const limit = action.stream?.maxBytes;
   const label = block.label || 'Upload';
-  const paramValue = (template: string): string => template.startsWith('literal:')
-    ? template.slice(8)
-    : fillTemplate(template, ctx);
+  const paramValue = (path: string): unknown => path.startsWith('literal:') ? path.slice(8) : getPath(ctx, path);
 
   /** The query string of one attempt: the block's own parameters, the file's name, the choices and `overwrite`. */
   const query = (file: File, replace: boolean, confirm: boolean): Record<string, unknown> => {
     const out: Record<string, unknown> = { name: file.name };
-    for (const [name, template] of Object.entries(block.params ?? {})) out[name] = paramValue(template);
+    for (const [name, path] of Object.entries(block.params ?? {})) out[name] = paramValue(path);
     for (const name of block.choices ?? []) out[name] = checked[name] === true;
     if (block.overwrite) out[block.overwrite] = replace;
     if (confirm) out.confirm = '1';
@@ -84,6 +82,7 @@ export function UploadBlock({ block, ctx, ui }: { block: UploadBlockSpec; ctx: V
           setSending(null);
         },
       },
+      limit,
     );
     abort.current = handle;
     setSending({ file, loaded: 0, status: 'sending', message: '', replace: false });

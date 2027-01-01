@@ -934,7 +934,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         ? { ...t, status: 'error', error: withServiceAccountHint(failure.message, config.account, serviceVariantsAllowed), conflict: failure.conflict, xhr: undefined }
         : t)),
       onAbort: () => setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'cancelled', xhr: undefined } : t)),
-    });
+    }, action.stream?.maxBytes);
     setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'uploading', xhr: handle } : t));
   };
 

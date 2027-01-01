@@ -35,6 +35,8 @@ UPLOAD_FREE_MARGIN = 500 * 1024 * 1024
 UPLOAD_BLOCK = 65536
 UPLOAD_CONFLICT_EXIT = 17
 UPLOAD_FOLDER_DEPTH = 5
+# Moonraker answers once it has saved and read the whole file, which takes a while on a slow board.
+UPLOAD_ANSWER_TIMEOUT = 300
 DOWNLOAD_BLOCK = 65536
 FILE_MAX_LENGTH = 300
 THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
@@ -74,7 +76,7 @@ FILE_NOTICES = {
     "empty": "The file is empty, so there is nothing to print.",
     "too_big": "This upload is larger than the 2 GB this widget takes.",
     "not_gcode": "Only G-code files can be uploaded to a printer: a name ending in .gcode, .g or .gco.",
-    "bad_name": "That file name cannot be used: no folder, no control character, and no leading dot.",
+    "bad_name": "That file name cannot be used: no folder, no quote, no control character, and no leading dot.",
     "bad_folder": "That folder cannot be used: no parent folder, no control character and no leading dot.",
     "no_thumbnail": "This file has no slicer picture.",
     "bad_thumbnail": "The slicer picture of this file is not a picture Bosun can show.",
@@ -229,7 +231,7 @@ def printable_name(raw):
     """A print file's name, or "" when this package would not act on it: no folder, no control character, no leading
     dot, and a G-code extension."""
     name = clean_text(raw, 200)
-    if not name or name in (".", "..") or "/" in name or "\\" in name or name.startswith(".") or has_control(name):
+    if not name or name in (".", "..") or '"' in name or "/" in name or "\\" in name or name.startswith(".") or has_control(name):
         return ""
     if not name.lower().endswith(UPLOAD_EXTENSIONS):
         return ""
@@ -361,6 +363,7 @@ def post_upload(base, folder, name, expected):
     tail = b"\r\n--" + boundary + b"--\r\n"
     total = len(head) + expected + len(tail)
     connection = None
+    sent = False
     try:
         if parts.scheme == "https":
             connection = http.client.HTTPSConnection(host, port or 443, timeout=30)
@@ -387,11 +390,15 @@ def post_upload(base, folder, name, expected):
             connection.close()
             return None, FILE_NOTICES["long"] % expected
         connection.send(tail)
+        sent = True
+        if connection.sock is not None:
+            connection.sock.settimeout(UPLOAD_ANSWER_TIMEOUT)
         answer = connection.getresponse()
         status = answer.status
         raw = answer.read(MAX_LIST_BYTES)
     except (OSError, http.client.HTTPException):
-        return None, FILE_NOTICES["broken"]
+        # With every byte sent, the printer may well have the file: never claim it has not.
+        return None, FILE_NOTICES["unconfirmed" if sent else "broken"]
     finally:
         if connection is not None:
             try:
@@ -422,7 +429,7 @@ def upload():
     if len(name) > 200:
         return refuse(FILE_NOTICES["bad_name"])
     if not printable_name(name):
-        if "/" in name or "\\" in name or name.startswith(".") or has_control(name):
+        if '"' in name or "/" in name or "\\" in name or name.startswith(".") or has_control(name):
             return refuse(FILE_NOTICES["bad_name"])
         return refuse(FILE_NOTICES["not_gcode"])
     folder = upload_folder(files_param("folder"))
@@ -501,10 +508,12 @@ def stream_bytes(opener, base, path, header):
         sys.stdout.flush()
         out = sys.stdout.buffer
         written = 0
+        broken = False
         while True:
             try:
                 block = answer.read(DOWNLOAD_BLOCK)
-            except (socket.timeout, TimeoutError, OSError):
+            except (http.client.HTTPException, OSError):
+                broken = True
                 break
             if not block:
                 break
@@ -520,7 +529,8 @@ def stream_bytes(opener, base, path, header):
             answer.close()
         except OSError:
             pass
-    return 0
+    # The declared size already tells the browser the file is not whole; the exit code says so in the audit log.
+    return 1 if broken or written != header.get("size", written) else 0
 
 
 def download():

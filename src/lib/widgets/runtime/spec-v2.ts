@@ -1606,7 +1606,7 @@ export function validateLayout(
               if (!paramOf(name)) return fail(`${w}: "params" names "${name}", which the action "${upload.id}" does not take`);
               const literal = typeof path === 'string' && path.startsWith('literal:') && /^[A-Za-z0-9_.:/ -]{0,200}$/.test(path.slice(8));
               if (typeof path !== 'string' || (!literal && !FIELD_RE.test(path))) {
-                return fail(`${w}: "params.${name}" must be a context path such as "{context.folder}", or "literal:<text>"`);
+                return fail(`${w}: "params.${name}" must be a context path such as "context.folder", or "literal:<text>"`);
               }
               params[name] = path;
             }

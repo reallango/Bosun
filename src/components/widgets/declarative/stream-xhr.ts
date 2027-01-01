@@ -49,7 +49,7 @@ export interface UploadHandle { abort(): void }
  * Send one file as the raw body of a PUT. The body is the file itself, so the server can stream it straight to the host
  * and refuses an oversized one before it is sent (the caller checks the action's limit first).
  */
-export function startUpload(url: string, file: Blob, handlers: UploadHandlers): UploadHandle {
+export function startUpload(url: string, file: Blob, handlers: UploadHandlers, maxBytes?: number): UploadHandle {
   const xhr = new XMLHttpRequest();
   xhr.open('PUT', url);
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
@@ -61,7 +61,7 @@ export function startUpload(url: string, file: Blob, handlers: UploadHandlers): 
       handlers.onDone(streamSuccessMessage(xhr.responseText));
       return;
     }
-    const raw = uploadFailureMessage(xhr.status, xhr.responseText);
+    const raw = uploadFailureMessage(xhr.status, xhr.responseText, maxBytes);
     const message = handlers.decorate ? handlers.decorate(raw) : raw;
     // The route answers 409 CONFLICT for the action's own `conflictExitCode`; an "already exists" message means the
     // same thing when a package reports it with another code.

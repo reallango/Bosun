@@ -38,8 +38,9 @@ DEFAULT_INTERVAL_MS = 5000
 MAX_FAILURE_WAIT = 30.0
 JPEG_START = b"\xff\xd8"
 JPEG_END = b"\xff\xd9"
-# A multipart streamer starts its next part with a boundary line; the picture ends just before it.
-BOUNDARY_RE = re.compile(b"\r?\n--")
+# A multipart streamer starts its next part with a boundary line. Only one right after a picture's end marker counts: the
+# same three bytes also turn up by chance inside a picture.
+BOUNDARY_RE = re.compile(b"\xff\xd9\\s*\n--")
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1")
 
 

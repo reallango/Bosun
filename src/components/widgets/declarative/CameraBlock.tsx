@@ -95,6 +95,9 @@ function orientationOf(block: { rotate?: number | string; flipX?: boolean | stri
   return { rotate: number(block.rotate), flipX: flag(block.flipX), flipY: flag(block.flipY) };
 }
 
+/** As tall as a picture gets (the `max-h-[420px]` of an upright one), so a sideways one fits the screen too. */
+const MAX_PICTURE_HEIGHT = 420;
+
 /**
  * One picture with its turn and mirrors. A quarter turn swaps the box the picture is drawn in, so nothing is cropped: the
  * wrapper takes the turned shape once the picture's own shape is known, and the picture is drawn across it and turned
@@ -118,12 +121,13 @@ function OrientedPicture({ src, alt, orientation, className }: {
   }
   const ratio = shape ?? 4 / 3;
   return (
-    <div className="relative w-full overflow-hidden" style={{ aspectRatio: String(1 / ratio) }}>
+    <div className="relative mx-auto w-full overflow-hidden" style={{ aspectRatio: String(1 / ratio), maxWidth: `${Math.round(MAX_PICTURE_HEIGHT / ratio)}px` }}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={src} alt={alt} onLoad={e => remember(e.currentTarget)} className="absolute left-1/2 top-1/2 max-w-none object-contain"
         style={{
-          width: `calc(100% * ${1 / ratio})`,
-          height: `calc(100% * ${ratio})`,
+          // The picture's width runs along the box's height and the other way round.
+          width: `${ratio * 100}%`,
+          height: `${100 / ratio}%`,
           transform: `translate(-50%, -50%) rotate(${rotate}deg)${mirror}`,
         }} />
     </div>
