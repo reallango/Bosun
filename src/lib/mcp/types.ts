@@ -29,7 +29,7 @@ export interface McpTool {
   _meta?: Record<string, unknown>;
 }
 
-export type ToolKind = 'core' | 'host' | 'rest' | 'dataset' | 'action' | 'blocked';
+export type ToolKind = 'core' | 'host' | 'rest' | 'dataset' | 'action' | 'camera' | 'blocked';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 

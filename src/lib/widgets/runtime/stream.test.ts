@@ -115,6 +115,18 @@ describe('stream action validation', () => {
     if (!r.ok) expect(r.error).toMatch(/needs the parameter "name"/);
   });
 
+  it('takes script parameters from the widget settings, never from both sides', () => {
+    const own = { params: {} };
+    const r = spec({ script: 'download', args: { path: 'config.folder' } }, own);
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    if (r.ok) expect(r.value.actions[0].stream!.args).toEqual({ path: 'config.folder' });
+    const error = (stream: unknown, extra: Record<string, unknown> = own) => { const x = spec(stream as never, extra as never); return x.ok ? '' : x.error; };
+    expect(error({ script: 'download', args: { path: 'config.folder' } }, {})).toMatch(/both "params" and "stream.args"/);
+    expect(error({ script: 'download', args: { nope: 'config.folder' } })).toMatch(/no parameter "nope"/);
+    expect(error({ script: 'download', args: { path: 'data.folder' } })).toMatch(/must be a setting/);
+    expect(error({ script: 'download' })).toMatch(/needs the parameter "path"/);
+  });
+
   it('refuses a job, a stored result, or a command on a stream action', () => {
     for (const extra of [{ job: true }, { stores: 'data' }, { command: 'cat /etc/passwd' }]) {
       const r = spec({ script: 'download' }, extra);

@@ -487,6 +487,10 @@ def file_entry(item, prefix=None):
     if printed:
         entry["lastPrinted"] = printed
         entry["lastPrintedMs"] = int(num(meta_field(item, "print_start_time")) * 1000)
+    # The slicer's own pictures come with the metadata this listing already carries: no extra request is made for them.
+    thumbs = meta_field(item, "thumbnails")
+    if isinstance(thumbs, list) and any(isinstance(t, dict) and t.get("relative_path") for t in thumbs):
+        entry["hasThumbnail"] = True
     return entry
 
 
@@ -1167,7 +1171,15 @@ def main(argv):
         traceback.print_exc()
         emit({"available": False, "notice": NOTICE_FAILED})
         return 0
-    emit(summarise(full) if mode == "summary" else full)
+    if mode != "summary":
+        emit(full)
+        return 0
+    payload = summarise(full)
+    # The camera's own rotation and mirrors, for the camera block on a screen: one extra request, only when a screen asks
+    # for the summary -- a status poll never makes it, so polling costs exactly what it did.
+    if "camera_summary" in globals():
+        payload.update(camera_summary())
+    emit(payload)
     return 0
 
 
@@ -1179,5 +1191,14 @@ BOSUN_MOONRAKER_READ_PY
 # Read the printer: $1 is the mode ("status", "summary", "files", "history" or "guard"). The address arrives in
 # BOSUN_PARAM_moonraker_url, which the runtime fills from the widget's settings, so it is never part of this text.
 moonraker_read() {
-  { moonraker_core_py; moonraker_read_py; } | python3 - "$1"
+  # The camera's helpers are prepended only when the script includes them (the summary dataset does, a status poll does
+  # not): they define functions, so a program without them is exactly what it was.
+  {
+    moonraker_core_py
+    if command -v moonraker_camera_common_py >/dev/null 2>&1; then
+      moonraker_camera_common_py
+      moonraker_camera_summary_py
+    fi
+    moonraker_read_py
+  } | python3 - "$1"
 }

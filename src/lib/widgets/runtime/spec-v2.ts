@@ -13,7 +13,7 @@
  * Nothing here runs package code inside Bosun or the browser: everything a package does to a host is one of its
  * reviewed scripts. Pure (no I/O).
  */
-import type { Cond, FieldSpec, ParamSpec, RunAs, ViewSpec } from './spec';
+import type { ActionSpec, Cond, FieldSpec, ParamSpec, RunAs, ViewSpec } from './spec';
 import { validateHideBelow, validateHideBelowHeight, validateShowBelowHeight, type WidgetSize } from './size';
 import {
   validateBlockSizing, validateDecimals, validateEmphasis, validateGaugeThickness,
@@ -41,6 +41,11 @@ const LITERAL_RE = /^[A-Za-z0-9_.:/ -]{0,100}$/;
 const STATE_KEY_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 const IPV4_RE = /^[0-9]+(\.[0-9]+){3}$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+/** A whole value that is one placeholder, `{data.camera.rotation}`: the only template a number or a flag may be. */
+const PLACEHOLDER_RE = /^\{[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\}$/;
+
+/** The path inside a whole-placeholder template, or null when the value is not one. */
+const templateOf = (value: string): string | null => (PLACEHOLDER_RE.test(value) ? value.slice(1, -1) : null);
 
 /** Level 19: package files prepended to a script's text before it runs (see script-compose.js). Level 26 keys are platform ids. */
 export type ScriptInclude = Record<string, string[]>;
@@ -395,6 +400,22 @@ export type Block = (
       dismissKey?: string; dismissReset?: string;
     }
   | { type: 'buttons'; actions: string[]; when?: Cond }
+  /**
+   * Level 36: two or three columns side by side, each with the width share it asks for (`width` 1-3, default 1), while
+   * the block is at least 720 px wide; narrower than that they stack in the order they are written. A `columns` block
+   * cannot hold another one.
+   */
+  | { type: 'columns'; columns: { width: number; blocks: Block[] }[]; when?: Cond }
+  /**
+   * Level 36: one file at a time into one of the widget's `upload` actions, with progress, cancel and the server's own
+   * message. The file's name goes into the action's `name` parameter; `params` fills the action's other parameters from
+   * the context, `choices` offers boolean parameters as checkboxes, and `overwrite` names the boolean parameter set on a
+   * 409 CONFLICT ("Replace <name>?").
+   */
+  | {
+      type: 'upload'; action: string; label?: string; accept?: string; params?: Record<string, string>;
+      overwrite?: string; choices?: string[]; when?: Cond;
+    }
   | { type: 'form'; title?: string; fields: FormField[]; submit: { action: string; label: string; params: Record<string, string> }; open?: 'dialog'; label?: string; when?: Cond }
   | { type: 'select'; label: string; value: string; options: { value: string; label: string }[]; action: string; param: string; when?: Cond }
   | { type: 'jobProgress'; when?: Cond }
@@ -404,6 +425,20 @@ export type Block = (
   | { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; open?: 'add'; when?: Cond }
   /** The container gates of the screen's server and widget type. The widget must declare `reachability`. */
   | { type: 'gates'; empty?: string; when?: Cond }
+  /**
+   * Level 36: the widget's camera. `live` shows the stream (as an `img` fed by `/widget-camera/<type>/live`), `latest`
+   * the newest kept or recorded picture (refreshed every few seconds). `history` adds a strip of the kept pictures with
+   * their times. The camera itself (its script, permission and recording) is the widget's `camera` declaration; the
+   * block only says how to show it, and Bosun needs nobody's help to know what a camera is.
+   */
+  | {
+      type: 'camera'; mode: 'live' | 'latest'; history: boolean;
+      /** A quarter turn of the picture, applied by the browser (CSS only): 0, 90, 180 or 270, or a template that gives one. */
+      rotate?: number | string;
+      /** Mirror the picture, applied by the browser: true/false, or a template that gives one. */
+      flipX?: boolean | string; flipY?: boolean | string;
+      when?: Cond;
+    }
   /**
    * Level 18: an interactive shell view. The `action` is a terminal action of this widget (its command, target field and
    * `refPattern` are reused, and the server signs the command exactly as it does for the action's own button); the rows
@@ -764,6 +799,7 @@ export function secretSettingKeys(blocks: readonly Block[] | undefined): string[
         for (const f of b.fields) if (f.mask === 'secret-names' && f.transient !== true) out.push(f.key ?? f.name);
       } else if (b.type === 'section') walk(b.blocks);
       else if (b.type === 'tabs') for (const t of b.tabs) walk(t.blocks);
+      else if (b.type === 'columns') for (const c of b.columns) walk(c.blocks);
       else if (b.type === 'view' && b.view.blocks) walk(b.view.blocks);
     }
   };
@@ -773,7 +809,7 @@ export function secretSettingKeys(blocks: readonly Block[] | undefined): string[
 
 // ---- layout view ---------------------------------------------------------------------------------------------
 
-type ViewValidator = (raw: unknown) => Validated<ViewSpec>;
+type ViewValidator = (raw: unknown, inColumns?: boolean) => Validated<ViewSpec>;
 
 function whenOf(raw: Obj, where: string): Validated<Cond | undefined> {
   if (raw.when === undefined) return { ok: true, value: undefined };
@@ -1200,13 +1236,15 @@ function validateInfoItems(raw: unknown, where: string): Validated<InfoItem[]> {
 
 export function validateLayout(
   rawBlocks: unknown, actionIds: ReadonlySet<string>, innerView: ViewValidator, validateFields: (raw: unknown, where: string) => Validated<FieldSpec[]>,
-  kinds: ReadonlySet<string> = new Set(), allowGates = false,
+  kinds: ReadonlySet<string> = new Set(), allowGates = false, uploadActions: ReadonlyMap<string, ActionSpec> = new Map(),
+  /** True when these blocks stand inside a `columns` column: a `columns` block may not be nested in another. */
+  inColumns = false
 ): Validated<Block[]> {
   let count = 0;
   // Every tab id of this screen, and every stat tile that links to one; checked once the whole tree is known.
   const tabIds = new Set<string>();
   const statTabs: { tab: string; where: string }[] = [];
-  const walk = (raw: unknown, depth: number, where: string): Validated<Block[]> => {
+  const walk = (raw: unknown, depth: number, where: string, nested = inColumns): Validated<Block[]> => {
     if (!Array.isArray(raw) || raw.length < 1 || raw.length > 30) return fail(`${where}: "blocks" must list 1-30 blocks`);
     if (depth > MAX_BLOCK_DEPTH) return fail(`${where}: blocks are nested too deeply`);
     const out: Block[] = [];
@@ -1242,7 +1280,7 @@ export function validateLayout(
           }
           const summary = b.summary === undefined ? undefined : text(b.summary, 200);
           if (summary === null) return fail(`${w}: "summary" must be text`);
-          const inner = walk(b.blocks, depth + 1, w);
+          const inner = walk(b.blocks, depth + 1, w, nested);
           if (!inner.ok) return inner;
           out.push({ type: 'section', title, defaultOpen: b.defaultOpen === true, badges, ...(summary ? { summary } : {}), blocks: inner.value, ...base });
           break;
@@ -1429,7 +1467,7 @@ export function validateLayout(
               if (typeof t.count !== 'string' || !FIELD_RE.test(t.count)) return fail(`${w}: tab "${t.id}": "count" must be a dotted data path such as "datasets.images"`);
               count = t.count;
             }
-            const inner = walk(t.blocks, depth + 1, `${w} tab "${t.id}"`);
+            const inner = walk(t.blocks, depth + 1, `${w} tab "${t.id}"`, nested);
             if (!inner.ok) return inner;
             tabs.push({ id: t.id, label, ...(count ? { count } : {}), blocks: inner.value });
           }
@@ -1533,12 +1571,117 @@ export function validateLayout(
           });
           break;
         }
+        case 'columns': {
+          if (nested) return fail(`${w}: a "columns" block cannot hold another "columns" block`);
+          if (!Array.isArray(b.columns) || b.columns.length < 2 || b.columns.length > 3) return fail(`${w}: "columns" must list 2 or 3 columns`);
+          const columns: { width: number; blocks: Block[] }[] = [];
+          for (const [index, raw] of (b.columns as unknown[]).entries()) {
+            if (!isObj(raw)) return fail(`${w}: column ${index + 1} must be an object with "blocks"`);
+            let width = 1;
+            if (raw.width !== undefined) {
+              if (typeof raw.width !== 'number' || !Number.isInteger(raw.width) || raw.width < 1 || raw.width > 3) {
+                return fail(`${w}: column ${index + 1}: "width" must be 1, 2 or 3`);
+              }
+              width = raw.width;
+            }
+            const inner = walk(raw.blocks, depth + 1, `${w} column ${index + 1}`, true);
+            if (!inner.ok) return inner;
+            columns.push({ width, blocks: inner.value });
+          }
+          out.push({ type: 'columns', columns, ...base });
+          break;
+        }
+        case 'upload': {
+          const upload = uploadActions.get(b.action as string);
+          if (!upload) return fail(`${w}: "action" must name one of this widget's "upload" actions`);
+          const label = b.label === undefined ? undefined : text(b.label, 40);
+          if (label === null) return fail(`${w}: "label" must be short text`);
+          if (b.accept !== undefined && (typeof b.accept !== 'string' || !/^[A-Za-z0-9.,*+_-]{1,120}$/.test(b.accept))) {
+            return fail(`${w}: "accept" must be a file type list such as ".gcode" or ".gcode,.gco"`);
+          }
+          const paramOf = (name: string) => Object.prototype.hasOwnProperty.call(upload.params, name) ? upload.params[name] : null;
+          const params: Record<string, string> = {};
+          if (b.params !== undefined) {
+            if (!isObj(b.params) || Object.keys(b.params).length > 12) return fail(`${w}: "params" must map up to 12 action parameters to context paths`);
+            for (const [name, path] of Object.entries(b.params)) {
+              if (!PARAM_RE.test(name)) return fail(`${w}: "${name}" is not a parameter name`);
+              if (name === 'name') return fail(`${w}: the file's own name fills the action's "name" parameter, so "params" cannot set it`);
+              if (!paramOf(name)) return fail(`${w}: "params" names "${name}", which the action "${upload.id}" does not take`);
+              const literal = typeof path === 'string' && path.startsWith('literal:') && /^[A-Za-z0-9_.:/ -]{0,200}$/.test(path.slice(8));
+              if (typeof path !== 'string' || (!literal && !FIELD_RE.test(path))) {
+                return fail(`${w}: "params.${name}" must be a context path such as "context.folder", or "literal:<text>"`);
+              }
+              params[name] = path;
+            }
+          }
+          if (b.overwrite !== undefined) {
+            const declared = typeof b.overwrite === 'string' ? paramOf(b.overwrite) : null;
+            if (!declared || declared.type !== 'boolean') return fail(`${w}: "overwrite" must name a boolean parameter of the action "${upload.id}"`);
+          }
+          const choices: string[] = [];
+          if (b.choices !== undefined) {
+            if (!Array.isArray(b.choices) || b.choices.length < 1 || b.choices.length > 4) return fail(`${w}: "choices" must list 1-4 boolean parameters of the action`);
+            for (const name of b.choices as unknown[]) {
+              if (typeof name !== 'string' || !PARAM_RE.test(name)) return fail(`${w}: each choice must be a parameter name`);
+              if (choices.includes(name)) return fail(`${w}: the choice "${name}" is listed twice`);
+              if (name === b.overwrite) return fail(`${w}: "${name}" cannot be both a choice and the "overwrite" parameter`);
+              const declared = paramOf(name);
+              if (!declared || declared.type !== 'boolean') return fail(`${w}: the choice "${name}" must be a boolean parameter of the action "${upload.id}"`);
+              choices.push(name);
+            }
+          }
+          out.push({
+            type: 'upload', action: upload.id, ...(label ? { label } : {}), ...(typeof b.accept === 'string' ? { accept: b.accept } : {}),
+            ...(Object.keys(params).length ? { params } : {}), ...(typeof b.overwrite === 'string' ? { overwrite: b.overwrite } : {}),
+            ...(choices.length ? { choices } : {}), ...base,
+          });
+          break;
+        }
         case 'view': {
-          const v = innerView(b.view);
+          // A view block holds its own layout, which may hold columns again: the flag travels with the walk.
+          const v = innerView(b.view, nested);
           if (!v.ok) return v;
           if (v.value.type === 'layout') return fail(`${w}: a view block cannot hold another layout`);
           if (b.path !== undefined && (typeof b.path !== 'string' || !FIELD_RE.test(b.path))) return fail(`${w}: "path" must be a dotted path into the widget's data`);
           out.push({ type: 'view', view: v.value, ...(typeof b.path === 'string' ? { path: b.path } : {}), ...base });
+          break;
+        }
+        case 'camera': {
+          const mode = b.mode === undefined ? 'live' : b.mode;
+          if (mode !== 'live' && mode !== 'latest') return fail(`${w}: "mode" must be "live" or "latest"`);
+          if (b.history !== undefined && typeof b.history !== 'boolean') return fail(`${w}: "history" must be true or false`);
+          for (const key of Object.keys(b)) {
+            if (!['type', 'mode', 'history', 'rotate', 'flipX', 'flipY', 'when', 'hideBelow', 'hideBelowHeight', 'showBelowHeight'].includes(key)) {
+              return fail(`${w}: "${key}" is not a camera block key (mode, history, rotate, flipX, flipY, when, hideBelow, hideBelowHeight, showBelowHeight)`);
+            }
+          }
+          // The picture itself is never changed: a quarter turn and a mirror are drawn by the browser.
+          let rotate: number | string | undefined;
+          if (b.rotate !== undefined) {
+            const value: unknown = b.rotate;
+            const template = typeof value === 'string' && templateOf(value) !== null;
+            if (typeof value === 'number' ? ![0, 90, 180, 270].includes(value) : !template) {
+              return fail(`${w}: "rotate" must be 0, 90, 180 or 270, or a template such as "{data.camera.rotation}"`);
+            }
+            rotate = value as number | string;
+          }
+          const flip = (name: 'flipX' | 'flipY'): Validated<boolean | string | undefined> => {
+            const value = b[name];
+            if (value === undefined) return { ok: true, value: undefined };
+            const template = typeof value === 'string' && templateOf(value) !== null;
+            if (typeof value !== 'boolean' && !template) {
+              return fail(`${w}: "${name}" must be true or false, or a template such as "{data.camera.flipHorizontal}"`);
+            }
+            return { ok: true, value };
+          };
+          const flipX = flip('flipX');
+          if (!flipX.ok) return flipX;
+          const flipY = flip('flipY');
+          if (!flipY.ok) return flipY;
+          out.push({
+            type: 'camera', mode, history: b.history === true, ...(rotate !== undefined ? { rotate } : {}),
+            ...(flipX.value !== undefined ? { flipX: flipX.value } : {}), ...(flipY.value !== undefined ? { flipY: flipY.value } : {}), ...base,
+          });
           break;
         }
         case 'gates': {
@@ -1695,7 +1838,7 @@ export function validateLayout(
           break;
         }
         default:
-          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, stat, gauges, meters, text, code, notice, buttons, form, editor, select, jobProgress, credentials, gates, terminal, files or view)`);
+          return fail(`${w}: unknown block type "${b.type}" (section, tabs, columns, kv, stat, gauges, meters, text, code, notice, buttons, upload, form, editor, select, jobProgress, credentials, gates, terminal, files or view)`);
       }
     }
     return { ok: true, value: out };

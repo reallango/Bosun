@@ -252,10 +252,18 @@ export interface PostSpec {
 export interface FieldSpec { label: string; value: string; format: (typeof FORMATS)[number]; bar?: string; trend?: TrendSpec; tone?: StatTone | Partial<Record<StatTone, Cond>>; emphasis?: 'muted'; when?: Cond; hideBelow?: WidgetSize; hideBelowHeight?: WidgetSize }
 
 /**
+ * Level 36: a small picture in a list row or a table column. `action` is one of the widget's `download` stream actions
+ * whose `stream.type` is an image type, and `params` fills that action's parameters from the row (templates such as
+ * `{path}`). The browser loads it lazily through the same permission check as the action; a picture that fails to load
+ * draws nothing, and no external URL is ever used.
+ */
+export interface ImageRef { action: string; params: Record<string, string>; when?: Cond }
+
+/**
  * One column of a table view. `sort` names a raw row field to sort by (the value shown may be formatted). A `badge`
  * column can map the text it shows to a tone: `"tones": { "available": "warning", "up to date": "success" }`.
  */
-export interface TableColumn { title: string; value: string; format: (typeof FORMATS)[number]; hideBelow?: WidgetSize; sort?: string; tones?: Record<string, StatTone> }
+export interface TableColumn { title: string; value: string; format: (typeof FORMATS)[number]; hideBelow?: WidgetSize; sort?: string; tones?: Record<string, StatTone>; image?: ImageRef }
 
 /**
  * A table view that also reads another list of the context (usually a screen dataset, `datasets.updates`). Each base row
@@ -284,7 +292,7 @@ export interface ViewSpec {
    * `icon` (level 30) is a template that resolves to an http(s) image URL, drawn before the title; `link` (level 30) is an
    * external link button in the row, rendered only when its resolved URL is http(s).
    */
-  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; badgeTitle?: string; icon?: string; link?: { url: string; label: string }; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
+  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; badgeTitle?: string; icon?: string; link?: { url: string; label: string }; image?: ImageRef; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
   columns?: TableColumn[];
   /** A table can read a second list of the context and add its matching row to each base row (level 19). */
   join?: ViewJoin;
@@ -348,6 +356,8 @@ export interface WidgetSpec {
   ownership?: OwnershipSpec;
   /** Level 35: a read-only check that tells core whether the host is busy, so a disruptive action can be refused. */
   guard?: GuardSpec;
+  /** Level 36: the camera this widget offers (its stream, its permission and when Bosun records pictures). */
+  camera?: CameraSpec;
 }
 
 /**
@@ -362,6 +372,32 @@ export interface GuardSpec {
   args?: Record<string, string>;
   when?: Cond;
   timeoutSec?: number;
+}
+
+/**
+ * Level 36: the camera a widget offers. One read-only package script (`script`) writes frames for as long as Bosun keeps
+ * the stream open; core passes it `interval_ms` and `count` (0 = until stopped) on top of `args`, which come only from
+ * the widget's stored settings. `permission` guards every way in (the live view, the newest picture, the history and the
+ * MCP picture tool). `when` decides per instance whether the camera is offered at all, and `record` when Bosun takes
+ * pictures into its own history. `status` names a dataset whose answer is returned with the picture over MCP.
+ */
+export interface CameraSpec {
+  script: string;
+  args?: Record<string, string>;
+  permission: string;
+  when?: Cond;
+  record?: {
+    when?: Cond;
+    /** Seconds between two pictures; a number or a `config.`/`data.` path. Clamped 2-300. */
+    everySec?: number | string;
+    /** At most one kept picture per this many seconds; a number or a path. Clamped 10-3600. */
+    keepEverySec?: number | string;
+    /** Kept days; a number or a path. Clamped 1-90. */
+    keepDays?: number | string;
+    /** The most disk the history may use, in MB; a number or a path. Clamped 10-5000. */
+    maxMb?: number | string;
+  };
+  status?: string;
 }
 
 /**
@@ -405,6 +441,11 @@ export interface StreamSpec {
   disposition?: 'attachment' | 'inline';
   /** A Content-Security-Policy for an inline preview (for example a sandboxed image/PDF). */
   csp?: string;
+  /**
+   * Level 36: script parameter -> a path into the stored settings of the widget instance the request names
+   * (`config.base_url`). The caller can never send these values, and a request that names no widget is refused.
+   */
+  args?: Record<string, string>;
 }
 
 function fieldMap(raw: unknown, where: string): Validated<Record<string, string> | undefined> {
@@ -1011,8 +1052,19 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     for (const [n, p] of Object.entries(sparams.value)) {
       if (p.type === 'text') return fail(`${where}: a stream action cannot have a multi-line text parameter "${n}": stdin carries the file`);
     }
+    let streamArgs: Record<string, string> | undefined;
+    if (raw.stream.args !== undefined) {
+      if (!isObj(raw.stream.args) || Object.keys(raw.stream.args).length > 16) return fail(`${where}: "stream.args" must map up to 16 script parameters to settings`);
+      streamArgs = {};
+      for (const [n, path] of Object.entries(raw.stream.args)) {
+        if (!(n in script.params)) return fail(`${where}: stream.args: the script "${raw.stream.script}" has no parameter "${n}"`);
+        if (n in sparams.value) return fail(`${where}: "${n}" is in both "params" and "stream.args": a value from the settings cannot also come from the caller`);
+        if (typeof path !== 'string' || !path.startsWith('config.') || !FIELD_RE.test(path)) return fail(`${where}: stream.args.${n} must be a setting such as "config.base_url"`);
+        streamArgs[n] = path;
+      }
+    }
     for (const [n, p] of Object.entries(script.params)) {
-      if (!(n in sparams.value) && p.default === undefined) {
+      if (!(n in sparams.value) && !(streamArgs && n in streamArgs) && p.default === undefined) {
         return fail(`${where}: the stream script "${raw.stream.script}" needs the parameter "${n}": declare an action parameter with that name`);
       }
     }
@@ -1045,7 +1097,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       ok: true,
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
-        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(conflictExitCode !== undefined ? { conflictExitCode } : {}), ...(contentType ? { type: contentType } : {}), ...(raw.stream.disposition ? { disposition: raw.stream.disposition } : {}), ...(streamCsp ? { csp: streamCsp } : {}) },
+        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(conflictExitCode !== undefined ? { conflictExitCode } : {}), ...(contentType ? { type: contentType } : {}), ...(raw.stream.disposition ? { disposition: raw.stream.disposition } : {}), ...(streamCsp ? { csp: streamCsp } : {}), ...(streamArgs && Object.keys(streamArgs).length ? { args: streamArgs } : {}) },
         as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
         ...stail.value, result: 'none', after: 'none',
         ...(post ? { post } : {}),
@@ -1194,7 +1246,40 @@ function isHttpUrlTemplate(value: string): boolean {
   return /^https?:\/\//i.test(value) || /^\{[A-Za-z_][A-Za-z0-9_.]*\}/.test(value);
 }
 
-function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false): Validated<ViewSpec> {
+/**
+ * A small picture in a row or a column (level 36): one of the widget's `download` stream actions whose `stream.type` is
+ * an image type, with that action's own parameters filled from the row. Nothing else can be pointed at, so a package
+ * cannot make the browser fetch something Bosun does not serve.
+ */
+function validateImageRef(raw: unknown, where: string, imageActions: ReadonlyMap<string, ActionSpec>): Validated<ImageRef | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (!isObj(raw)) return fail(`${where}: "image" must be an object like {"action": "thumb", "params": {"path": "{path}"}}`);
+  if (typeof raw.action !== 'string' || !raw.action) return fail(`${where}: "image.action" must name one of this widget's actions`);
+  const action = imageActions.get(raw.action);
+  if (!action) {
+    return fail(`${where}: "image.action" must name a "download" action whose stream.type is an image type (image/png, image/jpeg, image/webp)`);
+  }
+  const params: Record<string, string> = {};
+  if (raw.params !== undefined) {
+    if (!isObj(raw.params) || Object.keys(raw.params).length > 8) return fail(`${where}: "image.params" must map up to 8 parameters`);
+    for (const [name, value] of Object.entries(raw.params)) {
+      if (!Object.prototype.hasOwnProperty.call(action.params, name)) return fail(`${where}: "image.params" names "${name}", which the action "${action.id}" does not take`);
+      if (typeof value !== 'string' || value.length > 200) return fail(`${where}: "image.params.${name}" must be a template such as "{path}"`);
+      params[name] = value;
+    }
+  }
+  // `when` reads the row itself, like a row action's own `when`: a picture only some rows have (a slicer thumbnail)
+  // is drawn for those rows, and nothing is requested for the others.
+  let when: Cond | undefined;
+  if (raw.when !== undefined) {
+    const c = cond(raw.when, `${where} "image.when"`);
+    if (!c.ok) return c;
+    when = c.value;
+  }
+  return { ok: true, value: { action: action.id, params, ...(when ? { when } : {}) } };
+}
+
+function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false, imageActions: ReadonlyMap<string, ActionSpec> = new Map(), uploadActions: ReadonlyMap<string, ActionSpec> = new Map(), inColumns = false): Validated<ViewSpec> {
   if (!isObj(raw)) return fail('"view" is required');
   if (raw.type !== 'list' && raw.type !== 'table' && raw.type !== 'text' && raw.type !== 'fields' && raw.type !== 'chart' && raw.type !== 'layout') {
     return fail('view.type must be "list", "table", "fields", "chart", "layout" or "text"');
@@ -1202,7 +1287,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
   const view: ViewSpec = { type: raw.type };
   if (raw.type === 'layout') {
     if (!v2) return fail('layout views need spec version 2');
-    const blocks = validateLayout(raw.blocks, actionIds, inner => validateView(inner, actionIds, true, rowTargetIds, kinds, allowGates), validateFields, kinds, allowGates);
+    const blocks = validateLayout(raw.blocks, actionIds, (inner, nested) => validateView(inner, actionIds, true, rowTargetIds, kinds, allowGates, imageActions, uploadActions, nested), validateFields, kinds, allowGates, uploadActions, inColumns);
     if (!blocks.ok) return blocks;
     view.blocks = blocks.value;
     return { ok: true, value: view };
@@ -1304,6 +1389,9 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
       if (!icon || !isHttpUrlTemplate(icon)) return fail('view.row.icon must be an http(s) image URL or a template for one');
       row.icon = icon;
     }
+    const image = validateImageRef(raw.row.image, 'view.row', imageActions);
+    if (!image.ok) return image;
+    if (image.value) row.image = image.value;
     if (raw.row.link !== undefined) {
       if (!isObj(raw.row.link)) return fail('view.row.link needs "url" and "label"');
       const url = text(raw.row.link.url, 300);
@@ -1365,7 +1453,9 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
           tones[badgeText] = tone as StatTone;
         }
       }
-      view.columns.push({ title, value, format: format as (typeof FORMATS)[number], ...hb.value, ...(typeof c.sort === 'string' ? { sort: c.sort } : {}), ...(tones ? { tones } : {}) });
+      const image = validateImageRef(c.image, `column "${title}"`, imageActions);
+      if (!image.ok) return image;
+      view.columns.push({ title, value, format: format as (typeof FORMATS)[number], ...hb.value, ...(typeof c.sort === 'string' ? { sort: c.sort } : {}), ...(tones ? { tones } : {}), ...(image.value ? { image: image.value } : {}) });
     }
     const a = refActions(raw.rowActions, 'view.rowActions');
     if (!a.ok) return a;
@@ -1496,12 +1586,82 @@ function validateGuard(raw: unknown, scripts: Record<string, ScriptSpec>): Valid
   };
 }
 
+/**
+ * Level 36: the camera a widget offers. Every parameter of its script must come from the widget's settings (`args`) or
+ * from the script's own default, except `interval_ms` and `count`, which core always supplies: a caller never chooses
+ * what the camera script is asked for. `permission` must be one of the package's own permissions, and `status` must name
+ * one of the widget's datasets.
+ */
+function validateCamera(
+  raw: unknown, own: ReadonlySet<string>, scripts: Record<string, ScriptSpec>, datasets: Record<string, unknown>,
+): Validated<CameraSpec> {
+  if (!isObj(raw)) return fail('"camera" must be an object (see "Camera" in the widget documentation)');
+  if (typeof raw.script !== 'string' || !(raw.script in scripts)) return fail('camera.script must name one of the package scripts');
+  const script = scripts[raw.script];
+  let args: Record<string, string> | undefined;
+  if (raw.args !== undefined) {
+    if (!isObj(raw.args) || Object.keys(raw.args).length > 16) return fail('camera.args must map up to 16 script parameters to settings');
+    args = {};
+    for (const [name, path] of Object.entries(raw.args)) {
+      if (!Object.prototype.hasOwnProperty.call(script.params, name)) return fail(`the camera script "${raw.script}" has no parameter "${name}"`);
+      if (name === 'interval_ms' || name === 'count') return fail(`camera.args may not set "${name}": Bosun always supplies it`);
+      if (typeof path !== 'string' || !path.startsWith('config.') || !FIELD_RE.test(path)) return fail(`camera.args.${name} must be a setting such as "config.url"`);
+      args[name] = path;
+    }
+  }
+  const missing = Object.entries(script.params).find(([name, p]) => p.default === undefined && !(args && name in args) && name !== 'interval_ms' && name !== 'count');
+  if (missing) return fail(`the camera script "${raw.script}" must take "${missing[0]}" from camera.args or declare a default (Bosun supplies only interval_ms and count)`);
+  if (typeof raw.permission !== 'string' || !own.has(raw.permission)) return fail('camera.permission must be one of the permissions this package declares');
+  let when: Cond | undefined;
+  if (raw.when !== undefined) {
+    const c = cond(raw.when, 'camera "when"');
+    if (!c.ok) return c;
+    when = c.value;
+  }
+  let record: CameraSpec['record'];
+  if (raw.record !== undefined) {
+    if (!isObj(raw.record)) return fail('camera.record must be an object');
+    for (const key of Object.keys(raw.record)) {
+      if (!['when', 'everySec', 'keepEverySec', 'keepDays', 'maxMb'].includes(key)) {
+        return fail(`camera.record: "${key}" is not a recording setting (when, everySec, keepEverySec, keepDays, maxMb)`);
+      }
+    }
+    let rwhen: Cond | undefined;
+    if (raw.record.when !== undefined) {
+      const c = cond(raw.record.when, 'camera.record "when"');
+      if (!c.ok) return c;
+      rwhen = c.value;
+    }
+    const given: Record<string, number | string> = {};
+    for (const key of ['everySec', 'keepEverySec', 'keepDays', 'maxMb'] as const) {
+      const v = raw.record[key];
+      if (v === undefined) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) { given[key] = v; continue; }
+      if (typeof v === 'string' && (v.startsWith('config.') || v.startsWith('data.')) && FIELD_RE.test(v)) { given[key] = v; continue; }
+      return fail(`camera.record.${key} must be a number or a "config."/"data." setting`);
+    }
+    record = { ...(rwhen ? { when: rwhen } : {}), ...given };
+  }
+  let status: string | undefined;
+  if (raw.status !== undefined) {
+    if (typeof raw.status !== 'string' || !(raw.status in datasets)) return fail('camera.status must name one of the widget datasets');
+    status = raw.status;
+  }
+  return {
+    ok: true,
+    value: {
+      script: raw.script, ...(args ? { args } : {}), permission: raw.permission,
+      ...(when ? { when } : {}), ...(record ? { record } : {}), ...(status ? { status } : {}),
+    },
+  };
+}
+
 export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string[], packageId?: string, credentialKinds: readonly string[] = []): Validated<WidgetSpec> {
   if (!isObj(raw)) return fail('"spec" must be an object');
   if (raw.version !== 1 && raw.version !== 2) return fail('spec.version must be 1 or 2');
   const v2on = raw.version === 2;
   if (!v2on) {
-    for (const k of ['scripts', 'state', 'lookups', 'datasets', 'screens', 'menu', 'guard'] as const) if (raw[k] !== undefined) return fail(`"${k}" needs spec version 2`);
+    for (const k of ['scripts', 'state', 'lookups', 'datasets', 'screens', 'menu', 'guard', 'camera'] as const) if (raw[k] !== undefined) return fail(`"${k}" needs spec version 2`);
   }
   let looks: LooksSpec | undefined;
   if (raw.looks !== undefined) {
@@ -1535,7 +1695,12 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     .filter(a => a.target || Object.values(a.params).some(p => p.from))
     .map(a => a.id));
   const allowGates = raw.reachability !== undefined;
-  const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds, allowGates);
+  // A row or column picture may only point at a download action whose stream is an image (level 36).
+  const imageActions = new Map(actions
+    .filter(a => a.kind === 'download' && /^image\//i.test(String(a.stream?.type ?? '')))
+    .map(a => [a.id, a]));
+  const uploadActions = new Map(actions.filter(a => a.kind === 'upload').map(a => [a.id, a]));
+  const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds, allowGates, imageActions, uploadActions);
   if (!view.ok) return view;
   const state = v2on ? validateState(raw.state, scripts.value, kinds) : { ok: true as const, value: undefined };
   if (!state.ok) return state;
@@ -1560,7 +1725,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     if (f.followUp) return fail(`action "${a.id}": "followUp" cannot chain (the target has its own followUp)`);
   }
   const screens = v2on
-    ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds, allowGates), validateFields, kinds, allowGates)
+    ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds, allowGates, imageActions, uploadActions), validateFields, kinds, allowGates)
     : { ok: true as const, value: {} as Record<string, ScreenSpec> };
   if (!screens.ok) return screens;
   for (const a of actions) if (a.kind === 'screen' && !(a.screen! in screens.value)) return fail(`action "${a.id}": the screen "${a.screen}" is not declared`);
@@ -1628,6 +1793,12 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     if (!g.ok) return g;
     guard = g.value;
   }
+  let camera: CameraSpec | undefined;
+  if (raw.camera !== undefined) {
+    const c = validateCamera(raw.camera, own, scripts.value, datasets.value);
+    if (!c.ok) return c;
+    camera = c.value;
+  }
   return {
     ok: true,
     value: {
@@ -1644,6 +1815,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
       ...(reachability.value ? { reachability: reachability.value } : {}),
       ...(ownership ? { ownership } : {}),
       ...(guard ? { guard } : {}),
+      ...(camera ? { camera } : {}),
     },
   };
 }

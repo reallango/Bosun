@@ -160,11 +160,16 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
               </div>
 
               {/* Widget-specific settings declared by the widget definition. */}
-              {configSchema.map(field => {
+              {configSchema.map((field, index) => {
                 const id = `ws-cfg-${widgetId}-${field.key}`;
                 const value = config[field.key] ?? field.default ?? '';
+                // A package may put its settings in groups ("Camera"): one heading per group, in the order it declared them.
+                const heading = field.group && field.group !== configSchema[index - 1]?.group ? field.group : null;
                 return (
                   <div key={field.key} className="space-y-1.5">
+                    {heading && (
+                      <div className="pt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{heading}</div>
+                    )}
                     {field.type === 'multiselect' ? (
                   <div className="flex max-h-36 flex-wrap gap-1 overflow-auto rounded-md border p-1.5">
                     {(field.options || []).length === 0 && <span className="text-xs text-muted-foreground">No options yet</span>}

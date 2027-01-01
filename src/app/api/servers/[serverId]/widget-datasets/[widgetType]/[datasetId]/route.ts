@@ -36,11 +36,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   try {
     const found = await findDataset(serverId, widgetType, datasetId, auth, clientIp(request));
     if (found instanceof NextResponse) return timing.apply(found);
-    let body: { args?: unknown; fresh?: unknown };
+    let body: { args?: unknown; fresh?: unknown; widget_id?: unknown };
     try { body = await request.json(); } catch { body = {}; }
     const { args: dsArgs, reveal } = takeReveal(body.args);
     if (reveal && !revealAllowed(found.ds.permission)) return timing.apply(fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED'));
-    const values = await resolveDatasetArgs(serverId, found.loaded, datasetId, dsArgs);
+    const values = await resolveDatasetArgs(serverId, found.loaded, datasetId, dsArgs, { instanceId: scopeOf(body.widget_id) });
     return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, false, body.fresh === true, timing));
   } catch (error) {
     return timing.apply(datasetError(error));
@@ -63,12 +63,21 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     }
     const { args: dsArgs, reveal } = takeReveal(parsed);
     if (reveal && !revealAllowed(found.ds.permission)) return timing.apply(fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED'));
-    const values = await resolveDatasetArgs(serverId, found.loaded, datasetId, dsArgs);
+    const values = await resolveDatasetArgs(serverId, found.loaded, datasetId, dsArgs, { instanceId: scopeOf(new URL(request.url).searchParams.get('widget_id')) });
     return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, true, false, timing));
   } catch (error) {
     if (error instanceof CacheMiss) return timing.apply(fail('No stored result', 404, 'NOT_CACHED'));
     return timing.apply(datasetError(error));
   }
+}
+
+/**
+ * The widget instance a call is about (level 36), or null for "whichever widget of this type has a value". A screen
+ * opened from the second widget of a type must read that widget's settings: the arguments a dataset fills from
+ * `config.*` are then taken from that one instance, and one that is not on this server is a 404.
+ */
+function scopeOf(raw: unknown): string | null {
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
 
 async function findDataset(serverId: string, widgetType: string, datasetId: string, auth: AuthUser, ip?: string | null): Promise<NextResponse | { loaded: LoadedWidget; ds: DatasetSpec }> {
@@ -117,7 +126,7 @@ async function respondWithDataset(
       if (!hit) throw new CacheMiss();
       return hit;
     }
-    const r = await loadDataset(serverId, loaded, datasetId, args, { fresh });
+    const r = await loadDataset(serverId, loaded, datasetId, args, { fresh, resolved: true });
     // A live load collects from the host (SSH); it is not a database read.
     timing.mark('host');
     // Store the sealed copy, never the raw one: a secret value must not reach the cache, an export or a backup.

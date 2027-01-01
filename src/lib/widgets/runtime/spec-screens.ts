@@ -51,6 +51,11 @@ export interface DatasetSpec {
    * tools and the REST route return the same rows as the screens. An explicit argument always wins.
    */
   args?: Record<string, string>;
+  /**
+   * Level 36: names of `args` a caller may not send. Use it for an address or an account: without it anyone who may read
+   * the dataset can make the host ask another address. An invalid stored value is then an error, never the default.
+   */
+  lockedArgs?: string[];
   /** Level 30: a larger stdout cap for this dataset (1-8192 KiB; default 256 KiB). */
   maxOutputKb?: number;
 }
@@ -123,7 +128,15 @@ export function validateDatasets(raw: unknown, scripts: Record<string, ScriptSpe
     const runtime = d.runtime === 'registry' ? 'registry' as const : d.runtime === 'ownership' ? 'ownership' as const : undefined;
     const maxOutputKb = d.maxOutputKb === undefined ? undefined : intIn(d.maxOutputKb, 1, MAX_DATASET_OUTPUT_KB, 256);
     if (maxOutputKb === null) return fail(`${where}: maxOutputKb must be a whole number from 1 to ${MAX_DATASET_OUTPUT_KB}`);
-    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(args && Object.keys(args).length ? { args } : {}), ...(maxOutputKb !== undefined ? { maxOutputKb } : {}) };
+    const lockedArgs: string[] = [];
+    if (d.lockedArgs !== undefined) {
+      if (!Array.isArray(d.lockedArgs)) return fail(`${where}: "lockedArgs" must list names of "args"`);
+      for (const name of d.lockedArgs) {
+        if (typeof name !== 'string' || !args || !Object.hasOwn(args, name)) return fail(`${where}: lockedArgs: ${JSON.stringify(name)} is not one of its "args"`);
+        if (!lockedArgs.includes(name)) lockedArgs.push(name);
+      }
+    }
+    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(args && Object.keys(args).length ? { args } : {}), ...(lockedArgs.length ? { lockedArgs } : {}), ...(maxOutputKb !== undefined ? { maxOutputKb } : {}) };
   }
   return { ok: true, value: out };
 }
@@ -140,6 +153,7 @@ export function validateScreens(
   const entries = Object.entries(raw);
   if (entries.length > MAX_SCREENS) return fail(`"screens" may define at most ${MAX_SCREENS} screens`);
   const actionIds = new Set(actions.map(a => a.id));
+  const uploadActions = new Map(actions.filter(a => a.kind === 'upload').map(a => [a.id, a]));
   const out: Record<string, ScreenSpec> = {};
   for (const [id, s] of entries) {
     const where = `screen "${id}"`;
@@ -175,7 +189,7 @@ export function validateScreens(
         load[alias] = { dataset: l.dataset, args };
       }
     }
-    const blocks = validateLayout(s.blocks, actionIds, innerView, fields, kinds, allowGates);
+    const blocks = validateLayout(s.blocks, actionIds, innerView, fields, kinds, allowGates, uploadActions);
     if (!blocks.ok) return fail(`${where}: ${blocks.error}`);
     const bad = checkEditors(blocks.value, actions, datasets, scripts);
     if (bad) return fail(`${where}: ${bad}`);
@@ -188,8 +202,8 @@ export function validateScreens(
 function checkEditors(blocks: Block[], actions: ActionSpec[], datasets: Record<string, DatasetSpec> = {}, scripts: Record<string, ScriptSpec> = {}): string | null {
   const byId = new Map(actions.map(a => [a.id, a]));
   for (const b of blocks) {
-    if (b.type === 'section' || b.type === 'tabs') {
-      const inner = b.type === 'section' ? [b.blocks] : b.tabs.map(t => t.blocks);
+    if (b.type === 'section' || b.type === 'tabs' || b.type === 'columns') {
+      const inner = b.type === 'section' ? [b.blocks] : b.type === 'tabs' ? b.tabs.map(t => t.blocks) : b.columns.map(c => c.blocks);
       for (const list of inner) { const e = checkEditors(list, actions, datasets, scripts); if (e) return e; }
     }
     if (b.type !== 'editor') continue;

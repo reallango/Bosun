@@ -244,8 +244,12 @@ describe('the File Manager ownership UI text', () => {
 
   it('shows the apply step message after an upload', () => {
     const block = read('src/components/widgets/declarative/FilesBlock.tsx');
-    expect(block).toContain("qs.set('widgetId'");
-    expect(block).toContain('body.message');
-    expect(block).toContain('setNotice');
+    const shared = read('src/components/widgets/declarative/stream-xhr.ts');
+    expect(block).toContain("qs.set('widget_id'");
+    // The upload itself is shared with the `upload` block (level 36); the server's own message is still what is shown.
+    expect(block).toContain('startUpload(');
+    expect(block).toContain('setNotice(message)');
+    expect(shared).toContain('body.message');
+    expect(shared).toContain('widget_id');
   });
 });

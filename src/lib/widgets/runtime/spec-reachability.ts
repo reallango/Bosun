@@ -88,7 +88,7 @@ function runnable(action: ActionSpec | undefined): boolean {
 
 function blocksOf(block: Block): Block[] {
   if (block.type === 'tabs') return block.tabs.flatMap(t => t.blocks);
-  if (block.type === 'section') return block.blocks;
+  if (block.type === 'section' || block.type === 'columns') return block.type === 'columns' ? block.columns.flatMap(c => c.blocks) : block.blocks;
   return [];
 }
 
@@ -105,9 +105,12 @@ function findTab(blocks: readonly Block[], tabId: string): { found: boolean; lab
         const inner = findTab(t.blocks, tabId);
         if (inner.found) return inner;
       }
-    } else if (b.type === 'section') {
-      const inner = findTab(b.blocks, tabId);
-      if (inner.found) return inner;
+    } else if (b.type === 'section' || b.type === 'columns') {
+      const lists = b.type === 'columns' ? b.columns.map(c => c.blocks) : [b.blocks];
+      for (const list of lists) {
+        const inner = findTab(list, tabId);
+        if (inner.found) return inner;
+      }
     }
   }
   return { found: false, label: null, gates: false };

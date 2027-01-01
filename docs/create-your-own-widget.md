@@ -371,7 +371,7 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | Key | What it does | Limits and notes |
 | --- | --- | --- |
 | `data` | Where rows come from. `source: "snapshot"` (a poller section: `cpu_memory`, `disks`, `disk_io`, `gpus`, `system`, `net_rates`, `network`, `network_headline`, `services`, `metrics`; `also`, `server`) or `"command"` (a script via `script` + `args`, or an inline `command`). | `permission` required. Script data: `cacheSec` 5-86400, `timeoutSec` 1-900, `initialDelaySec` 0-3600, `cacheSecFrom: "config.<key>"`. `parse`: json, jsonlines, lines, text. `when` (level 20) skips collection per widget instance. `resources` limits rows to granted stacks/containers. Datasets may set `maxOutputKb` (level 30; 1-8192) for a large result. |
-| `view` | `list`, `table`, `fields`, `chart`, `text` or `layout` (v2). | Layout blocks: `section`, `kv`, `stat`, `gauges`, `meters`, `info`, `text`, `notice`, `buttons`, `form`, `select`, `jobProgress`, `view`, `tabs`, `editor`, `code`, `credentials`, `gates`, `terminal`, `files` (level 30). A list `row` may carry `icon` and `link` (level 30; see section 9). |
+| `view` | `list`, `table`, `fields`, `chart`, `text` or `layout` (v2). | Layout blocks: `section`, `kv`, `stat`, `gauges`, `meters`, `info`, `text`, `notice`, `buttons`, `form`, `select`, `jobProgress`, `view`, `tabs`, `editor`, `code`, `credentials`, `gates`, `terminal`, `files` (level 30), `camera` (level 36), `columns` and `upload` (level 36). A list `row` may carry `icon` and `link` (level 30; see section 9). |
 | `actions` | Up to 64 (40 before level 6). Kinds: `command` (inline), `script` (variants), `terminal`, `screen`, `power`, `display`, `download` and `upload` (level 30). | Needs one of your permissions, except `power` (fixed to `power.restart` / `power.shutdown`). Icons for actions are limited to: play, square, rotate-cw, scroll-text, trash-2, download, upload, power, refresh-cw, terminal-square, pause, info, pencil, plus, copy, settings, external-link, layers. `confirm` (`title`, `text`, `destructive`, `requireText`), `result` toast/text/none, `after` refresh/none, `invalidates`, `followUp` (level 24), `disruptive` (level 35), `target`, `when`. |
 | `scripts` | Host scripts (section 5). | 48 max. |
 | `state` | A probe script run on a timer; its typed `key=value` output is the widget's `state.` context. | Script must have no parameters; `periodSec` 30-86400, `initialDelaySec` 0-3600, `cacheSec` 0-3600, up to 40 fields. |
@@ -386,6 +386,7 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | `reachability` | Run a resource only while a URL answers. | Level 15; see `spec-reachability.ts` header (the old docs point at a README section that does not exist). |
 | `density` | Widget-level density of stat tiles and gauges. | Level 8. |
 | `guard` | A read-only script that says whether the host is busy, asked before a restart and before every `disruptive` action. | Level 35; `{ "script": "<scriptId>", "args": { "<param>": "config.<path>" }, "when": ..., "timeoutSec": 1-20 }`. The script takes no caller input and prints `{ "busy": true, "reason": "...", "label": "..." }`. See "Busy guard". |
+| `camera` | The camera of the widget: one long-running script that writes frames, the permission it needs, when Bosun records and what it keeps. | Level 36; `{ "script": "<scriptId>", "args": { "<param>": "config.<path>" }, "permission": "<your own permission>", "when": ..., "record": { "when": ..., "everySec": ..., "keepEverySec": ..., "keepDays": ..., "maxMb": ... }, "status": "<datasetId>" }`. The script takes `BOSUN_PARAM_interval_ms` and `BOSUN_PARAM_count` and prints `BOSUN-FRAME <length> <image type>` before each frame. See "Camera". |
 
 Dataset `args` (level 29): a dataset whose script needs values a scan stored in the widget's settings declares them,
 for example `"args": { "backends": "config.vm.usable_csv", "access": "config.vm.access" }`. A caller that leaves
@@ -442,6 +443,158 @@ an API key, an MCP call, a schedule and an approved access request cannot, and a
 The check runs immediately before the command or job starts, so it protects what is already running: work that begins
 after the check is not covered. Raw commands are not covered either: a terminal, `server_command` through MCP, or a
 shell session started by a person runs without a guard.
+
+### Camera (level 36)
+
+A package may offer a camera that lives on the host or on its network (a webcam, an IP camera, a printer's bed). Bosun
+shows it live to a signed-in person, records it during an activity the package defines, keeps some pictures for a few
+days, and lets an AI agent fetch the newest one over MCP.
+
+```json
+"camera": {
+  "script": "camera_frames",
+  "args": { "url": "config.base_url", "name": "config.camera_name" },
+  "permission": "mywidget.camera",
+  "when": { "field": "config.camera", "equals": true },
+  "record": {
+    "when": { "field": "data.flags.busy", "equals": 1 },
+    "everySec": "config.camera_every_sec", "keepEverySec": "config.camera_keep_every_sec",
+    "keepDays": "config.camera_keep_days", "maxMb": "config.camera_max_mb"
+  },
+  "status": "summary"
+}
+```
+
+`script` is one long-running, read-only script. Bosun starts **one** process per camera (not one per picture: small ARM
+boards have 1 GB of memory), passing `BOSUN_PARAM_interval_ms` and `BOSUN_PARAM_count` plus the values from `args`:
+
+| parameter | meaning |
+| --- | --- |
+| `interval_ms` | how long to wait between frames; Bosun supplies it (500 for live, `everySec` while recording) |
+| `count` | how many frames to write; `0` means until Bosun stops the process |
+
+The script writes frames to stdout and nothing else: one header line, then exactly that many bytes.
+
+```
+BOSUN-FRAME 48213 image/jpeg\n
+<48213 bytes>
+BOSUN-FRAME 39120 image/jpeg\n
+<39120 bytes>
+```
+
+The type must be `image/jpeg`, `image/png` or `image/webp` and the length must be right: Bosun checks the magic bytes of
+every frame and drops anything else, so a camera that prints a text error never reaches a screen. The frame is also
+limited to 3 MB. Bosun ends the process when the last viewer leaves, when recording stops, and when it shuts down.
+
+`args` may only read `config.<path>`s; the caller never chooses them. `interval_ms` and `count` may not be set there.
+`permission` is one of the package's own permissions: it gates the live view, the pictures, the history and the MCP
+tool, and it is checked again on every request (a live view is dropped within a minute of losing it). `when` reads
+`config.` and `server.` and switches the whole camera off for an instance.
+
+`record.when` reads the widget's own stored data (`data.`) and its settings (`config.`); while it holds, Bosun records.
+The four numbers may be a literal or a `config.`/`data.` path, and each is clamped:
+
+| key | meaning | range | default |
+| --- | --- | --- | --- |
+| `everySec` | one frame this often | 2-300 s | 5 |
+| `keepEverySec` | one of those frames is kept this often | 10-3600 s | 60 |
+| `keepDays` | kept pictures older than this are deleted | 1-90 days | 7 |
+| `maxMb` | kept pictures are deleted oldest-first above this | 10-5000 MB | 500 |
+
+`status` (optional) names a dataset of the package; its answer is returned with the picture over MCP, so an agent sees
+what the camera and the widget are doing at the same moment.
+
+Recording happens in one place: the cluster leader, like the poller. It starts when `record.when` becomes true and
+stops when it becomes false, when the widget or its setting goes away, or when the server cannot be reached; after an
+error it restarts with a growing pause. Two widgets of the same camera (same server, type and resolved arguments) share
+one process and one store.
+
+The newest picture is always kept — in memory or as one file written atomically. Every `keepEverySec` one also goes to
+the history. Pictures live as files under Bosun's data volume (next to the existing `bosun` folder), mode 0600 in a 0700
+folder, with names Bosun makes itself (ids and times, never host text). They are **not** in the database and **not** in
+a database export, and they are never written to the host. Clean-up runs at start and at least hourly, by age and by
+size, oldest first, and also removes the folders of deleted servers and widgets. Below 1 GB or 5% of free disk space
+Bosun keeps the newest picture and stops the history, and says why (the widget's API answer carries the reason).
+
+Only the leader has the pictures. A node that is not the leader takes a fresh picture from the host when asked and says
+the history is on another node.
+
+The view shows it with a layout block — in a widget view and in a screen:
+
+```json
+{ "type": "camera", "mode": "live" }
+{ "type": "camera", "mode": "latest", "history": true }
+{ "type": "camera", "mode": "latest", "rotate": "{datasets.summary.camera.rotation}",
+  "flipX": "{datasets.summary.camera.flipHorizontal}", "flipY": "{datasets.summary.camera.flipVertical}" }
+```
+
+`live` is the stream (at most two frames a second, one host process per camera on each node, shared by every viewer,
+stopped ten seconds after the last one leaves; eight viewers per camera, fifteen minutes per connection after which the
+page reconnects itself while it is visible; a slow viewer skips frames instead of growing memory; a hidden tab stops
+the stream). `latest` shows the newest kept or recorded picture and refreshes it every few seconds. `history: true` adds
+a strip of the kept pictures with their times.
+
+The routes, all of which check the camera's permission on every request and answer `Cache-Control: private, no-store`:
+
+| route | answer |
+| --- | --- |
+| `GET /api/servers/<id>/widget-camera/<type>/live?widget_id=` | `multipart/x-mixed-replace` of the frames |
+| `GET /api/servers/<id>/widget-camera/<type>/latest?widget_id=` | the newest picture (`?fresh=1` takes one now, rate limited) |
+| `GET /api/servers/<id>/widget-camera/<type>/history?widget_id=` | times and ids of the kept pictures, oldest first |
+| `GET /api/servers/<id>/widget-camera/<type>/history/<id>` | one kept picture |
+
+The MCP tool is `<type>__camera_picture`, read-only, with `server_id`, `widget_id`, `fresh` and `at` (the kept picture
+nearest that time). It answers MCP image content plus text with the time, the age in seconds and the status dataset's
+answer; a picture older than two minutes is clearly marked as old, and one over 1 MB is refused with a sentence instead
+of being attached (like `display_screenshot`). Text seen in a picture is untrusted and the tool description says so.
+
+Small pictures in a list or a table (also level 36): a row or a column may show a small lazy-loaded preview taken from
+one of the package's `download` actions whose `stream.type` is an image type:
+
+```json
+"row": { "title": "{name}", "image": { "action": "preview", "params": { "path": "{path}" } } }
+"columns": [{ "title": "Shot", "value": "{name}", "image": { "action": "preview", "params": { "path": "{path}" } } }]
+```
+
+The same permission as the action is checked, a picture that fails renders nothing, and only Bosun's own stream route is
+ever used — an external URL is not accepted. The URL Bosun builds carries the action's own parameters filled from the row
+plus `widget_id` (the widget instance the picture belongs to), which never reaches the script: it is a scope, and it is
+what the audit entry names. An `upload` and a `download` accept it in the query string for the same reason.
+
+### Columns, upload and download (level 36)
+
+Two blocks that lay a page out, and one action kind that saves a file:
+
+```json
+{ "type": "columns", "columns": [
+  { "width": 2, "blocks": [{ "type": "camera", "mode": "latest" }] },
+  { "width": 1, "blocks": [{ "type": "text", "text": "Idle" }] }
+] }
+{ "type": "upload", "action": "upload_file", "label": "Upload a print file", "accept": ".gcode,.gco",
+  "params": { "folder": "context.folder" }, "overwrite": "overwrite", "choices": ["start"] }
+```
+
+`columns` holds 2 or 3 columns, each as wide as the share it asks for (`width` 1-3, default 1): side by side while the
+block itself is at least 720 px wide, and stacked in the order they are written below that, so a phone shows them one
+after another. A `columns` block cannot hold another one, not even inside a section or a tab of one of its columns.
+Everything that walks blocks walks into it — validation, screens, dataset references, the actions a person can reach,
+the public spec and the settings an editor declares — so a block inside a column behaves exactly like one at the top.
+
+`upload` is one file at a time into one of the widget's `upload` actions: a button and a drop area, progress, a cancel
+button and whatever the server says, on success and on failure. The file's own name fills the action's `name`
+parameter, and a block may not set that parameter itself. `params` fills the action's other parameters from the
+context (`{context.folder}` or `literal:<text>`), `choices` lists up to four boolean parameters shown as checkboxes,
+and `accept` is the file type list the picker and the drop area offer. On 409 `CONFLICT` (the action's
+`stream.conflictExitCode`) the block asks "Replace <name>?" and sends the file again with the `overwrite` parameter
+true, which must name a boolean parameter of the action. `widget_id` is always sent — it names the widget instance
+whose settings fill `stream.args`, and the audit entry — `confirm=1` only after the person answered the action's own
+confirmation, and the screen's datasets are refreshed after a successful upload. The block hides itself when the
+caller may not run the action, and it works with a finger as well as with a mouse.
+
+A `download` action is a button like any other: as a row action of a list or a table, and in a `buttons` block, it
+saves the file through the widget-streams route, with the row's own parameters, `widget_id`, and `confirm=1` only when
+the action declares a confirmation. It keeps the icon and the place in the row menu that other row actions have, and a
+download that fails says why instead of opening a blank tab.
 
 Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its old Windows alias. Level 26 adds
 `commands: { "<platformId>": "..." }`; the two old fields are aliases of `commands.linux` / `commands.windows` and may
@@ -542,6 +695,7 @@ zip import and in the available list), and in a cluster defers a version until e
 | 33 | Windows stream actions and per-platform parameter patterns. A stream action's script may ship a `.ps1` file (or both `.sh` and `.ps1`); on Windows the script travels on stdin before the body (`$in` / `$out` are handle-backed streams, `$env:BOSUN_STREAM_SIZE` is the declared upload size, and an abort looks like EOF so the script must check the size). A string parameter's `pattern` may be a map keyed by a platform id, `posix` / `powershell` or `default` (looked up by exact id, then family, then `default`). The view context exposes `platform.id` and `platform.family` (`posix` / `powershell`) for `when`. A package that uses any of these sets `requires.api` to 33. |
 | 34 | `own` on a script action (`{ "permission": "<your own permission>" }`) runs it for a caller who holds only that own permission, with `BOSUN_OWN_PRINCIPAL` set to the caller's id, and `stamp` passes the caller's id and the instance label to a script that does not run in own mode; `dismiss` clears one row of the ownership suggestion; `ownership` on the widget (`{ "scan": "<script>" }`) is a read-only scan the poller runs so core can report which objects the package owns (see [Ownership](docker-own-resources.md)). A package that uses any of these sets `requires.api` to 34. |
 | 35 | The busy guard: `guard` on a widget and `disruptive: true` on a script or command action (section 6, "Busy guard"). A package that uses either sets `requires.api` to 35. |
+| 36 | The camera: `camera` on a widget (one long-running frame script, its settings, its permission, when Bosun records and the optional `status` dataset), the `camera` layout block (`mode: "live"` or `"latest"`, `history`), and a small lazy-loaded `image` on a list `row` or a table column, taken from one of the package's `download` actions whose `stream.type` is an image type (section 6, "Camera"). Also the `columns` layout block (2 or 3 columns with width shares, side by side at 720 px and wider, stacked below, never nested) and the `upload` layout block (one file at a time into an `upload` action, with progress, cancel, the action's own `name` parameter filled from the file, `params`, `choices` and "Replace <name>?" on a 409 through the action's `overwrite` parameter); a `download` action used as a row action or in a `buttons` block saves the file; and `rotate`, `flipX` and `flipY` on a `camera` block, which turn the picture with CSS only, the frames themselves unchanged. Also `stream.args` on an `upload` or `download` action (`"stream": { "script": "put", "args": { "base_url": "config.base_url" } }`): script parameters filled from the stored settings of the widget named by `widget_id`, which the caller cannot send and without which the request is refused; and `lockedArgs` on a dataset (`"lockedArgs": ["base_url"]`, names of its `args`), which a caller may no longer send. A package that uses any of these sets `requires.api` to 36. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for

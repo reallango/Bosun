@@ -53,6 +53,7 @@ export function joinedAliases(blocks: Block[]): Set<string> {
     for (const b of list) {
       if (b.type === 'tabs') for (const tab of b.tabs) walk(tab.blocks);
       else if (b.type === 'section') walk(b.blocks);
+      else if (b.type === 'columns') for (const column of b.columns) walk(column.blocks);
       else if (b.type === 'view') add(b.view.join?.path);
     }
   };

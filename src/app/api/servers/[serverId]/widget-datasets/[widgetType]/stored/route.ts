@@ -3,24 +3,19 @@ import { requireAuth } from '@/lib/auth/middleware';
 import { serverVisible } from '@/lib/permissions/effective';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { serverTiming } from '@/lib/api/server-timing';
-import { loadServer, loadWidgetSpec, RuntimeError } from '@/lib/widgets/runtime/execute';
+import { loadServer, loadWidgetSpec, resolveDatasetArgs, RuntimeError } from '@/lib/widgets/runtime/execute';
 import { ParamError } from '@/lib/widgets/runtime/command';
-import { validateParamValues } from '@/lib/widgets/runtime/script-run';
 import { takeReveal } from '@/lib/widgets/runtime/dataset-secrets';
 import { viewDatasetResult } from '@/lib/widgets/runtime/dataset-view';
 import { datasetCacheKey, readStoredDatasets } from '@/lib/widgets/runtime/dataset-cache';
-import type { DatasetSpec } from '@/lib/widgets/runtime/spec-screens';
-import type { PlatformId } from '@/lib/os/platforms';
 
 /** One dataset a screen asks for: the alias it is shown under, the dataset id, and the arguments for its script. */
-interface StoredEntry { alias: string; dataset: string; args?: unknown }
+interface StoredEntry { alias: string; dataset: string; args?: unknown; widget_id?: unknown }
 
 /** More than a screen needs; a guard against an oversized request. */
 const MAX_ENTRIES = 50;
 
 interface EntryError { message: string; code?: string }
-
-type LoadedWidget = NonNullable<Awaited<ReturnType<typeof loadWidgetSpec>>>;
 
 /**
  * The stored copies of several datasets at once: POST /api/servers/:serverId/widget-datasets/:widgetType/stored with
@@ -43,7 +38,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const loaded = await loadWidgetSpec(widgetType);
     if (!loaded) return timing.apply(fail('Unknown widget type', 404, 'NOT_FOUND'));
     if (!(await serverVisible(auth, serverId))) return timing.apply(fail('Server not found', 404, 'NOT_FOUND'));
-    const { platform } = await loadServer(serverId);
+    await loadServer(serverId);
 
     const errors: Record<string, EntryError> = {};
     const wanted: { entry: StoredEntry; args: Record<string, unknown>; key: string }[] = [];
@@ -53,7 +48,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const { args, reveal } = takeReveal(entry.args);
       if (reveal) { errors[entry.alias] = { message: 'A stored copy cannot show hidden values', code: 'NOT_CACHED' }; continue; }
       try {
-        const values = validateArgs(loaded, ds, args, platform);
+        // The same resolution the live load does, with the same widget instance: a screen opened from the second widget
+        // of a type reads that instance's settings, and finds the copy the live load stored for those values.
+        const values = await resolveDatasetArgs(serverId, loaded, entry.dataset, args, { instanceId: scopeOf(entry.widget_id) });
         wanted.push({ entry, args: values, key: datasetCacheKey(serverId, widgetType, entry.dataset, values) });
       } catch (error) {
         errors[entry.alias] = entryError(error);
@@ -88,17 +85,16 @@ function parseEntries(raw: unknown): StoredEntry[] | null {
   const out: StoredEntry[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') return null;
-    const { alias, dataset, args } = item as { alias?: unknown; dataset?: unknown; args?: unknown };
+    const { alias, dataset, args, widget_id } = item as { alias?: unknown; dataset?: unknown; args?: unknown; widget_id?: unknown };
     if (typeof alias !== 'string' || !alias || typeof dataset !== 'string' || !dataset) return null;
-    out.push({ alias, dataset, args });
+    if (widget_id !== undefined && typeof widget_id !== 'string') return null;
+    out.push({ alias, dataset, args, ...(widget_id ? { widget_id } : {}) });
   }
   return out;
 }
 
-function validateArgs(loaded: LoadedWidget, ds: DatasetSpec, raw: unknown, platform: PlatformId): Record<string, unknown> {
-  const script = loaded.spec.scripts?.[ds.script];
-  if (!script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
-  return validateParamValues(script.params, raw, platform) as Record<string, unknown>;
+function scopeOf(raw: unknown): string | null {
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
 
 function entryError(error: unknown): EntryError {

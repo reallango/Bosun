@@ -19,12 +19,15 @@ const h = vi.hoisted(() => ({
   killCalls: 0,
   endForAbortCalls: 0,
   abortStdout: '{"error":"the upload was incomplete"}\n',
+  logAudit: vi.fn(async (_entry: Record<string, unknown>) => undefined),
+  postStep: vi.fn(async (_input: { instanceId?: string | null }) => ({ message: null, warning: null, audit: {} })),
 }));
 
 vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'operator' }), clientIp: () => '127.0.0.1' }));
 vi.mock('@/lib/permissions/authorize', () => ({ requirePermission: async () => null }));
 vi.mock('@/lib/utils/rate-limiter', () => ({ consumeActionRateLimit: () => ({ allowed: true }) }));
-vi.mock('@/lib/audit/logger', () => ({ logAudit: async () => undefined, AuditActions: { WIDGET_STREAM: 'widget_stream' } }));
+vi.mock('@/lib/audit/logger', () => ({ logAudit: h.logAudit, AuditActions: { WIDGET_STREAM: 'widget_stream' } }));
+vi.mock('@/lib/widgets/runtime/post-step', () => ({ runPostStep: h.postStep }));
 vi.mock('@/lib/widgets/package-api-level', () => ({ widgetTypeApiProblem: async () => null }));
 vi.mock('@/lib/widgets/runtime/execute', () => ({
   loadWidgetSpec: async () => ({
@@ -162,6 +165,75 @@ beforeEach(() => {
   h.onWrite = null;
   h.killCalls = 0;
   h.endForAbortCalls = 0;
+  h.logAudit.mockClear();
+  h.postStep.mockClear();
+});
+
+describe('the widget instance a stream was asked from', () => {
+  const uploadUrl = 'https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Ftmp&name=a&expected_bytes=1';
+
+  it('never reaches the script: it is a scope, not a parameter', async () => {
+    h.exitCode = 0;
+    h.stdout = '{"ok":true}\n';
+    await PUT(new NextRequest(`${uploadUrl}&widget_id=w2`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '3' }, body: 'abc',
+    }), params);
+    expect(h.lastParams).toEqual({ expected_bytes: '3' });
+  });
+
+  it('names the widget whose settings the post step reads', async () => {
+    h.exitCode = 0;
+    h.stdout = '{"ok":true}\n';
+    await PUT(new NextRequest(`${uploadUrl}&widget_id=w2`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '3' }, body: 'abc',
+    }), params);
+    expect(h.postStep).toHaveBeenCalledWith(expect.objectContaining({ instanceId: 'w2' }));
+  });
+
+  it('still reads an upload URL that sends the older widgetId spelling', async () => {
+    h.exitCode = 0;
+    h.stdout = '{"ok":true}\n';
+    await PUT(new NextRequest(`${uploadUrl}&widgetId=w3`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '3' }, body: 'abc',
+    }), params);
+    expect(h.postStep).toHaveBeenCalledWith(expect.objectContaining({ instanceId: 'w3' }));
+  });
+
+  it('prefers widget_id when both spellings are sent', async () => {
+    h.exitCode = 0;
+    h.stdout = '{"ok":true}\n';
+    await PUT(new NextRequest(`${uploadUrl}&widget_id=w2&widgetId=w3`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '3' }, body: 'abc',
+    }), params);
+    expect(h.postStep).toHaveBeenCalledWith(expect.objectContaining({ instanceId: 'w2' }));
+  });
+
+  it('reads no instance from a blank or over-long value', async () => {
+    h.exitCode = 0;
+    h.stdout = '{"ok":true}\n';
+    await PUT(new NextRequest(`${uploadUrl}&widget_id=%20%20`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '3' }, body: 'abc',
+    }), params);
+    expect(h.postStep.mock.calls[0][0].instanceId).toBeNull();
+    h.postStep.mockClear();
+    await PUT(new NextRequest(`${uploadUrl}&widget_id=${'x'.repeat(200)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '3' }, body: 'abc',
+    }), params);
+    expect(h.postStep.mock.calls[0][0].instanceId).toHaveLength(64);
+  });
+
+  it('goes on the record with the download', async () => {
+    h.auto = true;
+    h.exitCode = 0;
+    h.stdout = '\n';
+    const s = session();
+    h.session = s;
+    const res = await GET(new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/download?widget_id=w2'), downloadParams);
+    expect(res.status).toBe(200);
+    s.stream.end();
+    await vi.waitFor(() => expect(h.logAudit).toHaveBeenCalled());
+    expect(String(h.logAudit.mock.calls[0][0].details)).toContain('"widget_id":"w2"');
+  });
 });
 
 describe('widget stream upload result', () => {
