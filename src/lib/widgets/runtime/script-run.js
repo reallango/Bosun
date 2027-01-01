@@ -156,17 +156,17 @@ const JOB_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 const pidPathSh = (jobId) => `d=$HOME; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/tmp; p="$d/.bosun-job-${jobId}.pid"`;
 
 /**
- * POSIX shell text that stops a process and everything it started: every descendant is asked to stop (deepest first),
- * and after two seconds whatever is left is killed outright. `pgrep` is used when the host has it, `ps` otherwise (a
+ * POSIX shell text that stops a process and everything it started: the script first, then every descendant (top down: a
+ * script whose child ends before it does would go on to its next line and start something nobody knows about), and after two seconds whatever is left is killed outright. `pgrep` is used when the host has it, `ps` otherwise (a
  * minimal BusyBox image may have neither `pgrep` nor `ps -eo`; then nothing is found and the plain `kill` of the script
  * itself still runs, which is what the launcher did before).
  */
 const KILL_TREE_SH = 'kids() { if command -v pgrep >/dev/null 2>&1; then pgrep -P "$1" 2>/dev/null; else ps -eo pid=,ppid= 2>/dev/null | while read bt_p bt_c; do [ "$bt_c" = "$1" ] && echo "$bt_p"; done; fi; }; '
   // The recursive call runs in a subshell: a POSIX shell has no local variables, so without it the inner loop would
   // overwrite the outer loop's `bt_k` and stop the walk after the first level.
-  + 'bt_list() { for bt_k in $(kids "$1"); do ( bt_list "$bt_k" ); echo "$bt_k"; done; }; '
+  + 'bt_list() { for bt_k in $(kids "$1"); do echo "$bt_k"; ( bt_list "$bt_k" ); done; }; '
   + 'bt_alive() { for bt_a in $1; do kill -0 "$bt_a" 2>/dev/null && return 0; done; return 1; }; '
-  + 'ktree() { bt_t=$1; bt_ks=$(bt_list "$bt_t"); for bt_c in $bt_ks; do kill -TERM "$bt_c" 2>/dev/null; done; kill -TERM "$bt_t" 2>/dev/null; if bt_alive "$bt_ks $bt_t"; then sleep 2; for bt_c in $bt_ks $bt_t; do kill -KILL "$bt_c" 2>/dev/null; done; fi; }';
+  + 'ktree() { bt_t=$1; bt_ks=$(bt_list "$bt_t"); kill -TERM "$bt_t" 2>/dev/null; for bt_c in $bt_ks; do kill -TERM "$bt_c" 2>/dev/null; done; if bt_alive "$bt_ks $bt_t"; then sleep 2; for bt_c in $bt_t $bt_ks; do kill -KILL "$bt_c" 2>/dev/null; done; fi; }';
 
 /**
  * The command (and stdin) that runs `scriptText` on a host. `params` holds validated values as strings.

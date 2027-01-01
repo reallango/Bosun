@@ -126,7 +126,7 @@ async function respondWithDataset(
       if (!hit) throw new CacheMiss();
       return hit;
     }
-    const r = await loadDataset(serverId, loaded, datasetId, args, { fresh });
+    const r = await loadDataset(serverId, loaded, datasetId, args, { fresh, resolved: true });
     // A live load collects from the host (SSH); it is not a database read.
     timing.mark('host');
     // Store the sealed copy, never the raw one: a secret value must not reach the cache, an export or a backup.

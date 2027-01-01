@@ -159,7 +159,7 @@ function LiveView({ src }: { src: string }) {
         </div>
       )}
       {!picture && !problem && !noFrameYet && <CameraNote text="Connecting to the camera…" />}
-      {!picture && noFrameYet && <CameraNote tone="bad" text="No live picture yet. Bosun keeps trying; check that the camera is on and answers." />}
+      {!picture && !problem && noFrameYet && <CameraNote tone="bad" text="No live picture yet. Bosun keeps trying; check that the camera is on and answers." />}
       {problem && <CameraNote tone="bad" text={problem} />}
     </div>
   );
