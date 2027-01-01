@@ -18041,6 +18041,20 @@
               }
             },
             {
+              "type": "buttons",
+              "actions": [
+                "pause",
+                "resume",
+                "cancel",
+                "files_open"
+              ],
+              "when": {
+                "field": "config.look",
+                "equals": "print"
+              },
+              "hideBelowHeight": "md"
+            },
+            {
               "type": "view",
               "view": {
                 "type": "table",
@@ -18306,7 +18320,503 @@
             }
           ]
         },
-        "actions": [],
+        "actions": [
+          {
+            "id": "files_open",
+            "label": "Print files",
+            "description": "Open the printer's print files: what is on its disk with the slicer's estimate, the filament and when each was printed, and the buttons to print or delete one.",
+            "icon": "scroll-text",
+            "permission": "klipper.view",
+            "kind": "screen",
+            "screen": "files",
+            "as": "service",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "when": {
+              "all": [
+                {
+                  "field": "config.control",
+                  "equals": "control"
+                },
+                {
+                  "field": "data.state",
+                  "in": [
+                    "standby",
+                    "complete",
+                    "cancelled"
+                  ]
+                }
+              ]
+            },
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "control_open",
+            "label": "Control",
+            "description": "Open the control page: state, temperatures, pause and resume, cancel, the emergency stop, the firmware restart and the print history.",
+            "icon": "settings",
+            "permission": "klipper.view",
+            "kind": "screen",
+            "screen": "control",
+            "as": "service",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "start",
+            "label": "Print this file",
+            "description": "Start printing one file already on the printer. Bosun checks on the printer that the file exists, that Klipper is ready, that nothing is printing or paused and that no enabled filament sensor reports no filament, then sends Moonraker's print start and waits for Klipper to report the print.",
+            "icon": "play",
+            "permission": "klipper.start",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "file": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]{1,200}$",
+                "from": "path",
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "start",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control"
+                }
+              }
+            ],
+            "when": {
+              "all": [
+                {
+                  "field": "config.control",
+                  "equals": "control"
+                },
+                {
+                  "field": "data.state",
+                  "in": [
+                    "standby",
+                    "complete",
+                    "cancelled"
+                  ]
+                }
+              ]
+            },
+            "confirm": {
+              "title": "Start printing {file}?",
+              "text": "Check that the bed is clear and the right filament is loaded.",
+              "destructive": false
+            },
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "pause",
+            "label": "Pause",
+            "description": "Pause the running print. Refused unless Klipper reports the print as printing; Bosun then waits for Klipper to report it paused.",
+            "icon": "pause",
+            "permission": "klipper.pause",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "command",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control",
+                  "command": "literal:pause"
+                }
+              }
+            ],
+            "when": {
+              "all": [
+                {
+                  "field": "config.control",
+                  "equals": "control"
+                },
+                {
+                  "field": "data.state",
+                  "equals": "printing"
+                }
+              ]
+            },
+            "confirm": {
+              "title": "Pause {data.filename}?",
+              "text": "The nozzles stay hot and the print can be resumed from here.",
+              "destructive": false
+            },
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "resume",
+            "label": "Resume",
+            "description": "Resume the paused print. Refused unless Klipper reports the print as paused; Bosun then waits for Klipper to report it printing again.",
+            "icon": "play",
+            "permission": "klipper.pause",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "command",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control",
+                  "command": "literal:resume"
+                }
+              }
+            ],
+            "when": {
+              "all": [
+                {
+                  "field": "config.control",
+                  "equals": "control"
+                },
+                {
+                  "field": "data.state",
+                  "equals": "paused"
+                }
+              ]
+            },
+            "confirm": {
+              "title": "Resume {data.filename}?",
+              "text": "Check that the print bed is clear and nothing is in the way first.",
+              "destructive": false
+            },
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "cancel",
+            "label": "Cancel",
+            "description": "Cancel the print that is running or paused. Refused when nothing is printing, and the print cannot be resumed after it.",
+            "icon": "square",
+            "permission": "klipper.cancel",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "command",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control",
+                  "command": "literal:cancel"
+                }
+              }
+            ],
+            "when": {
+              "all": [
+                {
+                  "field": "config.control",
+                  "equals": "control"
+                },
+                {
+                  "field": "data.state",
+                  "in": [
+                    "printing",
+                    "paused"
+                  ]
+                }
+              ]
+            },
+            "confirm": {
+              "title": "Cancel the print?",
+              "text": "The print cannot be resumed after this.",
+              "destructive": true
+            },
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "emergency_stop",
+            "label": "Emergency stop",
+            "description": "Stop the printer immediately, whatever it is doing. The print is lost and Klipper stays in shutdown until its firmware is restarted. For a real danger (a head crash, a fire risk), not for a print you may cancel.",
+            "icon": "square",
+            "permission": "klipper.estop",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "command",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control",
+                  "command": "literal:emergency_stop"
+                }
+              }
+            ],
+            "when": {
+              "field": "config.control",
+              "equals": "control"
+            },
+            "confirm": {
+              "title": "Emergency stop the printer?",
+              "text": "Klipper stops the printer immediately and the print is lost. Klipper is then in shutdown and needs a firmware restart before it can print again.",
+              "destructive": true
+            },
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "firmware_restart",
+            "label": "Restart Klipper's firmware",
+            "description": "Restart Klipper's firmware (FIRMWARE_RESTART), which is what clears a shutdown or an error. Offered only when Klipper is shut down, in error, or idle: during a print it would throw the print away. The printer's busy check is asked first.",
+            "icon": "refresh-cw",
+            "permission": "klipper.update",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "command",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control",
+                  "command": "literal:firmware_restart"
+                }
+              }
+            ],
+            "when": {
+              "all": [
+                {
+                  "field": "config.control",
+                  "equals": "control"
+                },
+                {
+                  "any": [
+                    {
+                      "field": "data.klipperState",
+                      "in": [
+                        "shutdown",
+                        "error"
+                      ]
+                    },
+                    {
+                      "all": [
+                        {
+                          "field": "data.klipperState",
+                          "equals": "ready"
+                        },
+                        {
+                          "field": "data.state",
+                          "in": [
+                            "standby",
+                            "complete",
+                            "cancelled"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "confirm": {
+              "title": "Restart Klipper's firmware?",
+              "text": "Klipper restarts its firmware and is ready again in a few seconds.",
+              "destructive": false
+            },
+            "result": "toast",
+            "after": "refresh",
+            "disruptive": true
+          },
+          {
+            "id": "set_temperature",
+            "label": "Set a temperature",
+            "description": "Set one heater's target. The heater must be one this printer reports; the target is refused above that heater's own max_temp and, during a print, below its current target. 0 turns it off.",
+            "icon": "settings",
+            "permission": "klipper.temperature",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "heater": {
+                "type": "string",
+                "maxLength": 40,
+                "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9_.\\- ]{0,39})?$",
+                "description": "A heater of this printer, by the name the widget shows it: extruder, extruder1, bed, or the name of a heater_generic section (chamber). Empty turns every heater off, with a target of 0.",
+                "default": "extruder"
+              },
+              "target": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The target in °C. 0 turns the heater off. Never above the heater's own max_temp, and never below its current target during a print.",
+                "default": 200
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "temperature",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control"
+                }
+              }
+            ],
+            "when": {
+              "field": "config.control",
+              "equals": "control"
+            },
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "preheat",
+            "label": "Preheat",
+            "description": "Preheat the first nozzle and the bed to one of this widget's presets (PLA, PETG, ABS, TPU; the targets are settings of the widget), each checked against that heater's max_temp.",
+            "icon": "play",
+            "permission": "klipper.temperature",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "preset": {
+                "type": "string",
+                "maxLength": 200,
+                "values": [
+                  "pla",
+                  "petg",
+                  "abs",
+                  "tpu"
+                ],
+                "description": "The preset to preheat with: pla, petg, abs or tpu. Its targets come from this widget's settings.",
+                "default": "pla"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "preheat",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control"
+                }
+              }
+            ],
+            "when": {
+              "field": "config.control",
+              "equals": "control"
+            },
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "heaters_off",
+            "label": "Heaters off",
+            "description": "Turn every heater of the printer off (nozzles, bed and heater_generic). Refused while a print is running or paused: a cold nozzle ends the print.",
+            "icon": "power",
+            "permission": "klipper.temperature",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "temperature",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control",
+                  "heater": "literal:",
+                  "target": "literal:0"
+                }
+              }
+            ],
+            "when": {
+              "all": [
+                {
+                  "field": "config.control",
+                  "equals": "control"
+                },
+                {
+                  "all": [
+                    {
+                      "field": "data.state",
+                      "notEquals": "printing"
+                    },
+                    {
+                      "field": "data.state",
+                      "notEquals": "paused"
+                    }
+                  ]
+                }
+              ]
+            },
+            "confirm": {
+              "title": "Turn every heater off?",
+              "text": "The nozzle and the bed stop heating now.",
+              "destructive": false
+            },
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "delete_file",
+            "label": "Delete",
+            "description": "Delete one print file from the printer's gcodes folder. Only a name Moonraker lists is accepted, and the file that is printing or paused is refused.",
+            "icon": "trash-2",
+            "permission": "klipper.files",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "file": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]{1,200}$",
+                "from": "path",
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "delete_file",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control"
+                }
+              }
+            ],
+            "when": {
+              "field": "config.control",
+              "equals": "control"
+            },
+            "confirm": {
+              "title": "Delete {file}?",
+              "text": "The print file is removed from the printer. This cannot be undone.",
+              "destructive": true
+            },
+            "result": "toast",
+            "after": "refresh"
+          }
+        ],
         "metrics": [
           {
             "name": "klipper.extruder_temp",
@@ -18480,6 +18990,293 @@
                 "default": "Klipper printer"
               }
             }
+          },
+          "files": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "linux": "scripts/files.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125.",
+                "default": "http://127.0.0.1:7125"
+              }
+            }
+          },
+          "history": {
+            "as": "shell",
+            "timeoutSec": 25,
+            "linux": "scripts/history.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125.",
+                "default": "http://127.0.0.1:7125"
+              }
+            }
+          },
+          "start": {
+            "as": "shell",
+            "timeoutSec": 60,
+            "linux": "scripts/start.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
+                "default": ""
+              },
+              "control": {
+                "type": "string",
+                "maxLength": 12,
+                "pattern": "^[a-z]{0,12}$",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
+                "default": ""
+              },
+              "file": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]{1,200}$",
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+              }
+            }
+          },
+          "command": {
+            "as": "shell",
+            "timeoutSec": 60,
+            "linux": "scripts/command.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
+                "default": ""
+              },
+              "control": {
+                "type": "string",
+                "maxLength": 12,
+                "pattern": "^[a-z]{0,12}$",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
+                "default": ""
+              },
+              "command": {
+                "type": "string",
+                "maxLength": 200,
+                "values": [
+                  "pause",
+                  "resume",
+                  "cancel",
+                  "emergency_stop",
+                  "firmware_restart"
+                ],
+                "description": "Which fixed command to run: pause, resume, cancel, emergency_stop or firmware_restart. Bosun picks the Moonraker endpoint from this word; no other text reaches the printer."
+              }
+            }
+          },
+          "temperature": {
+            "as": "shell",
+            "timeoutSec": 60,
+            "linux": "scripts/temperature.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
+                "default": ""
+              },
+              "control": {
+                "type": "string",
+                "maxLength": 12,
+                "pattern": "^[a-z]{0,12}$",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
+                "default": ""
+              },
+              "heater": {
+                "type": "string",
+                "maxLength": 40,
+                "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9_.\\- ]{0,39})?$",
+                "description": "A heater of this printer, by the name the widget shows it: extruder, extruder1, bed, or the name of a heater_generic section (chamber). Empty turns every heater off, with a target of 0.",
+                "default": ""
+              },
+              "target": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The target in °C. 0 turns the heater off. Never above the heater's own max_temp, and never below its current target during a print.",
+                "default": 0
+              }
+            }
+          },
+          "preheat": {
+            "as": "shell",
+            "timeoutSec": 60,
+            "linux": "scripts/preheat.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
+                "default": ""
+              },
+              "control": {
+                "type": "string",
+                "maxLength": 12,
+                "pattern": "^[a-z]{0,12}$",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
+                "default": ""
+              },
+              "preset": {
+                "type": "string",
+                "maxLength": 200,
+                "values": [
+                  "pla",
+                  "petg",
+                  "abs",
+                  "tpu"
+                ],
+                "description": "The preset to preheat with: pla, petg, abs or tpu. Its targets come from this widget's settings."
+              },
+              "pla_nozzle": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The nozzle target of the PLA preset, from this widget's settings.",
+                "default": 200
+              },
+              "pla_bed": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The bed target of the PLA preset, from this widget's settings.",
+                "default": 60
+              },
+              "petg_nozzle": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The nozzle target of the PETG preset, from this widget's settings.",
+                "default": 235
+              },
+              "petg_bed": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The bed target of the PETG preset, from this widget's settings.",
+                "default": 80
+              },
+              "abs_nozzle": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The nozzle target of the ABS preset, from this widget's settings.",
+                "default": 245
+              },
+              "abs_bed": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The bed target of the ABS preset, from this widget's settings.",
+                "default": 100
+              },
+              "tpu_nozzle": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The nozzle target of the TPU preset, from this widget's settings.",
+                "default": 220
+              },
+              "tpu_bed": {
+                "type": "number",
+                "min": 0,
+                "max": 400,
+                "integer": false,
+                "description": "The bed target of the TPU preset, from this widget's settings.",
+                "default": 50
+              }
+            }
+          },
+          "delete_file": {
+            "as": "shell",
+            "timeoutSec": 40,
+            "linux": "scripts/delete_file.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
+                "default": ""
+              },
+              "control": {
+                "type": "string",
+                "maxLength": 12,
+                "pattern": "^[a-z]{0,12}$",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
+                "default": ""
+              },
+              "file": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]{1,200}$",
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+              }
+            }
           }
         },
         "datasets": {
@@ -18490,8 +19287,531 @@
             "args": {
               "moonraker_url": "config.moonraker_url"
             }
+          },
+          "files": {
+            "script": "files",
+            "cacheSec": 20,
+            "permission": "klipper.view",
+            "args": {
+              "moonraker_url": "config.moonraker_url"
+            },
+            "maxOutputKb": 2048
+          },
+          "history": {
+            "script": "history",
+            "cacheSec": 30,
+            "permission": "klipper.view",
+            "args": {
+              "moonraker_url": "config.moonraker_url"
+            }
           }
         },
+        "screens": {
+          "files": {
+            "kind": "page",
+            "title": "Print files",
+            "description": "The files on the printer's gcodes disk, with the slicer's estimate, the filament, the layer height and when each one was printed.",
+            "size": "lg",
+            "load": {
+              "files": {
+                "dataset": "files",
+                "args": {}
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "error",
+                "text": "{datasets.files.notice}",
+                "when": {
+                  "field": "datasets.files.available",
+                  "equals": false
+                }
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "{datasets.files.notice}",
+                "when": {
+                  "field": "datasets.files.notice",
+                  "exists": true
+                }
+              },
+              {
+                "type": "info",
+                "items": [
+                  {
+                    "label": "Files",
+                    "value": "{count}"
+                  },
+                  {
+                    "label": "Free on the G-code disk",
+                    "value": "{diskFreeBytes}",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "Disk used",
+                    "value": "{diskUsedPct}",
+                    "format": "percent"
+                  }
+                ]
+              },
+              {
+                "type": "view",
+                "view": {
+                  "type": "table",
+                  "empty": "This printer has no print file.",
+                  "summary": [
+                    {
+                      "label": "files"
+                    }
+                  ],
+                  "filter": {
+                    "fields": [
+                      "path",
+                      "slicer"
+                    ],
+                    "placeholder": "Filter files"
+                  },
+                  "columns": [
+                    {
+                      "title": "Name",
+                      "value": "{path}",
+                      "format": "text",
+                      "sort": "path"
+                    },
+                    {
+                      "title": "Size",
+                      "value": "{sizeBytes}",
+                      "format": "bytes",
+                      "sort": "sizeBytes"
+                    },
+                    {
+                      "title": "Changed",
+                      "value": "{modifiedMs}",
+                      "format": "ago",
+                      "hideBelow": "sm",
+                      "sort": "modifiedMs"
+                    },
+                    {
+                      "title": "Print time",
+                      "value": "{estimatedSec}",
+                      "format": "duration",
+                      "hideBelow": "md",
+                      "sort": "estimatedSec"
+                    },
+                    {
+                      "title": "Filament",
+                      "value": "{filamentLabel}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    },
+                    {
+                      "title": "Slicer",
+                      "value": "{slicer}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Layer",
+                      "value": "{layerLabel}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Last printed",
+                      "value": "{lastPrintedMs}",
+                      "format": "ago",
+                      "hideBelow": "lg",
+                      "sort": "lastPrintedMs"
+                    }
+                  ],
+                  "rowActions": [
+                    "start",
+                    "delete_file"
+                  ],
+                  "bulk": [
+                    "delete_file"
+                  ],
+                  "defaultSort": {
+                    "column": "Name",
+                    "dir": "asc"
+                  }
+                },
+                "path": "datasets.files.files"
+              },
+              {
+                "type": "text",
+                "text": "Bosun moves no print file: a download or an upload action needs the printer's address before the first byte, and a package cannot read a widget setting during a file transfer, so neither is offered here. Upload and download from the printer's own web interface (Mainsail or Fluidd); deleting a file here removes it from the printer's disk."
+              }
+            ],
+            "keepOpenAfterSubmit": false
+          },
+          "control": {
+            "kind": "page",
+            "title": "Control {config.title}",
+            "description": "The state of the printer, its temperatures, pause and resume, cancel, the emergency stop and its print history.",
+            "size": "lg",
+            "load": {
+              "summary": {
+                "dataset": "summary",
+                "args": {}
+              },
+              "history": {
+                "dataset": "history",
+                "args": {}
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "error",
+                "text": "{datasets.summary.notice} {datasets.summary.message}",
+                "when": {
+                  "field": "datasets.summary.state",
+                  "equals": "error"
+                }
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "{datasets.summary.notice}",
+                "when": {
+                  "field": "datasets.summary.available",
+                  "equals": false
+                }
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "This widget is set to \"Status only\": it shows the printer and refuses every action. Someone with the \"Allow or forbid control of a printer\" permission can allow control in the widget's settings.",
+                "when": {
+                  "field": "config.control",
+                  "notEquals": "control"
+                }
+              },
+              {
+                "type": "stat",
+                "items": [
+                  {
+                    "label": "{datasets.summary.stateLabel}",
+                    "value": "{datasets.summary.progressPct}",
+                    "sub": "{datasets.summary.remainingLabel}",
+                    "bar": "{datasets.summary.progressPct}",
+                    "unit": "%",
+                    "decimals": 0,
+                    "when": {
+                      "all": [
+                        {
+                          "field": "datasets.summary.progressPct",
+                          "exists": true
+                        }
+                      ]
+                    },
+                    "alternatives": [
+                      {
+                        "label": "State",
+                        "value": "{datasets.summary.stateLabel}"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "info",
+                "items": [
+                  {
+                    "label": "File",
+                    "value": "{filename}",
+                    "when": {
+                      "field": "filename",
+                      "exists": true
+                    }
+                  },
+                  {
+                    "label": "Left",
+                    "value": "{remainingLabel}",
+                    "when": {
+                      "field": "remainingLabel",
+                      "exists": true
+                    }
+                  },
+                  {
+                    "label": "Elapsed",
+                    "value": "{elapsedSec}",
+                    "format": "duration",
+                    "when": {
+                      "field": "elapsedSec",
+                      "exists": true
+                    }
+                  },
+                  {
+                    "label": "Layer",
+                    "value": "{layer} / {layers}",
+                    "when": {
+                      "field": "layer",
+                      "exists": true
+                    }
+                  },
+                  {
+                    "label": "Klipper",
+                    "value": "{klipperState}"
+                  }
+                ]
+              },
+              {
+                "type": "view",
+                "view": {
+                  "type": "table",
+                  "empty": "This printer reports no heater.",
+                  "columns": [
+                    {
+                      "title": "Heater",
+                      "value": "{label}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Temp",
+                      "value": "{temp}",
+                      "format": "temp"
+                    },
+                    {
+                      "title": "Target",
+                      "value": "{targetLabel}",
+                      "format": "text"
+                    }
+                  ],
+                  "rowActions": []
+                },
+                "path": "datasets.summary.heaters"
+              },
+              {
+                "type": "buttons",
+                "actions": [
+                  "pause",
+                  "resume",
+                  "cancel"
+                ],
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "heading",
+                    "label": "Set a temperature",
+                    "input": "heading"
+                  },
+                  {
+                    "name": "heater",
+                    "label": "Heater",
+                    "input": "text",
+                    "placeholder": "extruder, bed, chamber",
+                    "help": "A heater this printer reports: extruder, extruder1, bed, or a heater_generic name.",
+                    "required": true
+                  },
+                  {
+                    "name": "target",
+                    "label": "Target (°C)",
+                    "input": "number",
+                    "placeholder": "200",
+                    "help": "0 turns the heater off.",
+                    "required": true
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "set_temperature",
+                    "label": "Set",
+                    "style": "primary",
+                    "params": {
+                      "heater": "values.heater",
+                      "target": "values.target"
+                    }
+                  }
+                ],
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "heading",
+                    "label": "Preheat or turn the heaters off",
+                    "input": "heading"
+                  },
+                  {
+                    "name": "preset",
+                    "label": "Preset",
+                    "input": "select",
+                    "help": "The targets come from this widget's settings.",
+                    "options": [
+                      {
+                        "value": "pla",
+                        "label": "PLA"
+                      },
+                      {
+                        "value": "petg",
+                        "label": "PETG"
+                      },
+                      {
+                        "value": "abs",
+                        "label": "ABS"
+                      },
+                      {
+                        "value": "tpu",
+                        "label": "TPU"
+                      }
+                    ],
+                    "required": true
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "preheat",
+                    "label": "Preheat",
+                    "style": "primary",
+                    "params": {
+                      "preset": "values.preset"
+                    }
+                  },
+                  {
+                    "action": "heaters_off",
+                    "label": "Heaters off",
+                    "style": "primary",
+                    "params": {}
+                  }
+                ],
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
+                "type": "section",
+                "title": "Emergency stop",
+                "defaultOpen": false,
+                "badges": [],
+                "blocks": [
+                  {
+                    "type": "notice",
+                    "level": "warning",
+                    "text": "Stops the printer immediately, whatever it is doing. The print is lost and Klipper needs a firmware restart before it can print again. Use it for a real danger, not for a print you may cancel."
+                  },
+                  {
+                    "type": "buttons",
+                    "actions": [
+                      "emergency_stop"
+                    ]
+                  }
+                ],
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
+                "type": "buttons",
+                "actions": [
+                  "firmware_restart"
+                ],
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "{datasets.history.notice}",
+                "when": {
+                  "field": "datasets.history.available",
+                  "equals": false
+                }
+              },
+              {
+                "type": "view",
+                "view": {
+                  "type": "table",
+                  "empty": "This printer has not printed anything yet.",
+                  "columns": [
+                    {
+                      "title": "File",
+                      "value": "{file}",
+                      "format": "text",
+                      "sort": "file"
+                    },
+                    {
+                      "title": "Result",
+                      "value": "{statusLabel}",
+                      "format": "badge",
+                      "sort": "status",
+                      "tones": {
+                        "Completed": "success",
+                        "In progress": "warning",
+                        "Cancelled": "warning",
+                        "Interrupted": "danger",
+                        "Error": "danger"
+                      }
+                    },
+                    {
+                      "title": "Duration",
+                      "value": "{durationSec}",
+                      "format": "duration",
+                      "sort": "durationSec"
+                    },
+                    {
+                      "title": "Started",
+                      "value": "{startedMs}",
+                      "format": "ago",
+                      "hideBelow": "sm",
+                      "sort": "startedMs"
+                    },
+                    {
+                      "title": "Filament",
+                      "value": "{filamentLabel}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    }
+                  ],
+                  "rowActions": [],
+                  "defaultSort": {
+                    "column": "Started",
+                    "dir": "desc"
+                  }
+                },
+                "path": "datasets.history.jobs",
+                "when": {
+                  "field": "datasets.history.available",
+                  "equals": true
+                }
+              }
+            ],
+            "keepOpenAfterSubmit": false
+          }
+        },
+        "menu": [
+          {
+            "id": "files",
+            "label": "Print files",
+            "icon": "list",
+            "screen": "files",
+            "permission": "klipper.view"
+          },
+          {
+            "id": "control",
+            "label": "Control and history",
+            "icon": "settings",
+            "screen": "control",
+            "permission": "klipper.view"
+          }
+        ],
         "guard": {
           "script": "guard",
           "args": {
