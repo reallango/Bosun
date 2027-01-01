@@ -1,10 +1,14 @@
 # Shared reader of the Klipper widget scripts, prepended by the runtime ("include"). It only defines functions: it
-# prints nothing, runs nothing and writes nothing on the host. The reader itself is a Python program (standard library
-# only, Python 3.9 or newer, which every Klipper host has); it lives in a heredoc so it travels with the script text and
-# needs no file on the host.
+# prints nothing, runs nothing and writes nothing on the host. The programs are Python (standard library only, Python 3.9
+# or newer, which every Klipper host has); they live in heredocs so they travel with the script text and need no file on
+# the host.
+#
+# It holds the core both programs share — how one request is made (no redirect, no proxy, a capped answer) and how an
+# answer is read — and the read-only reader this widget's data, its summary and its busy check print. It contains no
+# write at all: the control program is scripts/lib/moonraker-control.sh, which reuses this core.
 
-moonraker_python() {
-  cat <<'BOSUN_MOONRAKER_PY'
+moonraker_core_py() {
+  cat <<'BOSUN_MOONRAKER_CORE_PY'
 # Klipper printer status through Moonraker (https://moonraker.readthedocs.io), standard library only.
 # Read-only: every request is a GET of a fixed path below the address it is given. It never follows a redirect, keeps
 # the proxy settings of the environment out of the request, reads at most 1 MB per answer, and prints one JSON object
@@ -105,8 +109,8 @@ def make_opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
-def get_json(opener, base, path, deadline):
-    """GET one fixed path below the configured address and read it as JSON."""
+def get_json(opener, base, path, deadline, cap=MAX_ANSWER_BYTES):
+    """GET one fixed path below the configured address and read it as JSON, at most `cap` bytes of it."""
     left = deadline - time.monotonic()
     if left <= 0.05:
         raise FetchError("budget")
@@ -117,7 +121,7 @@ def get_json(opener, base, path, deadline):
     })
     try:
         with opener.open(request, timeout=min(REQUEST_TIMEOUT, left)) as answer:
-            raw = answer.read(MAX_ANSWER_BYTES + 1)
+            raw = answer.read(cap + 1)
     except urllib.error.HTTPError as err:
         code = err.code
         try:
@@ -139,7 +143,7 @@ def get_json(opener, base, path, deadline):
         raise FetchError("time")
     except OSError:
         raise FetchError("unreachable")
-    if len(raw) > MAX_ANSWER_BYTES:
+    if len(raw) > cap:
         raise FetchError("toobig")
     try:
         return json.loads(raw.decode("utf-8", "replace"))
@@ -305,6 +309,138 @@ def disk_of(document):
     return out or None
 
 
+def emit(document):
+    text = json.dumps(document, separators=(",", ":"), ensure_ascii=False)
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError:
+        # A name that is not valid Unicode (a surrogate) is escaped instead of written raw.
+        data = json.dumps(document, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    sys.stdout.buffer.write(data + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def human_duration(seconds):
+    """A duration a person reads at a glance: "2 h 10 min", "45 min", "less than a minute"."""
+    minutes = int(round(seconds / 60.0))
+    if minutes < 1:
+        return "less than a minute"
+    hours, rest = divmod(minutes, 60)
+    if hours and rest:
+        return "%d h %d min" % (hours, rest)
+    if hours:
+        return "%d h" % hours
+    return "%d min" % rest
+
+
+def heater_name(name):
+    """A readable name for a heater object: "Nozzle", "Nozzle 1", "Bed", "Chamber"."""
+    if EXTRUDER_RE.match(name):
+        return extruder_label(name)
+    if name == "heater_bed":
+        return "Bed"
+    if name.startswith("heater_generic "):
+        return label_of(name[len("heater_generic "):])
+    return label_of(name)
+
+# A listing of a big gcodes folder carries every file's metadata in one answer, so it is read with a higher cap than the
+# small answers above. It is still a cap: a printer that sends more is refused, never half-read.
+MAX_LIST_BYTES = 4 * 1024 * 1024
+MAX_FILES = 2000
+PRINT_FILE_EXTENSIONS = (".gcode", ".g", ".gco", ".ufp")
+DEFAULT_OUTPUT_CAP = 256 * 1024
+
+
+def items_of(document):
+    """The list of files an answer carries: Moonraker's `result` (a list for the file endpoints) or `result.files`."""
+    if isinstance(document, dict):
+        if isinstance(document.get("result"), list):
+            return document["result"]
+        files = result_of(document).get("files")
+        if isinstance(files, list):
+            return files
+    return None
+
+
+def item_path_of(item):
+    """A file path from a Moonraker answer, or "" when it is not a name this package would ever act on: no absolute
+    path, no parent segment, no backslash and no control character."""
+    if not isinstance(item, dict):
+        return ""
+    path = item.get("path")
+    if not isinstance(path, str):
+        return ""
+    path = path.strip()
+    if not path or len(path) > 300:
+        return ""
+    if path.startswith("/") or ".." in path.split("/") or "\\" in path:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        return ""
+    return path
+
+
+def meta_field(item, key):
+    """One metadata field of a file entry: Moonraker puts them beside the file (`extended=true`) and some versions
+    nest them under `metadata`, so both are read."""
+    meta = dict_of(item.get("metadata"))
+    if key in meta:
+        return meta[key]
+    return item.get(key)
+
+
+def file_entry(item):
+    """One print file as this package shows it: only the fields it reads, nothing of the raw answer. None for anything
+    that is not a file (a directory, a link, a name this package would not act on)."""
+    path = item_path_of(item)
+    if not path:
+        return None
+    if item.get("type") == "dir" or item.get("is_dir") is True or path.endswith("/"):
+        return None
+    entry = {"path": path, "name": path.split("/")[-1], "printable": path.lower().endswith(PRINT_FILE_EXTENSIONS)}
+    size = num(item.get("size"))
+    if size is not None and size >= 0:
+        entry["sizeBytes"] = int(size)
+    modified = num(item.get("modified"))
+    if modified is not None and modified > 0:
+        entry["modifiedMs"] = int(modified * 1000)
+    estimated = num(meta_field(item, "estimated_time"))
+    if estimated is not None and estimated > 0:
+        entry["estimatedSec"] = int(round(estimated))
+    weight = num(meta_field(item, "filament_weight_total"))
+    length = num(meta_field(item, "filament_total"))
+    if weight is not None and weight > 0:
+        entry["filamentG"] = round(weight, 1)
+        entry["filamentLabel"] = "%.1f g" % weight
+    elif length is not None and length > 0:
+        entry["filamentMm"] = round(length)
+        entry["filamentLabel"] = "%d mm" % round(length)
+    slicer = clean_text(meta_field(item, "slicer"), 40)
+    version = clean_text(meta_field(item, "slicer_version"), 20)
+    if slicer:
+        entry["slicer"] = (slicer + " " + version).strip() if version else slicer
+    layer = num(meta_field(item, "layer_height"))
+    if layer is not None and layer > 0:
+        entry["layerHeight"] = round(layer, 3)
+        entry["layerLabel"] = "%g mm" % round(layer, 3)
+    printed = num(meta_field(item, "last_printed"))
+    if printed is not None and printed > 0:
+        entry["lastPrintedMs"] = int(printed * 1000)
+    return entry
+
+
+def output_cap():
+    """The byte budget Bosun gave this dataset (BOSUN_MAX_OUTPUT_BYTES), with the package's own floor."""
+    try:
+        cap = int(os.environ.get("BOSUN_MAX_OUTPUT_BYTES") or "")
+    except ValueError:
+        cap = 0
+    return cap if cap > 4096 else DEFAULT_OUTPUT_CAP
+BOSUN_MOONRAKER_CORE_PY
+}
+
+moonraker_read_py() {
+  cat <<'BOSUN_MOONRAKER_READ_PY'
 def collect():
     url = (os.environ.get("BOSUN_PARAM_moonraker_url") or "").strip() or DEFAULT_URL
     if not URL_RE.match(url):
@@ -596,17 +732,6 @@ def summarise(full):
     return out
 
 
-def emit(document):
-    text = json.dumps(document, separators=(",", ":"), ensure_ascii=False)
-    try:
-        data = text.encode("utf-8")
-    except UnicodeEncodeError:
-        # A name that is not valid Unicode (a surrogate) is escaped instead of written raw.
-        data = json.dumps(document, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
-    sys.stdout.buffer.write(data + b"\n")
-    sys.stdout.buffer.flush()
-
-
 GUARD_OBJECTS = ("print_stats", "idle_timeout", "virtual_sdcard", "heater_bed")
 # The print states this check understands. Anything else is unknown, which blocks.
 KNOWN_PRINT_STATES = ("standby", "printing", "paused", "complete", "cancelled", "error")
@@ -650,19 +775,6 @@ def is_own_address(address):
             sock.close()
 
 
-def human_duration(seconds):
-    """A duration a person reads at a glance: "2 h 10 min", "45 min", "less than a minute"."""
-    minutes = int(round(seconds / 60.0))
-    if minutes < 1:
-        return "less than a minute"
-    hours, rest = divmod(minutes, 60)
-    if hours and rest:
-        return "%d h %d min" % (hours, rest)
-    if hours:
-        return "%d h" % hours
-    return "%d min" % rest
-
-
 def guard_objects(names):
     """The objects the busy check asks for: what says whether a print, a macro or a heater is running."""
     chosen = [name for name in GUARD_OBJECTS if name in names]
@@ -672,17 +784,6 @@ def guard_objects(names):
     chosen.extend(full for _short, full in sorted(objects_with_prefix(names, ("heater_generic ",)),
                                                  key=lambda pair: pair[1]))
     return chosen
-
-
-def heater_name(name):
-    """A readable name for a heater object: "Nozzle", "Nozzle 1", "Bed", "Chamber"."""
-    if EXTRUDER_RE.match(name):
-        return extruder_label(name)
-    if name == "heater_bed":
-        return "Bed"
-    if name.startswith("heater_generic "):
-        return label_of(name[len("heater_generic "):])
-    return label_of(name)
 
 
 def print_facts(stats, progress):
@@ -826,8 +927,129 @@ def guard(label):
     return guard_answer(label, False, "no print is running and no heater is on.")
 
 
+HISTORY_LABELS = {"completed": "Completed", "cancelled": "Cancelled", "in_progress": "In progress",
+                  "interrupted": "Interrupted", "error": "Error", "started": "Started"}
+NOTICE_HISTORY = (
+    "This printer does not report its print history. Moonraker's `history` component has to be enabled in "
+    "moonraker.conf for it to be shown.")
+
+
+def printer_url():
+    """The Moonraker address from the widget's own settings, never from a caller."""
+    url = (os.environ.get("BOSUN_PARAM_moonraker_url") or "").strip() or DEFAULT_URL
+    return url if URL_RE.match(url) else ""
+
+
+def files_payload():
+    """The print files under gcodes, with the slicer's metadata, in one read of the printer's own listing."""
+    url = printer_url()
+    if not url:
+        return {"available": False, "notice": NOTICE_BAD_URL}
+    deadline = time.monotonic() + TOTAL_BUDGET
+    opener = make_opener()
+    document = None
+    notice = ""
+    for path in ("/server/files/list?root=gcodes&extended=true",
+                 "/server/files/directory?path=gcodes&extended=true"):
+        try:
+            document = get_json(opener, url, path, deadline, MAX_LIST_BYTES)
+            break
+        except FetchError as err:
+            notice = failure(err)["notice"]
+            if err.kind != "http":
+                return {"available": False, "notice": notice}
+    items = items_of(document)
+    if items is None:
+        return {"available": False, "notice": notice or NOTICE_UNKNOWN}
+    rows = []
+    for item in items:
+        entry = file_entry(item)
+        if entry is None:
+            continue
+        # The person's own browser fetches the file from the printer: Bosun moves no file bytes (see the README).
+        entry["downloadUrl"] = url + "/server/files/gcodes/" + urllib.parse.quote(entry["path"], safe="/")
+        rows.append(entry)
+    rows.sort(key=lambda row: row["path"].lower())
+    disk = None
+    try:
+        disk = disk_of(result_of(get_json(opener, url, "/server/files/directory?path=gcodes&extended=false", deadline)))
+    except FetchError:
+        disk = None
+    payload = {"available": True, "notice": "", "count": len(rows), "files": rows[:MAX_FILES]}
+    if len(rows) > MAX_FILES:
+        payload["files"] = rows[:MAX_FILES]
+    # The answer has to fit the budget Bosun gave this dataset, so the last rows are dropped rather than the JSON cut.
+    cap = output_cap() - 1024
+    keep = payload["files"]
+    while True:
+        payload["files"] = keep
+        payload["shown"] = len(keep)
+        if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=True)) <= cap or len(keep) <= 1:
+            break
+        keep = keep[: max(1, len(keep) * 3 // 4)]
+    payload["files"] = keep
+    payload["shown"] = len(keep)
+    if payload["shown"] < payload["count"]:
+        payload["notice"] = ("This printer has %d print files; %d are shown." % (payload["count"], payload["shown"]))
+    if disk:
+        if "free" in disk:
+            payload["diskFreeBytes"] = disk["free"]
+        if "usedPct" in disk:
+            payload["diskUsedPct"] = disk["usedPct"]
+    return payload
+
+
+def history_payload():
+    """The printer's last print jobs, as Moonraker's history component reports them."""
+    url = printer_url()
+    if not url:
+        return {"available": False, "notice": NOTICE_BAD_URL}
+    deadline = time.monotonic() + TOTAL_BUDGET
+    opener = make_opener()
+    try:
+        document = result_of(get_json(opener, url, "/server/history/list?limit=20", deadline))
+    except FetchError as err:
+        if err.kind == "http":
+            return {"available": False, "notice": NOTICE_HISTORY}
+        return {"available": False, "notice": failure(err)["notice"]}
+    jobs = document.get("jobs")
+    if not isinstance(jobs, list):
+        return {"available": False, "notice": NOTICE_HISTORY}
+    rows = []
+    for job in jobs[:20]:
+        if not isinstance(job, dict):
+            continue
+        row = {"file": clean_text(job.get("filename"), 200)}
+        status = clean_text(job.get("status"), 20).lower() or "unknown"
+        row["status"] = status
+        row["statusLabel"] = HISTORY_LABELS.get(status, status[:1].upper() + status[1:])
+        duration = num(job.get("print_duration"))
+        if duration is None:
+            duration = num(job.get("total_duration"))
+        if duration is not None and duration >= 0:
+            row["durationSec"] = int(round(duration))
+        started = num(job.get("start_time"))
+        if started is not None and started > 0:
+            row["startedMs"] = int(started * 1000)
+        filament = num(job.get("filament_used"))
+        if filament is not None and filament >= 0:
+            row["filamentLabel"] = "%d mm" % round(filament)
+        rows.append(row)
+    return {"available": True, "notice": "", "count": len(rows), "jobs": rows}
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else "status"
+    if mode in ("files", "history"):
+        try:
+            payload = files_payload() if mode == "files" else history_payload()
+        except Exception:
+            # Nothing of the failure text reaches the output: it can hold the address or an answer's content.
+            import traceback
+            traceback.print_exc()
+            payload = {"available": False, "notice": NOTICE_FAILED}
+        emit(payload)
+        return 0
     if mode == "guard":
         label = guard_label(os.environ.get("BOSUN_PARAM_title"))
         try:
@@ -853,11 +1075,11 @@ def main(argv):
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
-BOSUN_MOONRAKER_PY
+BOSUN_MOONRAKER_READ_PY
 }
 
-# Read the printer: $1 is the mode ("status" or "summary"). The address arrives in BOSUN_PARAM_moonraker_url, which the
-# runtime fills from the widget's settings, so it is never part of this text.
+# Read the printer: $1 is the mode ("status", "summary", "files", "history" or "guard"). The address arrives in
+# BOSUN_PARAM_moonraker_url, which the runtime fills from the widget's settings, so it is never part of this text.
 moonraker_read() {
-  moonraker_python | python3 - "$1"
+  { moonraker_core_py; moonraker_read_py; } | python3 - "$1"
 }
