@@ -280,6 +280,13 @@ restart, a shut down or a disruptive action starts, and refuses when one of them
 (`409 HOST_BUSY`, with the package's own reason) or cannot tell (`409 HOST_BUSY_UNKNOWN`: no answer, unreadable
 output, a non-zero exit, a timeout or a lost connection). Nothing runs on the host in either case.
 
+A definite "busy" outranks a "cannot tell" answer: when several guards block, the refusal is `409 HOST_BUSY` and
+names every one of them with its own reason, so a check that cannot answer never hides a reason a person can act on.
+The same widget placed on two dashboards of one server is asked once, and only when its settings differ is the host
+asked twice. An enabled widget whose stored check cannot be loaded (an unreadable spec, or one this Bosun version
+refuses after a rollback) counts as "cannot tell" and blocks rather than silently disappearing; a disabled widget, or
+one that declares no guard, costs nothing.
+
 The check is asked at that moment, never read from a stored snapshot, so it sees what is running now. It runs after
 the permission, confirmation, validation and rate limit, so an invalid or unauthorised request costs no check on the
 host, and it is the same for every caller: a schedule, an approved access request and an MCP call cannot skip it. A

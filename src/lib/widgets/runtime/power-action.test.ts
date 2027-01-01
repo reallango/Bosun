@@ -19,9 +19,15 @@ vi.mock('@/lib/servers/power', () => ({
 const guard = vi.hoisted(() => ({
   calls: [] as unknown[][],
   response: null as NextResponse | null,
+  /** The instances could not be read (the database query threw): the check itself failed. */
+  throws: false,
 }));
 vi.mock('@/lib/servers/busy-guard', () => ({
-  guardHostBusy: async (...args: unknown[]) => { guard.calls.push(args); return guard.response; },
+  guardHostBusy: async (...args: unknown[]) => {
+    guard.calls.push(args);
+    if (guard.throws) throw new Error('rqlite: no leader');
+    return guard.response;
+  },
 }));
 vi.mock('@/lib/db/rqlite-client', () => ({
   rqlite: { execute: async (...args: unknown[]) => { state.executed.push(args); }, query: async () => ({ values: [] }) },
@@ -36,6 +42,7 @@ vi.mock('@/lib/widgets/runtime/invalidate', () => ({
 }));
 vi.mock('@/lib/widgets/runtime/execute', () => ({
   loadInstance: async () => null,
+  loadServer: async () => ({ id: 's1', platform: 'linux' }),
   prepareScriptAction: async (_serverId: string, _loaded: unknown, action: { id: string; script?: string }, rawParams: unknown) => {
     state.prepared.push([action.id, rawParams]);
     return { scriptId: action.script ?? action.id, args: {}, credentials: {} };
@@ -69,6 +76,7 @@ beforeEach(() => {
   state.audits = [];
   guard.calls = [];
   guard.response = null;
+  guard.throws = false;
 });
 
 describe('the instance label of a widget action run', () => {
@@ -288,6 +296,31 @@ describe('a disruptive action and the busy guard', () => {
     // An MCP call, a schedule or an access request never sets allowOverride: the fields are inert for them.
     await run({ override_busy: true, override_text: 'tower' });
     expect(guard.calls[1][2]).toMatchObject({ allowOverride: false, overrideBusy: true, overrideText: 'tower' });
+  });
+
+  it('runs nothing when the check itself fails: a script action', async () => {
+    guard.throws = true;
+    await expect(run()).rejects.toThrow(/no leader/);
+    expect(guard.calls).toHaveLength(1);
+    expect(state.scriptsRun).toEqual([]);
+    // The throw is recorded as a failed action, and nothing ran on the host.
+    expect(state.audits.at(-1)).toMatchObject({ status: 'failure' });
+  });
+
+  it('runs nothing when the check itself fails: a command action', async () => {
+    const command = {
+      id: 'upgrade', label: 'Upgrade', permission: 'updates.install', kind: 'command', as: 'service',
+      command: 'apt-get upgrade -y', commands: { linux: 'apt-get upgrade -y' }, params: {}, timeoutSec: 600,
+      disruptive: true, result: 'toast', after: 'none',
+    } as never;
+    const commandSpec = { actions: [command], scripts: {} } as never;
+    guard.throws = true;
+    await expect(runWidgetAction(
+      auth, 's1', { type: 'updates', packageId: 'updates', spec: commandSpec, network: [], credentials: [] } as never, command, { confirm: true },
+    )).rejects.toThrow(/no leader/);
+    expect(guard.calls).toHaveLength(1);
+    expect(state.executed).toEqual([]);
+    expect(state.audits.at(-1)).toMatchObject({ status: 'failure' });
   });
 
   it('leaves the check to the power path for a power action', async () => {

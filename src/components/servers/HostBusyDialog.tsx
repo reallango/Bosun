@@ -29,6 +29,8 @@ export interface HostBusyView {
   /** The reason, as text (never HTML): the API already stripped control characters and capped it. */
   reason: string;
   footer: string;
+  /** What the override step says about the check it skips. Worded for a restart, a shut down and a widget action alike. */
+  overrideNote: string;
   /** "Do it anyway" is offered only to someone who may override. */
   showOverride: boolean;
 }
@@ -44,6 +46,7 @@ export function hostBusyView(opts: { serverName: string; reason: string | null; 
     footer: opts.canOverride
       ? 'Nothing was run on the server. Try again when the work has finished. If the check itself is wrong (its service may have crashed), you can override it below.'
       : 'Nothing was run on the server. Try again when the work has finished.',
+    overrideNote: `Work in progress on ${name} can be destroyed. The override is logged with your name. Only this check is skipped: Bosun still asks for the usual permission and confirmation before it does anything.`,
     showOverride: opts.canOverride,
   };
 }
@@ -98,13 +101,7 @@ export function HostBusyDialog({
           open={open && overrideOpen}
           onOpenChange={o => { if (!o) { setOverrideOpen(false); onOpenChange(false); } }}
           title={`Override the busy check on ${name}?`}
-          description={
-            <>
-              {reason ? `${reason} ` : ''}
-              Work in progress on {name} can be destroyed. The override is logged with your name, and only this check is
-              skipped: the {what} still needs its permission and confirmation.
-            </>
-          }
+          description={<>{reason ? `${reason} ` : ''}{view.overrideNote}</>}
           confirmLabel="Do it anyway"
           destructive
           requireText={name}

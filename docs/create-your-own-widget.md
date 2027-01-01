@@ -425,6 +425,12 @@ holds (the condition reads `config.` and `server.`, like an action's). Several g
 them saying busy, or not answering clearly, blocks. With no guard on a server nothing is asked and nothing extra is
 sent to the host.
 
+A definite "busy" outranks a "cannot tell" answer: the refusal is `409 HOST_BUSY` and names every guard that blocked,
+each with its own reason, so an unreadable check never hides a reason a person can act on. The same widget placed on
+two dashboards of one server is one question to the host, unless the two placements have different settings. An
+enabled widget whose stored check cannot be loaded (its spec is unreadable, or this Bosun version refuses it) counts as
+"cannot tell" and blocks, rather than disappearing; a disabled widget type, or one with no guard, costs nothing.
+
 Anything other than a clear `busy: true` / `busy: false` is UNKNOWN and also blocks: `null`, unreadable output, a
 non-zero exit, a timeout (default `scripts.<id>.timeoutSec`, capped at `timeoutSec` on the guard, 1-20 s) and a lost
 connection. The refusals are `409 HOST_BUSY` (with the reason) and `409 HOST_BUSY_UNKNOWN` (naming the widget that

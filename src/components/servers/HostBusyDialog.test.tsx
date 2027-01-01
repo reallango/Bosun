@@ -35,6 +35,18 @@ describe('the busy dialog', () => {
   it('never leaves the reason blank', () => {
     expect(view({ reason: null }).reason).toBe('No reason was given.');
   });
+
+  it('words the override note so it reads for a restart, a shut down and a widget action', () => {
+    for (const what of ['restarting tower', 'shutting tower down', 'running Install updates']) {
+      const v = view({ canOverride: true, what });
+      expect(v.description).toContain(what);
+      expect(v.overrideNote).not.toMatch(/still needs its permission/);
+      expect(v.overrideNote).toBe(
+        'Work in progress on tower can be destroyed. The override is logged with your name. Only this check is skipped: '
+        + 'Bosun still asks for the usual permission and confirmation before it does anything.',
+      );
+    }
+  });
 });
 
 describe('who may override a busy refusal', () => {

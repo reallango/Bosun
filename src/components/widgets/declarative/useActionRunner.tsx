@@ -301,7 +301,7 @@ export function useActionRunner(o: Options) {
         unknown={refused?.unknown}
         // The server checks both again: Full access, and the permission this action itself needs.
         canOverride={!!refused && mayOverrideBusy(user?.role, can(refused.action.permission, o.serverId))}
-        what={`running "${refused?.action.label ?? 'this action'}"`}
+        what={`running ${refused?.action.label ?? 'this action'}`}
         onOverride={async typed => {
           if (!refused) return;
           // A refused override (the wrong name, an API key) throws, and the override step shows why and stays open.

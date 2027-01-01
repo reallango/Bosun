@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   guard: null as null | (() => unknown),
   guardRuns: 0,
   permission: true,
+  /** The widgets query throws, as a database that is down does. */
+  widgetsThrow: false,
 }));
 
 vi.mock('@/lib/permissions/authorize', () => ({
@@ -29,9 +31,14 @@ vi.mock('@/lib/db/rqlite-client', async importOriginal => {
     rqlite: {
       query: async (sql: string, params: unknown[] = []) => {
         if (/FROM widgets w JOIN custom_widgets/.test(sql)) {
+          if (state.widgetsThrow) throw new Error('rqlite: no leader');
           return {
-            columns: ['id', 'widget_type', 'config', 'display_name'],
-            values: state.widgets.map(w => [w.id, w.widget_type, w.config, w.display_name]),
+            columns: ['id', 'widget_type', 'config', 'display_name', 'spec', 'enabled'],
+            values: state.widgets.map(w => [
+              w.id, w.widget_type, w.config, w.display_name,
+              // The stored spec of the type: what the busy guard reads to tell "no guard" from "could not load".
+              JSON.stringify({ version: 2, scripts: { busy: { as: 'service', params: {} } }, guard: { script: 'busy' } }), 1,
+            ]),
           };
         }
         if (/SELECT id, name, hostname, platform, os_type, os_version FROM servers/.test(sql)) {
@@ -90,6 +97,7 @@ beforeEach(() => {
   state.guard = null;
   state.guardRuns = 0;
   state.permission = true;
+  state.widgetsThrow = false;
 });
 
 describe('performServerPower', () => {
@@ -232,7 +240,10 @@ describe('performServerPower and the busy guard', () => {
     const r = await refused(() => answer('{"busy": true, "reason": "The parity check is 62% done.", "label": "Parity check"}'));
     expect(r.status).toBe(409);
     expect(r.json.error).toMatchObject({ code: 'HOST_BUSY', message: 'Parity check is busy: The parity check is 62% done.' });
-    expect(JSON.parse(state.audited.at(-1)!.details)).toMatchObject({ action: 'restart', busy: true, guard: 'parity', reason: 'The parity check is 62% done.' });
+    expect(JSON.parse(state.audited.at(-1)!.details)).toMatchObject({
+      action: 'restart', busy_override: false,
+      blockers: [{ widget: 'parity', state: 'busy', reason: 'The parity check is 62% done.' }],
+    });
   });
 
   it('refuses an unknown answer with 409 HOST_BUSY_UNKNOWN', async () => {
@@ -259,7 +270,9 @@ describe('performServerPower and the busy guard', () => {
       allowOverride: true, overrideBusy: true, overrideText: 'tower',
     });
     expect(outcome).toEqual({ ok: true, action: 'restart' });
-    expect(JSON.parse(state.audited[0].details)).toMatchObject({ busy_override: true, guard: 'parity', busy: 'busy' });
+    expect(JSON.parse(state.audited[0].details)).toMatchObject({
+      busy_override: true, blockers: [{ widget: 'parity', state: 'busy', reason: 'checking' }],
+    });
     expect(state.audited.at(-1)).toMatchObject({ status: 'success' });
   });
 
@@ -279,6 +292,18 @@ describe('performServerPower and the busy guard', () => {
     if (key.ok) throw new Error('expected a refusal');
     expect((await body(key.response)).json.error.code).toBe('OVERRIDE_NOT_ALLOWED');
     expect(state.commands).toEqual([]);
+  });
+
+  it('refuses when the instances cannot be read, so a database failure never lets the restart through', async () => {
+    withGuard(() => answer('{"busy": false}'));
+    state.widgetsThrow = true;
+    const outcome = await performServerPower(auth, 's1', 'restart', true);
+    if (outcome.ok) throw new Error('expected a refusal');
+    const r = await body(outcome.response);
+    expect(r.status).toBe(500);
+    expect(r.json.error.message).toMatch(/no leader/);
+    expect(state.commands).toEqual([]);
+    expect(state.guardRuns).toBe(0);
   });
 
   it('asks the guard after the rate limit, so a limited request costs no check on the host', async () => {
