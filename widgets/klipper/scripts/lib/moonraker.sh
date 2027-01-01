@@ -720,7 +720,7 @@ def summarise(full):
     out = {}
     for key in ("available", "notice", "state", "stateLabel", "tone", "klipperState", "message", "filename",
                 "progressPct", "elapsedSec", "remainingSec", "remainingLabel", "layer", "layers", "klipperVersion",
-                "moonrakerVersion"):
+                "moonrakerVersion", "heaters"):
         if key in full:
             out[key] = full[key]
     if full.get("nozzle"):
