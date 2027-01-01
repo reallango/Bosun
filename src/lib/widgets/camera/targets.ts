@@ -84,7 +84,9 @@ export async function loadCameraTargets(): Promise<CameraTarget[]> {
     const data = await dataSections(serverId, sections);
     for (const d of mine) {
       const section = widgetDataSectionOf(d);
-      const target = cameraTarget(d, { serverId, server, data: section ? data.get(section) : undefined });
+      // `known: true`: every configured camera is reported, switched off or not, so its history ages out on its own
+      // terms instead of losing its folder (the recorder records only the ones whose `record.when` holds).
+      const target = cameraTarget(d, { serverId, server, data: section ? data.get(section) : undefined }, { known: true });
       if (target) targets.push(target as CameraTarget);
     }
   }

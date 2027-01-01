@@ -27,7 +27,8 @@ export class PictureStore {
   listHistory(key: string): HistoryItem[];
   usage(key: string): StoreUsage;
   cleanup(key: string, opts: { keepDays: number; maxMb: number; now?: number }): { removed: number; bytes: number; pictures: number };
-  sweep(keep: string[]): string[];
+  touchedAt(name: string): number | null;
+  sweep(keep: string[], opts?: { now?: number; minAgeMs?: number }): string[];
   freeSpace(): FreeSpace | null;
   historyProblem(): string | null;
 }

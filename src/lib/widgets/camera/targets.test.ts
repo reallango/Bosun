@@ -106,12 +106,17 @@ describe('camera targets: a camera that should record', () => {
     expect(await loadCameraTargets()).toEqual([]);
   });
 
-  it('leaves out a camera the package switches off in its settings', async () => {
+  it('reports a camera the package switches off in its settings, but does not record it', async () => {
     const off = { ...spec, camera: { ...camera, when: { field: 'config.camera', equals: true } } };
     h.rows = [row({ spec: JSON.stringify(off), config: JSON.stringify({ url: 'http://cam', camera: false }) })];
     h.servers = [{ id: 's1', name: 'Host', hostname: 'host', platform: 'linux', os_type: null, os_version: null }];
     h.snapshots = [{ section: 'pkg:webcam:snapshot', data: JSON.stringify({ data: { busy: 1 } }) }];
-    expect(await loadCameraTargets()).toEqual([]);
+    const targets = await loadCameraTargets();
+    // The camera is still configured, so its kept pictures must age out on their own terms instead of being deleted
+    // with its folder: it is reported, and the recorder is told not to record it.
+    expect(targets).toHaveLength(1);
+    expect(targets[0].record).toBe(false);
+    expect(targets[0].applies).toBe(false);
   });
 
   it('gives two widgets of the same camera the same key, so one process records both', async () => {

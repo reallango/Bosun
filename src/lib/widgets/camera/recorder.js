@@ -11,10 +11,13 @@
  *  - it runs while `record.when` holds for a widget of that camera, and stops when it stops holding, when the widget or
  *    its setting goes away, or when the host cannot be reached (the stream ends);
  *  - after a failure it retries with a growing pause (5 s, 10 s, 20 s ... at most 5 minutes);
- *  - the newest picture is always written; a kept picture is written at most once per `keepEverySec`;
+ *  - the newest picture is always written; a kept picture is written at most once per `keepEverySec`, at the rate the
+ *    camera has NOW (a changed setting takes effect without restarting the host process);
  *  - history stops when the disk is nearly full, and the reason is kept for whoever asks;
- *  - clean-up (age and size, oldest first) runs at start and at least hourly, and folders of cameras that no longer
- *    exist are removed.
+ *  - clean-up (age and size, oldest first) runs at start and at least hourly for EVERY configured camera, recording or
+ *    not, so a camera that is switched off or idle ages out instead of being deleted;
+ *  - the folder of a camera that is gone from a successfully read list is removed only once nothing has been written to
+ *    it for a day, so neither a restart nor an unreadable database can cost anyone their pictures.
  *
  * Plain CommonJS: the poller runs it.
  */
@@ -24,6 +27,8 @@ const { cameraKey } = require('./settings');
 const RETRY_BASE_MS = 5 * 1000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 const CLEANUP_EVERY_MS = 60 * 60 * 1000;
+/** A folder whose camera is no longer configured is only removed once nothing was written to it for this long. */
+const UNTOUCHED_REMOVE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * @typedef {object} CameraTarget
@@ -61,43 +66,63 @@ class CameraRecorder {
     this.warn = opts.warn || (() => {});
     /** @type {Map<string, any>} */
     this.running = new Map();
-    /** @type {Map<string, CameraTarget>} */
+    /** The cameras that should be recording now, one entry per camera: @type {Map<string, CameraTarget>} */
     this.wanted = new Map();
+    /**
+     * Every configured camera, recording or not (`{ target, keepDays, maxMb }`), so history ages out for a camera that is
+     * idle or switched off instead of being deleted with its folder.
+     * @type {Map<string, { target: CameraTarget, keepDays: number, maxMb: number }>}
+     */
+    this.known = new Map();
     this.lastCleanup = 0;
-    /** Keys whose folder was already swept while they were not wanted. */
-    this.sweptAt = 0;
   }
 
   /**
-   * Say which cameras should be recording now (from the database, once per poller cycle). A camera that disappears from
-   * this list is stopped: its widget, server or setting went away.
+   * Say which cameras exist and which of them should be recording now (from the database, once per poller cycle). Only
+   * ever called with a list that was read successfully: a failed read leaves this recorder exactly as it was.
+   *
+   * Every configured camera is remembered, recording or not, because its history must age out on its own terms. A camera
+   * that disappears from the list stops, and its folder is left alone for a day (see `cleanup`).
    * @param {CameraTarget[]} targets
    */
   setTargets(targets) {
     /** @type {Map<string, CameraTarget>} */
-    const next = new Map();
+    const wanted = new Map();
+    /** @type {Map<string, { target: CameraTarget, keepDays: number, maxMb: number }>} */
+    const known = new Map();
     for (const target of targets || []) {
-      if (!target || !target.record) continue;
-      next.set(cameraKey(target), target);
+      if (!target) continue;
+      const key = cameraKey(target);
+      const entry = known.get(key);
+      if (!entry) {
+        known.set(key, { target, keepDays: target.settings.keepDays, maxMb: target.settings.maxMb });
+      } else {
+        // Two instances of one camera may keep different amounts: never delete more than one of them would.
+        entry.keepDays = Math.max(entry.keepDays, target.settings.keepDays);
+        entry.maxMb = Math.max(entry.maxMb, target.settings.maxMb);
+        if (target.record && !entry.target.record) entry.target = target;
+      }
+      if (target.record && !wanted.has(key)) wanted.set(key, target);
     }
-    this.wanted = next;
+    this.wanted = wanted;
+    this.known = known;
   }
 
   /** Every camera the recorder knows about, recording or not (the routes report the reason history stopped). */
   cameraKeys() {
-    return Array.from(this.wanted.keys());
+    return Array.from(this.known.keys());
   }
 
   /** Start, stop and clean as the wanted list and the clock say. Called every second by the poller. */
   async tick() {
     const now = this.now();
     // Stop what is no longer wanted.
-    for (const [key, entry] of Array.from(this.running)) {
+    for (const key of Array.from(this.running.keys())) {
       if (this.wanted.has(key)) continue;
       this.stop(key, 'the camera is no longer recording');
-      void entry;
     }
-    // Start what is wanted and due.
+    // Start what is wanted and due. Each camera is opened independently: one unreachable host must not hold up the rest.
+    const starting = [];
     for (const [key, target] of this.wanted) {
       const entry = this.running.get(key);
       if (entry) {
@@ -108,13 +133,13 @@ class CameraRecorder {
       const state = this.stateOf(key);
       if (state.starting) continue;
       if (state.nextTryAt && now < state.nextTryAt) continue;
-      state.starting = true;
-      await this.start(key, target, state);
+      starting.push(this.start(key, target, state));
     }
     if (now - this.lastCleanup >= CLEANUP_EVERY_MS || this.lastCleanup === 0) {
       this.lastCleanup = now;
       this.cleanup(now);
     }
+    if (starting.length) await Promise.all(starting);
   }
 
   /** Per-key bookkeeping that outlives one stream (the failure count and the next allowed try). */
@@ -130,11 +155,14 @@ class CameraRecorder {
 
   async start(key, target, state) {
     state.starting = true;
+    // A stream can end while it is still being opened: remembering that stops a dead handle from being stored, which
+    // would leave the camera recording nothing for ever.
+    let ended = false;
     let handle;
     try {
       handle = await this.open(target, key, {
-        frame: (frame, at) => this.handleFrame(key, target, frame, at),
-        end: (err) => this.handleEnd(key, err),
+        frame: (frame, at) => this.handleFrame(key, frame, at),
+        end: (err) => { ended = true; this.handleEnd(key, err); },
       });
     } catch (err) {
       state.starting = false;
@@ -142,14 +170,14 @@ class CameraRecorder {
       return;
     }
     state.starting = false;
-    // The stream may have ended while it was being opened (a widget deleted in between).
-    if (!this.wanted.has(key) || this.wanted.get(key) !== target) {
+    // The stream may have ended while it was being opened, or its camera may be gone (a widget deleted in between).
+    if (ended || this.wanted.get(key) !== target) {
       try { handle.stop(); } catch { /* already gone */ }
       return;
     }
     this.running.set(key, {
       handle, target, scriptId: target.scriptId, settings: { ...target.settings },
-      nextKeepAt: 0, startedAt: this.now(),
+      lastKeptAt: 0, startedAt: this.now(),
     });
   }
 
@@ -162,8 +190,18 @@ class CameraRecorder {
     if (reason) this.warn(`${key}: ${reason}`);
   }
 
+  /**
+   * The camera as it is configured NOW: a changed `keepEverySec`, `keepDays` or `maxMb` takes effect on the next frame
+   * instead of waiting for the stream to restart.
+   */
+  currentTarget(key) {
+    return this.wanted.get(key) || (this.known.get(key) ? this.known.get(key).target : null);
+  }
+
   /** Write a picture: always the newest, and one for the history at most every `keepEverySec`. */
-  handleFrame(key, target, frame, at = this.now()) {
+  handleFrame(key, frame, at = this.now()) {
+    const target = this.currentTarget(key);
+    if (!target) return;
     const entry = this.running.get(key);
     const state = this.stateOf(key);
     try {
@@ -178,13 +216,15 @@ class CameraRecorder {
       return;
     }
     if (!entry) return;
-    if (entry.nextKeepAt && at < entry.nextKeepAt) return;
+    // The interval counts from the last kept picture and is read from the settings as they are now, so a new
+    // `keepEverySec` takes effect without restarting the host process.
+    if (entry.lastKeptAt && at - entry.lastKeptAt < target.settings.keepEverySec * 1000) return;
     const problem = this.store.historyProblem();
     state.historyProblem = problem;
     if (problem) return;
     try {
       this.store.writeHistory(key, frame, at);
-      entry.nextKeepAt = at + target.settings.keepEverySec * 1000;
+      entry.lastKeptAt = at;
       state.keptCount += 1;
     } catch (err) {
       this.warn(`${key}: a kept picture could not be written: ${messageOf(err)}`);
@@ -210,31 +250,39 @@ class CameraRecorder {
     if (!silent) this.warn(`${key}: ${state.lastError}; retrying in ${Math.round(pause / 1000)} s`);
   }
 
-  /** Clean every known camera up (age and size) and remove the folders of cameras that no longer exist. */
+  /**
+   * Clean every configured camera up (age and size), recording or not, so an idle or a switched-off camera ages out
+   * instead of losing its folder. Then remove the folders of cameras that are gone from the list — but only ones nothing
+   * was written to for a day, because a list that was read badly, or a Bosun that just restarted, must never cost
+   * anybody their pictures.
+   */
   cleanup(now = this.now()) {
     const keep = [];
-    for (const [key, target] of this.wanted) {
+    for (const [key, entry] of this.known) {
       keep.push(key);
       try {
-        this.store.cleanup(key, { keepDays: target.settings.keepDays, maxMb: target.settings.maxMb, now });
+        this.store.cleanup(key, { keepDays: entry.keepDays, maxMb: entry.maxMb, now });
       } catch (err) {
         this.warn(`${key}: clean-up failed: ${messageOf(err)}`);
       }
       this.stateOf(key).historyProblem = this.store.historyProblem();
     }
-    // A camera whose widget or server is gone leaves its folder behind: remove it, so a deleted widget costs no space.
-    try { this.store.sweep(keep); } catch (err) { this.warn(`removing old camera folders failed: ${messageOf(err)}`); }
+    try {
+      this.store.sweep(keep, { now, minAgeMs: UNTOUCHED_REMOVE_MS });
+    } catch (err) {
+      this.warn(`removing old camera folders failed: ${messageOf(err)}`);
+    }
   }
 
-  /** What the routes, the MCP tool and the health endpoint report. */
+  /** What the routes, the MCP tool and the health endpoint report (every configured camera, recording or not). */
   status() {
     const out = [];
-    for (const [key, target] of this.wanted) {
-      const entry = this.running.get(key);
+    for (const [key, entry] of this.known) {
+      const target = entry.target;
       const state = this.stateOf(key);
       out.push({
         key, serverId: target.serverId, widgetType: target.widgetType,
-        recording: !!entry, everySec: target.settings.everySec, keepEverySec: target.settings.keepEverySec,
+        recording: this.running.has(key), everySec: target.settings.everySec, keepEverySec: target.settings.keepEverySec,
         newestAt: state.newestAt, keptCount: state.keptCount, lastError: state.lastError,
         historyProblem: state.historyProblem,
       });
@@ -246,6 +294,7 @@ class CameraRecorder {
   stopAll(reason) {
     for (const key of Array.from(this.running.keys())) this.stop(key, reason);
     this.wanted = new Map();
+    this.known = new Map();
   }
 }
 

@@ -14,6 +14,7 @@ export interface CameraTarget {
   args: Record<string, unknown>;
   settings: RecordSettings;
   record: boolean;
+  applies?: boolean;
   permission?: string;
   status?: string | null;
   dataSection?: string;
@@ -54,7 +55,8 @@ export class CameraRecorder {
   cameraKeys(): string[];
   tick(): Promise<void>;
   stop(key: string, reason?: string): void;
-  handleFrame(key: string, target: CameraTarget, frame: Frame, at?: number): void;
+  currentTarget(key: string): CameraTarget | null;
+  handleFrame(key: string, frame: Frame, at?: number): void;
   handleEnd(key: string, err?: unknown): void;
   cleanup(now?: number): void;
   status(): CameraRecorderStatus[];

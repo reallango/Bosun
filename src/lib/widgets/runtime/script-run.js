@@ -161,10 +161,12 @@ const pidPathSh = (jobId) => `d=$HOME; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d"
  * minimal BusyBox image may have neither `pgrep` nor `ps -eo`; then nothing is found and the plain `kill` of the script
  * itself still runs, which is what the launcher did before).
  */
-const KILL_TREE_SH = 'kids() { if command -v pgrep >/dev/null 2>&1; then pgrep -P "$1" 2>/dev/null; else ps -eo pid=,ppid= 2>/dev/null | while read a b; do [ "$b" = "$1" ] && echo "$a"; done; fi; }; '
-  + 'list() { for k in $(kids "$1"); do list "$k"; echo "$k"; done; }; '
-  + 'alive() { for k in $1; do kill -0 "$k" 2>/dev/null && return 0; done; return 1; }; '
-  + 'ktree() { t=$1; ks=$(list "$t"); for k in $ks; do kill -TERM "$k" 2>/dev/null; done; kill -TERM "$t" 2>/dev/null; if alive "$ks $t"; then sleep 2; for k in $ks $t; do kill -KILL "$k" 2>/dev/null; done; fi; }';
+const KILL_TREE_SH = 'kids() { if command -v pgrep >/dev/null 2>&1; then pgrep -P "$1" 2>/dev/null; else ps -eo pid=,ppid= 2>/dev/null | while read bt_p bt_c; do [ "$bt_c" = "$1" ] && echo "$bt_p"; done; fi; }; '
+  // The recursive call runs in a subshell: a POSIX shell has no local variables, so without it the inner loop would
+  // overwrite the outer loop's `bt_k` and stop the walk after the first level.
+  + 'bt_list() { for bt_k in $(kids "$1"); do ( bt_list "$bt_k" ); echo "$bt_k"; done; }; '
+  + 'bt_alive() { for bt_a in $1; do kill -0 "$bt_a" 2>/dev/null && return 0; done; return 1; }; '
+  + 'ktree() { bt_t=$1; bt_ks=$(bt_list "$bt_t"); for bt_c in $bt_ks; do kill -TERM "$bt_c" 2>/dev/null; done; kill -TERM "$bt_t" 2>/dev/null; if bt_alive "$bt_ks $bt_t"; then sleep 2; for bt_c in $bt_ks $bt_t; do kill -KILL "$bt_c" 2>/dev/null; done; fi; }';
 
 /**
  * The command (and stdin) that runs `scriptText` on a host. `params` holds validated values as strings.

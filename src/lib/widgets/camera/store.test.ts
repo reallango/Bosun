@@ -136,13 +136,29 @@ describe('camera store: keeping and cleaning', () => {
     const other = 'cfedcba9876543210fedcba9876543210';
     store.writeLatest(KEY, frame());
     store.writeLatest(other, frame());
-    expect(store.sweep([KEY])).toEqual([other]);
+    // A day later: the folder of the camera that is gone is removed, the one that still exists is not.
+    const tomorrow = Date.now() + 25 * 60 * 60 * 1000;
+    expect(store.sweep([KEY], { now: tomorrow })).toEqual([other]);
     expect(store.readLatest(KEY)).not.toBeNull();
     expect(fs.existsSync(store.cameraDir(other)!)).toBe(false);
     // A file that is not a camera folder is never touched.
     fs.writeFileSync(path.join(root, 'notes.txt'), 'keep me');
-    store.sweep([]);
+    store.sweep([], { now: tomorrow });
     expect(fs.existsSync(path.join(root, 'notes.txt'))).toBe(true);
+  });
+
+  it('leaves a folder that was written to in the last day alone, even when its camera is gone from the list', () => {
+    const other = 'cfedcba9876543210fedcba9876543210';
+    store.writeLatest(other, frame());
+    // A restart sweeps before anything is known again, and a list that is read badly looks like "no cameras": neither
+    // may cost anyone the pictures of the last day.
+    expect(store.sweep([], { now: Date.now() })).toEqual([]);
+    expect(store.readLatest(other)).not.toBeNull();
+    expect(store.sweep([], { now: Date.now() + 60 * 60 * 1000 })).toEqual([]);
+    expect(store.readLatest(other)).not.toBeNull();
+    // A day without a write, and the folder goes.
+    expect(store.sweep([], { now: Date.now() + 25 * 60 * 60 * 1000 })).toEqual([other]);
+    expect(fs.existsSync(store.cameraDir(other)!)).toBe(false);
   });
 });
 

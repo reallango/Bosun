@@ -69,8 +69,9 @@ describe.each(shells)('the launcher of a long-running stream script (%s)', (name
   it('leaves nothing the script started when the channel closes', async () => {
     const marker = `bosun-tree-${name}-${process.pid}`;
     const script = [
-      // A child that ignores TERM: only the KILL after two seconds stops it.
-      `sh -c 'trap "" TERM; while :; do sleep 0.1; done' ${marker}`,
+      // A grandchild that ignores TERM: only the KILL after two seconds stops it, and only a walk of the whole tree
+      // finds it at all.
+      `sh -c "sh -c 'trap \"\" TERM; while :; do sleep 0.1; done' ${marker}"`,
       'sleep 77322 &',
       'sleep 0.3',
       'while :; do sleep 0.2; done',

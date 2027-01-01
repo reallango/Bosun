@@ -225,19 +225,41 @@ class PictureStore {
     return { removed, bytes: usage.bytes, pictures: usage.pictures };
   }
 
+  /** When anything was last written to a camera's folder (its own or a picture's modification time), or null. */
+  touchedAt(name) {
+    const dir = path.join(this.root, name);
+    let newest = null;
+    const see = (file, time) => { if (typeof time === 'number' && (newest === null || time > newest)) newest = time; };
+    try {
+      see(dir, this.fs.statSync(dir).mtimeMs);
+      for (const entry of this.fs.readdirSync(dir)) {
+        try { see(entry, this.fs.statSync(path.join(dir, entry)).mtimeMs); } catch { /* removed meanwhile */ }
+      }
+    } catch { return null; }
+    return newest;
+  }
+
   /**
    * Remove the folders of cameras that no longer exist (a deleted server, widget or setting). Only keys Bosun's own
-   * shape are looked at, and only folders are removed.
+   * shape are looked at, and only folders are removed — and only once nothing has been written to them for `minAgeMs`
+   * (a day by default), so a list that was read badly, or a Bosun that just started, can never delete pictures that are
+   * still being recorded.
    * @param {string[]} keep the camera keys that still exist
+   * @param {{ now?: number, minAgeMs?: number }} [opts]
    * @returns {string[]} the removed keys
    */
-  sweep(keep) {
+  sweep(keep, opts = {}) {
     const alive = new Set(keep);
+    const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+    const minAgeMs = Number.isFinite(opts.minAgeMs) ? opts.minAgeMs : 24 * 60 * 60 * 1000;
     let names;
     try { names = this.fs.readdirSync(this.root); } catch { return []; }
     const removed = [];
     for (const name of names) {
       if (alive.has(name) || !CAMERA_KEY_RE.test(name)) continue;
+      const touched = this.touchedAt(name);
+      // A folder whose time cannot be read is left alone: an unknown age is not proof that it is old.
+      if (touched !== null && now - touched < minAgeMs) continue;
       try {
         this.fs.rmSync(path.join(this.root, name), { recursive: true, force: true });
         removed.push(name);

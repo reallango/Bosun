@@ -50,11 +50,16 @@ function camerasFrom(rows) {
 /**
  * The camera target of one instance, or null when its camera does not apply to this server. Two instances of the same
  * camera resolve to the same `key`, so they share one recorder, one store and one live process.
+ *
+ * `known: true` ignores `when`: the recording engine asks for every configured camera, switched off or not, so the
+ * history of a camera that is switched off ages out instead of being deleted with its folder.
  * @param {any} declared one entry of `camerasFrom`
  * @param {{ serverId: string, server?: Record<string, unknown>, data?: unknown }} ctx
+ * @param {{ known?: boolean }} [opts]
  */
-function cameraTarget(declared, ctx) {
-  if (!cameraApplies(declared.camera, declared.config, ctx.server)) return null;
+function cameraTarget(declared, ctx, opts = {}) {
+  const applies = cameraApplies(declared.camera, declared.config, ctx.server);
+  if (!applies && !opts.known) return null;
   const args = cameraArgs(declared.camera.args, declared.script.params, declared.config);
   const settings = recordSettings(declared.camera.record, { data: ctx.data, config: declared.config });
   return {
@@ -68,7 +73,8 @@ function cameraTarget(declared, ctx) {
     params: declared.script.params,
     args,
     settings,
-    record: recordApplies(declared.camera.record, { data: ctx.data, config: declared.config }),
+    record: applies && recordApplies(declared.camera.record, { data: ctx.data, config: declared.config }),
+    applies,
     permission: declared.camera.permission,
     status: declared.status,
     dataSection: widgetDataSection(declared.type, declared.spec, declared.instanceId),

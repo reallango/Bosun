@@ -19,5 +19,5 @@ export interface DeclaredCamera {
 }
 
 export function camerasFrom(rows: unknown[] | null | undefined): DeclaredCamera[];
-export function cameraTarget(declared: DeclaredCamera, ctx: { serverId: string; server?: Record<string, unknown>; data?: unknown }): CameraTarget | null;
+export function cameraTarget(declared: DeclaredCamera, ctx: { serverId: string; server?: Record<string, unknown>; data?: unknown }, opts?: { known?: boolean }): CameraTarget | null;
 export function parseJson(v: unknown): unknown;
