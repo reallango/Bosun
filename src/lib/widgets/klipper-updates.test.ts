@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import type { AddressInfo, Socket } from 'net';
 import { validateManifest } from './package-manifest';
 import { buildScriptInvocation } from './runtime/script-run';
@@ -508,6 +508,9 @@ function row(data: Obj, name: string): Obj {
 
 const actions = new Map(spec.actions.map(action => [action.id, action]));
 
+// The image build runs these tests in a container without python3; the scripts themselves need it.
+const hasPython = spawnSync('python3', ['-V']).status === 0;
+
 describe('the Klipper update package', () => {
   it('is a valid package at the same API level, with the updates page in its menu', () => {
     const manifest = validateManifest(raw);
@@ -563,7 +566,7 @@ describe('the Klipper update package', () => {
     }
   });
 
-  it('reads a real row of the dataset for the row buttons, and fills their titles from it', async () => {
+  it.skipIf(!hasPython)('reads a real row of the dataset for the row buttons, and fills their titles from it', async () => {
     const p = printer();
     const { data } = await dataset(p);
     const awaits = row(data, 'mainsail');
@@ -598,7 +601,7 @@ describe('the Klipper update package', () => {
 
 // --- the dataset -----------------------------------------------------------------------------------------------------
 
-describe('the Updates table', () => {
+describe.skipIf(!hasPython)('the Updates table', () => {
   it('shows every component Moonraker reports, what is out of date and what a rollback would go to', async () => {
     const p = printer();
     const { data, requests } = await dataset(p);
@@ -711,7 +714,7 @@ describe('the Updates table', () => {
 
 // --- the update actions ----------------------------------------------------------------------------------------------
 
-describe('checking for updates', () => {
+describe.skipIf(!hasPython)('checking for updates', () => {
   it('asks Moonraker to look, then reports what it found', async () => {
     const p = printer();
     const out = await act(p, 'check_updates');
@@ -764,7 +767,7 @@ describe('checking for updates', () => {
   });
 });
 
-describe('updating one component', () => {
+describe.skipIf(!hasPython)('updating one component', () => {
   it('updates one component after a verified config backup, and sends exactly one update', async () => {
     const p = printer();
     // Not a release jump: the same 0.13 line.
@@ -1107,7 +1110,7 @@ describe('updating one component', () => {
   });
 });
 
-describe('rolling one component back', () => {
+describe.skipIf(!hasPython)('rolling one component back', () => {
   it('rolls back only when Moonraker reports an earlier version', async () => {
     const none = await act(printer(), 'rollback_component', { name: 'mainsail' });
     expect(none.ok).toBe(false);
