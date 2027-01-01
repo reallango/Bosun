@@ -966,8 +966,6 @@ def files_payload():
         entry = file_entry(item)
         if entry is None:
             continue
-        # The person's own browser fetches the file from the printer: Bosun moves no file bytes (see the README).
-        entry["downloadUrl"] = url + "/server/files/gcodes/" + urllib.parse.quote(entry["path"], safe="/")
         rows.append(entry)
     rows.sort(key=lambda row: row["path"].lower())
     disk = None
@@ -977,7 +975,7 @@ def files_payload():
         disk = None
     payload = {"available": True, "notice": "", "count": len(rows), "files": rows[:MAX_FILES]}
     if len(rows) > MAX_FILES:
-        payload["files"] = rows[:MAX_FILES]
+        payload["truncated"] = 1
     # The answer has to fit the budget Bosun gave this dataset, so the last rows are dropped rather than the JSON cut.
     cap = output_cap() - 1024
     keep = payload["files"]

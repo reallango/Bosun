@@ -1849,6 +1849,102 @@ describe('the Klipper scripts are read-only', () => {
   });
 });
 
+describe.skipIf(!hasSh || !hasPython)('the Klipper files and history datasets', () => {
+  /** Run one dataset script as Bosun does: the address from the widget, the dataset's output cap in the environment. */
+  async function dataset(id: 'files' | 'history', fake: Fake, maxKb = 2048) {
+    const run = await runScript(id, { moonraker_url: fake.url }, { BOSUN_MAX_OUTPUT_BYTES: String(maxKb * 1024) });
+    expect(run.code, run.stderr).toBe(0);
+    return { data: JSON.parse(run.stdout) as Obj, stdout: run.stdout };
+  }
+
+  it('lists the files with the slicer\'s own numbers, in one metadata request for all of them', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    const { data } = await dataset('files', fake);
+    expect(data.available).toBe(true);
+    // Two requests: the whole directory with its metadata, and the disk usage. Never one request per file.
+    expect(fake.requests.map(request => new URL(request.path, 'http://127.0.0.1').pathname))
+      .toEqual(['/server/files/list', '/server/files/directory']);
+    expect(fake.requests[0].path).toContain('extended=true');
+    const files = data.files as Obj[];
+    expect(files.map(file => file.path)).toEqual(['benchy.gcode', 'parts/bracket.gcode']);
+    expect(files[0]).toMatchObject({
+      path: 'benchy.gcode', sizeBytes: 1048576, slicer: 'PrusaSlicer 2.7.1', estimatedSec: 3600, filamentLabel: '42.5 g',
+    });
+    // The printer's own address never reaches the answer: a viewer reads the list, not where the printer is.
+    expect(JSON.stringify(data)).not.toContain(fake.url.replace('http://', ''));
+    expect(files[1]).toMatchObject({ path: 'parts/bracket.gcode', estimatedSec: 900, filamentLabel: '8.0 g' });
+    expect(data).toMatchObject({ count: 2, shown: 2, diskFreeBytes: 59e9, diskUsedPct: 41 });
+  });
+
+  it('shows a subfolder as a path, and drops any name that is a path trick', async () => {
+    const fake = await startFake(world({ live: { files: [
+      fileEntry('deep/inside/a part.gcode'),
+      fileEntry('../printer.cfg'), fileEntry('/etc/passwd'), fileEntry('gcodes/../../x.gcode'),
+      fileEntry('ok.gcode'),
+    ] } }));
+    fakes.push(fake);
+    const { data } = await dataset('files', fake);
+    expect((data.files as Obj[]).map(file => file.path)).toEqual(['deep/inside/a part.gcode', 'ok.gcode']);
+    expect(data.count).toBe(2);
+  });
+
+  it('stops at 2000 files and says how many there are, in an answer that stays inside its cap', async () => {
+    const many = Array.from({ length: 2500 }, (_, i) => fileEntry(`part-${String(i).padStart(5, '0')}.gcode`, {
+      estimated_time: 1000 + i, filament_weight_total: 5.5,
+    }));
+    const fake = await startFake(world({ live: { files: many } }));
+    fakes.push(fake);
+    const { data, stdout } = await dataset('files', fake, 2048);
+    expect(data.count).toBe(2500);
+    expect(data).toMatchObject({ truncated: 1, shown: 2000 });
+    expect((data.files as Obj[]).length).toBe(2000);
+    expect(data.notice).toMatch(/2500 print files; 2000 are shown/);
+    expect(Buffer.byteLength(stdout, 'utf8')).toBeLessThanOrEqual(2048 * 1024);
+  }, 60_000);
+
+  it('says the files cannot be read when Moonraker hides them, with the printer\'s own sentence', async () => {
+    const fake = await startFake(world({ over: {
+      '/server/files/list': { status: 403 }, '/server/files/directory': { status: 403 } } }));
+    fakes.push(fake);
+    const { data } = await dataset('files', fake);
+    expect(data.available).toBe(false);
+    expect(String(data.notice)).toMatch(/403/);
+    expect(data.files).toBeUndefined();
+  });
+
+  it('lists the last twenty prints with their result, duration and filament', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    const { data } = await dataset('history', fake);
+    expect(fake.requests.map(request => new URL(request.path, 'http://127.0.0.1').pathname))
+      .toEqual(['/server/history/list']);
+    expect(fake.requests[0].path).toContain('limit=20');
+    const jobs = data.jobs as Obj[];
+    expect(jobs.map(job => job.file)).toEqual(['benchy.gcode', 'parts/bracket.gcode']);
+    expect(jobs[0]).toMatchObject({ file: 'benchy.gcode', status: 'completed', statusLabel: 'Completed',
+      durationSec: 3600, filamentLabel: '4200 mm' });
+    expect(jobs[1]).toMatchObject({ file: 'parts/bracket.gcode', status: 'cancelled' });
+    expect(data.available).toBe(true);
+  });
+
+  it('says the history cannot be read when the component is missing', async () => {
+    const fake = await startFake(world({ over: { '/server/history/list': { status: 404 } } }));
+    fakes.push(fake);
+    const { data } = await dataset('history', fake);
+    expect(data.available).toBe(false);
+    expect(data.jobs).toBeUndefined();
+    expect(String(data.notice)).toMatch(/history/i);
+  });
+
+  it('takes the printer address from the widget settings for both datasets', () => {
+    for (const id of ['files', 'history']) {
+      const datasetSpec = (raw.widgets[0].spec.datasets as Record<string, { args?: Obj }>)[id];
+      expect(datasetSpec.args, id).toEqual({ moonraker_url: 'config.moonraker_url' });
+    }
+  });
+});
+
 describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
   const manifest = validateManifest(raw);
   if (!manifest.ok) throw new Error(manifest.error);
