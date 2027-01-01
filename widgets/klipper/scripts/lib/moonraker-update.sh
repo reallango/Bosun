@@ -898,7 +898,7 @@ def backup_sentence(path):
     return "The config is backed up in %s on the printer." % path
 
 
-def read_status_or_refuse(opener, url, deadline, name):
+def read_status_or_refuse(opener, url, deadline):
     """The update status, or (None, sentence) when the printer does not report updates at all."""
     try:
         return update_status(opener, url, deadline), ""
@@ -921,7 +921,7 @@ def do_check(opener, url, params, deadline):
     refusal = printing_refusal(reader, True)
     if refusal:
         return finish(refusal, ok=False)
-    status, why = read_status_or_refuse(opener, url, deadline, wanted)
+    status, why = read_status_or_refuse(opener, url, deadline)
     if status is None:
         return finish(why, ok=False)
     if dict_of(status).get("busy") is True:
@@ -937,14 +937,16 @@ def do_check(opener, url, params, deadline):
                    timeout=SEND_WAIT)
     except SendError as err:
         return finish(UPDATE_NOTICES["refresh_refused"] % ((": " + err.message) if err.message else ""), ok=False)
-    except FetchError as err:
-        if err.kind == "budget":
-            return finish(UPDATE_NOTICES["refresh_lost"], ok=False)
+    except FetchError:
+        # The connection closed while Moonraker looked: the refresh may still be running, and reading the status is how
+        # this finds out. Nothing is sent twice.
         return finish(UPDATE_NOTICES["refresh_lost"], ok=False)
     step("Reading what Moonraker found")
-    after, why = read_status_or_refuse(opener, url, deadline, wanted)
+    after, why = read_status_or_refuse(opener, url, deadline)
     if after is None:
         return finish(why, ok=False)
+    if wanted and wanted not in version_info(after):
+        return finish(UPDATE_NOTICES["unknown"] % wanted, ok=False)
     rows = [component_row(name, version_info(after)[name]) for name in component_names(after)]
     if wanted:
         rows = [row for row in rows if row["name"] == wanted]
@@ -964,7 +966,7 @@ def do_check(opener, url, params, deadline):
 def inspect(opener, url, deadline, name, for_update):
     """The checks both actions make before anything is written: Moonraker's own status for this component, the printer
     and the free space. (component, server, reader, listing, sentence): a sentence means nothing was sent."""
-    status, why = read_status_or_refuse(opener, url, deadline, name)
+    status, why = read_status_or_refuse(opener, url, deadline)
     if status is None:
         return None, {}, None, None, why
     info = version_info(status)
