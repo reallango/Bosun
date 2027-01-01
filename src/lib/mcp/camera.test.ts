@@ -117,13 +117,36 @@ describe('the camera picture tool: what it answers', () => {
     expect(JSON.stringify(r.content)).toContain('no kept picture near');
   });
 
+  it('takes a fresh picture when the newest one is older than two minutes', async () => {
+    const { deps: d, taken } = deps({ latest: () => ({ bytes: JPEG, type: 'image/jpeg', at: NOW - OLD_PICTURE_MS - 60_000 }) as CameraPicture });
+    const r = await callCameraTool(ctx, tool, { server_id: 's1' }, d);
+    // A question about the camera now must not be answered with what it saw two minutes ago.
+    expect(taken).toHaveLength(1);
+    expect(r.structuredContent).toMatchObject({ mode: 'fresh', old: false, age_seconds: 0 });
+  });
+
   it('marks a picture older than two minutes as old, in words a model cannot miss', async () => {
-    const { deps: d } = deps({ latest: () => ({ bytes: JPEG, type: 'image/jpeg', at: NOW - OLD_PICTURE_MS - 60_000 }) as CameraPicture });
+    const { deps: d } = deps({
+      latest: () => ({ bytes: JPEG, type: 'image/jpeg', at: NOW - OLD_PICTURE_MS - 60_000 }) as CameraPicture,
+      // The host does not answer: the picture Bosun kept is the best there is, and the answer says it is old.
+      take: async () => { throw new Error('the camera did not answer'); },
+    });
     const r = await callCameraTool(ctx, tool, { server_id: 's1' }, d);
     const text = (r.content.find(c => c.type === 'text') as { text: string }).text;
     expect(text.startsWith('An OLD picture')).toBe(true);
-    expect(text).toContain('not a live view');
-    expect(r.structuredContent).toMatchObject({ old: true });
+    expect(text).toContain('could not be taken');
+    expect(text).toContain('untrusted');
+    expect(r.structuredContent).toMatchObject({ old: true, mode: 'latest' });
+  });
+
+  it('marks a kept picture as old, because it is one', async () => {
+    const older = [{ id: 'old-a', at: NOW - 3_600_000 }];
+    const { deps: d } = deps({
+      kept: () => older,
+      keptPicture: () => ({ bytes: JPEG, type: 'image/jpeg', at: older[0].at }),
+    });
+    const r = await callCameraTool(ctx, tool, { server_id: 's1', at: new Date(NOW - 3_600_000).toISOString() }, d);
+    expect(r.structuredContent).toMatchObject({ old: true, mode: 'at', age_seconds: 3600 });
   });
 
   it('refuses a picture over 1 MB with a sentence instead of attaching half of it', async () => {
