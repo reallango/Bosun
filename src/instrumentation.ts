@@ -47,6 +47,9 @@ export async function register() {
         // Schedules: the leader runs what widget packages declare (lib/schedules/engine.ts).
         const { startScheduleEngine } = await import('@/lib/schedules/engine');
         startScheduleEngine();
+        // Widget cameras: the leader records the pictures their packages' cameras send (lib/widgets/camera/engine.ts).
+        const { startCameraEngine } = await import('@/lib/widgets/camera/engine');
+        startCameraEngine();
         // Reachability gates: the leader checks the URLs they watch and stops or starts their resources (lib/reachability/engine.ts).
         const { startReachabilityEngine } = await import('@/lib/reachability/engine');
         startReachabilityEngine();

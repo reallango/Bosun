@@ -100,6 +100,32 @@ function RowIcon({ src }: { src: string }) {
   );
 }
 
+/**
+ * The URL of a row's small picture (level 36): one of the widget's `download` actions whose stream type is an image, with
+ * that action's own parameters filled from the row. Nothing else can be pointed at, so the browser only ever fetches
+ * something Bosun serves for this widget.
+ */
+function pictureUrl(serverId: string, widgetType: string, widgetId: string | undefined, action: string, params: Record<string, string>, row: Row): string {
+  const query = new URLSearchParams();
+  for (const [name, template] of Object.entries(params)) {
+    const value = fillTemplate(template, row);
+    if (value) query.set(name, value);
+  }
+  if (widgetId) query.set('widget_id', widgetId);
+  const qs = query.toString();
+  return `/api/servers/${encodeURIComponent(serverId)}/widget-streams/${encodeURIComponent(widgetType)}/${encodeURIComponent(action)}${qs ? `?${qs}` : ''}`;
+}
+
+/** A small lazy-loaded picture in a row or a column. A picture that fails to load draws nothing: no broken icon, no text. */
+function RowPicture({ src, className = 'size-8' }: { src: string; className?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" className={`${className} shrink-0 rounded object-cover`} onError={() => setFailed(true)} />
+  );
+}
+
 const MENU_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   plus: Plus, settings: Settings, 'layout-grid': LayoutGrid, list: List, package: Package, download: ICONS.download, terminal: SquareTerminal, 'refresh-cw': RefreshCw, info: Info,
 };
@@ -160,6 +186,11 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
     return typeof value === 'string' ? value : '';
   };
   const canGate = !!reachability && !!stopAction && allowed(stopAction);
+  /** A row picture goes through the same permission check as the download action it uses (level 36). */
+  const pictureActionAllowed = (id: string): boolean => {
+    const action = actions.get(id);
+    return !!action && allowed(action);
+  };
   const [toggles, setToggles] = useState<Record<string, boolean>>(() => Object.fromEntries((view.toggles ?? []).map(t => [t.key, t.default])));
   const defaultSort = useMemo<SortState | null>(() => {
     const d = view.defaultSort;
@@ -310,6 +341,9 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
             return (
             <li key={i} {...rowProps(row)} className={`flex items-center gap-2 py-1.5 ${clickable ? 'cursor-pointer hover:bg-muted' : ''}`}>
               {r.dot && <span className={`size-2 shrink-0 rounded-full ${DOT[r.dot.colors[String(getPath(row, r.dot.field) ?? '')]] || 'bg-muted-foreground'}`} aria-hidden />}
+              {r.image && pictureActionAllowed(r.image.action) && (
+                <RowPicture src={pictureUrl(serverId, widgetType, widgetId, r.image.action, r.image.params, row)} />
+              )}
               <div className="min-w-0 flex-1">
                 <div className={`flex flex-wrap gap-x-2 gap-y-0.5 ${iconSrc ? 'items-center' : 'items-baseline'}`}>
                   {iconSrc && <RowIcon key={iconSrc} src={iconSrc} />}
@@ -388,6 +422,9 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                   const content = c.format === 'badge'
                     ? (text ? <span className={`inline-block whitespace-nowrap rounded px-1 ${tone ? BADGE_TONE[tone] : 'bg-muted'}`}>{text}</span> : null)
                     : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text;
+                  const picture = c.image && pictureActionAllowed(c.image.action)
+                    ? <RowPicture src={pictureUrl(serverId, widgetType, widgetId, c.image.action, c.image.params, row)} className="size-6" />
+                    : null;
                   const toggle = ci === 0 && hasExpand
                     ? (lines.length > 0
                       ? <ExpandToggle open={isOpen} name={rowName} count={lines.length}
@@ -395,7 +432,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                       : <span className="inline-block size-5 shrink-0 align-middle" aria-hidden />)
                     : null;
                   if (toggle) return <td key={c.title} className="px-2 py-1"><div className="flex items-center gap-1">{toggle}<span className="min-w-0 flex-1 truncate">{content}</span></div></td>;
-                  return <td key={c.title} className={`px-2 py-1 ${c.format === 'badge' ? 'whitespace-nowrap' : ''}`}>{content}{ci === 0 && <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />}</td>;
+                  return <td key={c.title} className={`px-2 py-1 ${c.format === 'badge' ? 'whitespace-nowrap' : ''}`}><div className="flex items-center gap-1">{picture}<span className="min-w-0 flex-1 truncate">{content}</span></div>{ci === 0 && <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />}</td>;
                 })}
                 {(view.rowActions?.length ?? 0) > 0 && <td className="px-2 py-1 text-right" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}><div className="flex justify-end gap-0.5">{rowButtons(row, view.rowActions ?? [], size === 'lg' ? 'table' : 'all')}</div></td>}
               </tr>
@@ -573,7 +610,9 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const loadDataset = useCallback(async (dataset: string, args: Record<string, string>, opts?: { fresh?: boolean }): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args, ...(opts?.fresh ? { fresh: true } : {}) }),
+        // The instance scope: a `config.*` dataset argument reads THIS widget's settings, not the first one of its type.
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ args, widget_id: widgetId, ...(opts?.fresh ? { fresh: true } : {}) }),
       });
       const json = await readJson<{ data?: { data: unknown }; error?: { message?: string } }>(res);
       if (!res.ok || !json.data) return { ok: false, error: json.error?.message || `HTTP ${res.status}` };
@@ -581,7 +620,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-  }, [serverId, widgetType]);
+  }, [serverId, widgetType, widgetId]);
 
   if (specError) return <WidgetError error={specError} onRetry={retrySpec} serverId={serverId} />;
   if (!spec || !view) return <WidgetLoading />;

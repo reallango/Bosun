@@ -87,7 +87,7 @@ describe('reading the Unraid flash drive through a dataset', () => {
     h.permissions.add('files.boot'); h.permissions.add('files.view');
     const res = await call('list_boot');
     expect(res.status).toBe(200);
-    expect(h.loadDataset).toHaveBeenCalledWith('s1', expect.anything(), 'list_boot', { path: '/boot' }, { fresh: false });
+    expect(h.loadDataset).toHaveBeenCalledWith('s1', expect.anything(), 'list_boot', { path: '/boot' }, { fresh: false, resolved: true });
     expect(h.audits).toHaveLength(1);
     expect(h.audits[0]).toMatchObject({ status: 'success' });
     expect(h.audits[0].details).toContain('/boot');

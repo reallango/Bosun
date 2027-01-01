@@ -36,6 +36,9 @@ export const WIDGET_ROUTE_COVERAGE = [
   'POST servers/[serverId]/widget-datasets/[widgetType]/[datasetId]',
   'POST servers/[serverId]/widget-datasets/[widgetType]/stored',
   'POST servers/[serverId]/widget-actions/[widgetType]/[actionId]',
+  'GET servers/[serverId]/widget-camera/[widgetType]/latest',
+  'GET servers/[serverId]/widget-camera/[widgetType]/history',
+  'GET servers/[serverId]/widget-camera/[widgetType]/history/[id]',
 ];
 
 /**
@@ -45,6 +48,8 @@ export const WIDGET_ROUTE_COVERAGE = [
 export const API_ONLY_ROUTE_COVERAGE = [
   'GET servers/[serverId]/widget-streams/[widgetType]/[actionId]',
   'PUT servers/[serverId]/widget-streams/[widgetType]/[actionId]',
+  // A live view is an endless stream of pictures that only a browser can show; the camera picture tool is the MCP side.
+  'GET servers/[serverId]/widget-camera/[widgetType]/live',
 ];
 
 export function allowList(): AllowEntry[] {

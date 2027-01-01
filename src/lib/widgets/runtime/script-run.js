@@ -156,6 +156,19 @@ const JOB_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 const pidPathSh = (jobId) => `d=$HOME; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/tmp; p="$d/.bosun-job-${jobId}.pid"`;
 
 /**
+ * POSIX shell text that stops a process and everything it started: the script first, then every descendant (top down: a
+ * script whose child ends before it does would go on to its next line and start something nobody knows about), and after two seconds whatever is left is killed outright. `pgrep` is used when the host has it, `ps` otherwise (a
+ * minimal BusyBox image may have neither `pgrep` nor `ps -eo`; then nothing is found and the plain `kill` of the script
+ * itself still runs, which is what the launcher did before).
+ */
+const KILL_TREE_SH = 'kids() { if command -v pgrep >/dev/null 2>&1; then pgrep -P "$1" 2>/dev/null; else ps -eo pid=,ppid= 2>/dev/null | while read bt_p bt_c; do [ "$bt_c" = "$1" ] && echo "$bt_p"; done; fi; }; '
+  // The recursive call runs in a subshell: a POSIX shell has no local variables, so without it the inner loop would
+  // overwrite the outer loop's `bt_k` and stop the walk after the first level.
+  + 'bt_list() { for bt_k in $(kids "$1"); do echo "$bt_k"; ( bt_list "$bt_k" ); done; }; '
+  + 'bt_alive() { for bt_a in $1; do kill -0 "$bt_a" 2>/dev/null && return 0; done; return 1; }; '
+  + 'ktree() { bt_t=$1; bt_ks=$(bt_list "$bt_t"); kill -TERM "$bt_t" 2>/dev/null; for bt_c in $bt_ks; do kill -TERM "$bt_c" 2>/dev/null; done; if bt_alive "$bt_ks $bt_t"; then sleep 2; for bt_c in $bt_t $bt_ks; do kill -KILL "$bt_c" 2>/dev/null; done; fi; }';
+
+/**
  * The command (and stdin) that runs `scriptText` on a host. `params` holds validated values as strings.
  * On Windows `command` is the PowerShell text to run (runOnServerId and execScript send it on stdin).
  */
@@ -286,6 +299,11 @@ const STREAM_PS_COMMAND = powershellEncodedCommand(STREAM_PS_BOOTSTRAP);
  * PowerShell: the command is the constant bootstrap (see `STREAM_PS_BOOTSTRAP`) and `stdinPrefix` carries
  * `<length>\n<composed script>`; the caller writes the prefix and then the upload body (or ends stdin for a download).
  * The prelude writes the pid file and, for an upload, exports the declared size as `$env:BOSUN_STREAM_SIZE`.
+ *
+ * `stopWhenInputEnds` (a long-running script whose output is the point, such as a camera) makes the launcher end the
+ * script as soon as its input ends: Bosun holds the channel's input open and writes nothing, so the end of input is
+ * exactly the channel closing, which also happens when Bosun itself dies. PowerShell needs no such loop: the script runs
+ * in the session, and the session ends with the channel.
  */
 function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
   const { getAdapter } = require('../../os/registry');
@@ -320,7 +338,18 @@ function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
     sizeEnv = `BOSUN_STREAM_SIZE=${quoteSh(size)}`;
   }
   const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, `BOSUN_JOB_ID=${quoteSh(jobId)}`, ...(sizeEnv ? [sizeEnv] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
-  const runner = `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
+  // A long-running script (a camera) whose output is the point: the script runs with its input on /dev/null, and the
+  // launcher ends the moment the script does. Everything the script started is stopped when the channel closes (which is
+  // also what happens when Bosun itself dies): a watcher reads the real input on a duplicated descriptor — a POSIX shell
+  // gives a background command /dev/null as input, so it cannot read the channel from fd 0.
+  const stopWithInput = `${KILL_TREE_SH}; exec 3<&0; sh -c "$1" </dev/null & c=$!; `
+    + `( while IFS= read -r _ <&3; do :; done; : > "$p.eof"; ktree "$c" ) & w=$!; `
+    // The script ending on its own ends the launcher at once, with the script's own exit code; the watcher is told first,
+    // so a tree that is still being stopped after the end of input is finished before the launcher goes away.
+    + `wait "$c"; rc=$?; if [ -f "$p.eof" ]; then wait "$w" 2>/dev/null; else kill -TERM "$w" 2>/dev/null; fi; rm -f "$p.eof" "$p"; exit $rc`;
+  const runner = opts.stopWhenInputEnds
+    ? `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p" "$p.eof"' EXIT HUP INT TERM; ${stopWithInput}`
+    : `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
   return { command: `${env} sh -c ${quoteSh(runner)} bosun ${quoteSh(scriptText)}` };
 }
 

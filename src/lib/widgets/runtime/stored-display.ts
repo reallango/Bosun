@@ -9,11 +9,15 @@ export interface StoredEntry {
   alias: string;
   dataset: string;
   args: Record<string, unknown>;
+  /** The widget instance whose stored settings fill the arguments the entry leaves out (level 36). */
+  widget_id?: string;
 }
 
 /** The datasets a screen loads, with the arguments its context gives each one. */
-export function storedEntries(screen: ScreenSpec, context: ViewContext): StoredEntry[] {
-  return Object.entries(screen.load).map(([alias, l]) => ({ alias, dataset: l.dataset, args: screenArgs(l.args, context) }));
+export function storedEntries(screen: ScreenSpec, context: ViewContext, widgetId?: string): StoredEntry[] {
+  return Object.entries(screen.load).map(([alias, l]) => ({
+    alias, dataset: l.dataset, args: screenArgs(l.args, context), ...(widgetId ? { widget_id: widgetId } : {}),
+  }));
 }
 
 /** One stored dataset as the batch route (or the single GET) returns it. */

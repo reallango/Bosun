@@ -34,6 +34,7 @@ import { CredentialsBlock } from './CredentialsBlock';
 import { GatesBlock } from './GatesBlock';
 import { TerminalBlock } from './TerminalBlock';
 import { FilesBlock } from './FilesBlock';
+import { CameraBlock } from './CameraBlock';
 import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 import {
   buttonClass, DIALOG_CONTENT, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_TITLE, DIALOG_WIDTH, FILL_CARD, FILL_CARD_COMPACT, FILL_GAUGE_CARD,
@@ -200,6 +201,9 @@ function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext
     case 'credentials': return <CredentialsBlock block={block} ui={ui} />;
     case 'terminal': return <TerminalBlock block={block} ctx={ctx} ui={ui} />;
     case 'files': return <FilesBlock block={block} ctx={ctx} ui={ui} />;
+    case 'camera': return ui.serverId && ui.widgetType
+      ? <CameraBlock block={block} serverId={ui.serverId} widgetType={ui.widgetType} widgetId={ui.widgetId} />
+      : null;
     case 'gates': return ui.serverId && ui.widgetType
       ? <GatesBlock serverId={ui.serverId} widgetType={ui.widgetType} reachability={ui.reachability} empty={block.empty} />
       : null;

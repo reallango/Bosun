@@ -320,6 +320,15 @@ that the plugin file names the version you confirmed. It writes the release to t
 flash drive, keeps the previous one in `/boot/previous`, and asks you to restart
 afterwards; it never stops the array, restarts the server or rolls back by itself.
 
+Package widgets may offer a camera (widget API level 36; see
+[docs/create-your-own-widget.md](docs/create-your-own-widget.md), "Camera"). Bosun shows it
+live, records it while the package's own condition holds, keeps the newest picture plus one
+every few minutes, and serves the newest one to an AI agent through the MCP tool
+`<widget>__camera_picture`. The pictures are files under `<data volume>/bosun/camera` (mode
+0600 in a 0700 folder, cleaned up by age and size, oldest first, and not at all below 1 GB or
+5% free disk), so they are **not** part of a database export: only the leader node records and
+keeps them, and a copy of the data volume carries them.
+
 ## Clustering
 
 Bosun can run as several nodes that share one replicated database (rqlite/Raft).

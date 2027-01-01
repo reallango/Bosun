@@ -21,7 +21,7 @@ type Datasets = Record<string, unknown>;
  * loaded live (POST /api/servers/:id/widget-datasets/:type/:dataset), each with the arguments its `load` entry takes
  * from the screen's context. `reload` loads them again (after something was changed).
  */
-export function useScreenDatasets(serverId: string, widgetType: string, screen: ScreenSpec | null, context: ViewContext, canLoad?: (dataset: string) => boolean) {
+export function useScreenDatasets(serverId: string, widgetType: string, screen: ScreenSpec | null, context: ViewContext, canLoad?: (dataset: string) => boolean, widgetId?: string) {
   const [datasets, setDatasets] = useState<Datasets>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
@@ -33,7 +33,9 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
   // A list another table joins (a slow registry check) must not hold back the screen's first paint: its table shows
   // its own rows with a "Checking…" placeholder until it arrives.
   const deferred = useMemo(() => joinedAliases(screen?.blocks ?? []), [screen]);
-  const key = JSON.stringify(Object.entries(screen?.load ?? {}).map(([alias, l]) => [alias, l.dataset, screenArgs(l.args, context)]));
+  // The widget instance is part of the key: two widgets of one type on one server may fill the same dataset's `config.*`
+  // arguments from different settings, so switching between them must load again.
+  const key = JSON.stringify([widgetId ?? null, Object.entries(screen?.load ?? {}).map(([alias, l]) => [alias, l.dataset, screenArgs(l.args, context)])]);
   // Only the newest load may write state. A reload can start while another runs (the widget's data arriving changes
   // `key`); the older one must not turn the frame's spinner off or show its stale rows.
   const run = useRef(0);
@@ -64,12 +66,13 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
     const base = `/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/`;
     const fetchOne = async (dataset: string, args: Record<string, unknown>) => {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args, ...(widgetId ? { widget_id: widgetId } : {}) }),
       });
       return { res, json: await readJson<{ data?: { data: unknown }; error?: { message?: string; code?: string } }>(res) };
     };
     const fetchStored = async (dataset: string, args: Record<string, unknown>) => {
-      const res = await fetchWithAuth(`${base}${encodeURIComponent(dataset)}?args=${encodeURIComponent(JSON.stringify(args))}`);
+      const scope = widgetId ? `&widget_id=${encodeURIComponent(widgetId)}` : '';
+      const res = await fetchWithAuth(`${base}${encodeURIComponent(dataset)}?args=${encodeURIComponent(JSON.stringify(args))}${scope}`);
       return { res, json: await readJson<{ data?: { data: unknown; collectedAt?: string } }>(res) };
     };
     if (!reveal) {
@@ -83,7 +86,7 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
       try {
         const res = await fetchWithAuth(`${base}stored`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ entries: storedEntries(screen, context) }),
+          body: JSON.stringify({ entries: storedEntries(screen, context, widgetId) }),
         });
         if (res.ok) {
           const json = await readJson<{ data?: { datasets?: Record<string, StoredPayload> } }>(res);
@@ -123,7 +126,7 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
     setLoading(false);
     setLoadedAt(Date.now());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverId, widgetType, screen, key, reveal]);
+  }, [serverId, widgetType, screen, key, reveal, widgetId]);
 
   useEffect(() => { void load(); }, [load]);
   const sealed = useMemo(() => JSON.stringify(datasets).includes('bosun-sealed:'), [datasets]);
@@ -162,7 +165,7 @@ interface Props {
 
 /** The body of a screen: its datasets, then its blocks. Shared by the pop-up and the full page. */
 export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, reloadToken, hideReload, onStatus }: Props) {
-  const { datasets, errors, loading, loadedAt, reload, reveal, setReveal, sealed, revealDenied, loadedRevealed } = useScreenDatasets(serverId, widgetType, screen, context, ui.canLoadDataset);
+  const { datasets, errors, loading, loadedAt, reload, reveal, setReveal, sealed, revealDenied, loadedRevealed } = useScreenDatasets(serverId, widgetType, screen, context, ui.canLoadDataset, ui.widgetId);
   useEffect(() => { if (reloadToken) void reload(); }, [reloadToken, reload]);
   useEffect(() => { onStatus?.({ loadedAt, loading }); }, [loadedAt, loading, onStatus]);
   const datasetState = useMemo(() => {
@@ -188,7 +191,8 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
   const loadDataset = useCallback(async (dataset: string, args: Record<string, string>, opts?: { fresh?: boolean }): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args, ...(opts?.fresh ? { fresh: true } : {}) }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ args, ...(ui.widgetId ? { widget_id: ui.widgetId } : {}), ...(opts?.fresh ? { fresh: true } : {}) }),
       });
       const json = await readJson<{ data?: { data: unknown }; error?: { message?: string } }>(res);
       if (!res.ok || !json.data) return { ok: false, error: json.error?.message || `HTTP ${res.status}` };
@@ -196,7 +200,7 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-  }, [serverId, widgetType]);
+  }, [serverId, widgetType, ui.widgetId]);
   const credentialsBase = `/api/widgets/${encodeURIComponent(widgetType)}/credentials`;
   const loadCredentialKind = useCallback(async (kind: string): Promise<CredentialResult<CredentialKindView>> => {
     try {

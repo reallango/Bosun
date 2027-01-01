@@ -289,6 +289,62 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
         ...(dataPerm ? { 'x-bosun-permission': dataPerm } : {}),
       },
     };
+    // Level 36: the package's camera. Live view, the newest picture and the kept history.
+    if (w.spec.camera) {
+      const camera = w.spec.camera;
+      const permission = w.permissionLabels[camera.permission] ?? CATALOG.find(d => d.id === camera.permission)?.label ?? camera.permission;
+      const widgetIdParam = { name: 'widget_id', in: 'query', required: false, schema: { type: 'string' }, description: 'The widget instance whose settings the camera uses (the first one of that type on the server when left out)' };
+      const base = `/api/servers/{serverId}/widget-camera/${w.type}`;
+      paths[`${base}/live`] = {
+        get: {
+          operationId: `widgetCameraLive_${w.type}`, summary: `Live view of the ${w.displayName} camera`, tags: [tag],
+          description: `Relays the host's pictures as multipart/x-mixed-replace, at most two a second, until the connection ends (15 minutes; reconnect while the page is visible). Everyone watching the same camera on one node shares one host process, which stops ten seconds after the last viewer left. A viewer that cannot keep up skips frames. Needs the "${permission}" permission on that server, checked again every minute. One audit entry per viewing session, never per frame. API only (no MCP tool): a live stream is for a browser; use the camera picture tool for one picture.`,
+          parameters: [serverIdParam, widgetIdParam],
+          responses: {
+            '200': { description: 'multipart/x-mixed-replace; one part per picture with its own Content-Type and Content-Length', content: { 'multipart/x-mixed-replace': { schema: { type: 'string', format: 'binary' } } } },
+            '409': { description: 'The widget\'s camera is switched off, or the package has no script for this host' },
+            '429': { description: 'Eight people are already watching this camera on this node (TOO_MANY_VIEWERS)' },
+            ...errorResponses,
+          },
+          'x-bosun-permission': camera.permission,
+        },
+      };
+      paths[`${base}/latest`] = {
+        get: {
+          operationId: `widgetCameraLatest_${w.type}`, summary: `Newest picture of the ${w.displayName} camera`, tags: [tag],
+          description: `The newest kept or recorded picture, taken now when this node has none. Needs the "${permission}" permission on that server, checked on every request. Only the cluster leader keeps pictures: another node takes a fresh one and says with X-Bosun-Camera-History: another-node that the kept history is on the leader. The type comes from the picture's own bytes; the audit log records the time, never the content.`,
+          parameters: [serverIdParam, widgetIdParam, { name: 'fresh', in: 'query', required: false, schema: { type: 'string', enum: ['1'] }, description: 'Take a new picture now (rate limited) instead of using the newest one' }],
+          responses: {
+            '200': { description: 'The picture bytes, with X-Bosun-Camera-At (epoch ms), X-Bosun-Camera-Age (seconds), X-Bosun-Camera-History (here|another-node) and Cache-Control: private, no-store', content: { 'image/jpeg': { schema: { type: 'string', format: 'binary' } }, 'image/png': { schema: { type: 'string', format: 'binary' } }, 'image/webp': { schema: { type: 'string', format: 'binary' } } } },
+            '404': { description: 'No picture yet (NO_PICTURE), or the widget is not on this server' },
+            '409': { description: 'The widget\'s camera is switched off, or the package has no script for this host' },
+            '429': { description: 'Too many fresh pictures at once (RATE_LIMITED)' },
+            '504': { description: 'The camera did not send a picture in time (CAMERA_TIMEOUT)' },
+            ...errorResponses,
+          },
+          'x-bosun-permission': camera.permission,
+        },
+      };
+      paths[`${base}/history`] = {
+        get: {
+          operationId: `widgetCameraHistory_${w.type}`, summary: `Kept pictures of the ${w.displayName} camera`, tags: [tag],
+          description: `Times and ids of the kept pictures (oldest first), how often one is kept, how long they are kept and why history stopped when the disk is nearly full. Needs the "${permission}" permission on that server. The pictures themselves are /history/{id}. onThisNode says whether this node is the one recording: a follower has no history of its own.`,
+          parameters: [serverIdParam, widgetIdParam],
+          responses: { '200': { description: 'pictures: [{ id, at, size, type }], onThisNode, problem, keepEverySec, keepDays' }, ...errorResponses },
+          'x-bosun-permission': camera.permission,
+        },
+      };
+      paths[`${base}/history/{id}`] = {
+        get: {
+          operationId: `widgetCameraHistoryPicture_${w.type}`, summary: `One kept picture of the ${w.displayName} camera`, tags: [tag],
+          description: `One kept picture by id. The id must be a Bosun-made id (a time and random hex): anything else is a 404 before the file system is touched, so no caller can read another camera's pictures or walk out of the folder. Needs the "${permission}" permission on that server.`,
+          parameters: [serverIdParam, { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Picture id from /history' }, widgetIdParam],
+          responses: { '200': { description: 'The picture bytes (image/jpeg, image/png or image/webp), with X-Bosun-Camera-At and Cache-Control: private, no-store', content: { 'image/jpeg': { schema: { type: 'string', format: 'binary' } } } }, '404': { description: 'No such kept picture on this node' }, ...errorResponses },
+          'x-bosun-permission': camera.permission,
+        },
+      };
+    }
+
     for (const a of w.spec.actions) {
       if (a.kind === 'screen') continue;   // opens a screen in the web UI; nothing to call
       if (a.kind === 'download' || a.kind === 'upload') {

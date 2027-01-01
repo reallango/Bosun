@@ -405,6 +405,13 @@ export type Block = (
   /** The container gates of the screen's server and widget type. The widget must declare `reachability`. */
   | { type: 'gates'; empty?: string; when?: Cond }
   /**
+   * Level 36: the widget's camera. `live` shows the stream (as an `img` fed by `/widget-camera/<type>/live`), `latest`
+   * the newest kept or recorded picture (refreshed every few seconds). `history` adds a strip of the kept pictures with
+   * their times. The camera itself (its script, permission and recording) is the widget's `camera` declaration; the
+   * block only says how to show it, and Bosun needs nobody's help to know what a camera is.
+   */
+  | { type: 'camera'; mode: 'live' | 'latest'; history: boolean; when?: Cond }
+  /**
    * Level 18: an interactive shell view. The `action` is a terminal action of this widget (its command, target field and
    * `refPattern` are reused, and the server signs the command exactly as it does for the action's own button); the rows
    * of `path` (default: the widget's data) that match `only` become the choices of its drop-down. A live shell is kept
@@ -1539,6 +1546,18 @@ export function validateLayout(
           if (v.value.type === 'layout') return fail(`${w}: a view block cannot hold another layout`);
           if (b.path !== undefined && (typeof b.path !== 'string' || !FIELD_RE.test(b.path))) return fail(`${w}: "path" must be a dotted path into the widget's data`);
           out.push({ type: 'view', view: v.value, ...(typeof b.path === 'string' ? { path: b.path } : {}), ...base });
+          break;
+        }
+        case 'camera': {
+          const mode = b.mode === undefined ? 'live' : b.mode;
+          if (mode !== 'live' && mode !== 'latest') return fail(`${w}: "mode" must be "live" or "latest"`);
+          if (b.history !== undefined && typeof b.history !== 'boolean') return fail(`${w}: "history" must be true or false`);
+          for (const key of Object.keys(b)) {
+            if (!['type', 'mode', 'history', 'when', 'hideBelow', 'hideBelowHeight', 'showBelowHeight'].includes(key)) {
+              return fail(`${w}: "${key}" is not a camera block key (mode, history, when, hideBelow, hideBelowHeight, showBelowHeight)`);
+            }
+          }
+          out.push({ type: 'camera', mode, history: b.history === true, ...base });
           break;
         }
         case 'gates': {

@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 
 const h = vi.hoisted(() => ({
   readStoredDatasets: vi.fn<(keys: string[]) => Promise<Map<string, { data: unknown; collectedAt: string }>>>(async () => new Map()),
+  resolveDatasetArgs: vi.fn(async (_serverId: string, _loaded: unknown, _datasetId: string, args: unknown) => args),
   view: 'limited' as 'limited' | 'all' | null,
   permitted: true,
   stored: {
@@ -36,6 +37,8 @@ vi.mock('@/lib/widgets/runtime/execute', () => ({
     status: number; code: string;
     constructor(message: string, status = 400, code = 'RUNTIME_ERROR') { super(message); this.status = status; this.code = code; }
   },
+  // The same resolution the live load runs: here it only has to hand the arguments back, and be observable.
+  resolveDatasetArgs: h.resolveDatasetArgs,
 }));
 vi.mock('@/lib/widgets/runtime/script-run', () => ({ validateParamValues: (_params: unknown, args: unknown) => args }));
 vi.mock('@/lib/widgets/runtime/resource-check', () => ({
@@ -107,6 +110,17 @@ describe('POST /widget-datasets/:type/stored', () => {
     const body = await res.json();
     expect(body.data.datasets).toEqual({});
     expect(body.data.errors.c).toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('resolves an entry for the widget instance the screen was opened from', async () => {
+    h.resolveDatasetArgs.mockClear();
+    await POST(request([{ alias: 'c', dataset: 'containers', args: {}, widget_id: 'w2' }]), params);
+    expect(h.resolveDatasetArgs).toHaveBeenCalledWith('s1', expect.anything(), 'containers', {}, { instanceId: 'w2' });
+  });
+
+  it('refuses an entry whose widget_id is not a string', async () => {
+    const res = await POST(request([{ alias: 'c', dataset: 'containers', args: {}, widget_id: 7 }]), params);
+    expect(res.status).toBe(400);
   });
 
   it('does not serve a stored copy when the caller asks to reveal secrets', async () => {

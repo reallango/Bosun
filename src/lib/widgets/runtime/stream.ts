@@ -10,7 +10,8 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { findAdapter } from '@/lib/os/registry';
 import { platformOrDefault, type PlatformId } from '@/lib/os/platforms';
 import { buildStreamInvocation, validateParamValues } from './script-run';
-import { loadScriptText, type LoadedSpec } from './execute';
+import { configValue } from '@/lib/collect/package-state';
+import { loadInstance, loadScriptText, type LoadedSpec } from './execute';
 import type { ActionSpec } from './spec';
 
 export class StreamError extends Error {
@@ -65,7 +66,7 @@ export function nameHint(values: Record<string, string>): string {
  */
 export async function prepareStreamAction(
   serverId: string, loaded: LoadedSpec, action: ActionSpec, rawParams: unknown,
-  opts: { declaredSize?: number | null } = {},
+  opts: { declaredSize?: number | null; instanceId?: string | null } = {},
 ): Promise<PreparedStream> {
   if (action.kind !== 'download' && action.kind !== 'upload') {
     throw new StreamError('This action does not stream bytes', 400, 'NOT_STREAM');
@@ -94,6 +95,18 @@ export async function prepareStreamAction(
   const scriptArgs = Object.fromEntries(
     Object.keys(script.params).filter(n => n in actionValues).map(n => [n, actionValues[n]]),
   );
+  // Level 36: values from the settings of the widget the request names. Without that name Bosun would have to guess which
+  // of two widgets is meant, and a file would go to the wrong device, so it refuses. An unset setting takes the script's
+  // default; an invalid one is refused below, never replaced.
+  if (spec.args) {
+    const instance = await loadInstance(serverId, loaded.type, opts.instanceId);
+    if (!instance) throw new StreamError('Name the widget this file belongs to (widget_id)', 400, 'WIDGET_REQUIRED');
+    for (const [name, path] of Object.entries(spec.args)) {
+      const value = configValue(instance.config, path);
+      if (value === undefined || value === null || value === '') continue;
+      scriptArgs[name] = typeof value === 'string' ? value : String(value);
+    }
+  }
   let values: Record<string, string>;
   try {
     values = validateParamValues(script.params, scriptArgs, platform);
