@@ -5073,16 +5073,16 @@
             "params": {
               "instance": {
                 "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
-                "maxLength": 64
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
               },
               "dry_run": {
                 "type": "string",
+                "maxLength": 20,
                 "values": [
                   "true",
                   "false"
                 ],
-                "maxLength": 20,
                 "default": "false"
               }
             }
@@ -17958,6 +17958,20 @@
               "hideBelowHeight": "md"
             },
             {
+              "type": "buttons",
+              "actions": [
+                "pause",
+                "resume",
+                "cancel",
+                "files_open"
+              ],
+              "when": {
+                "field": "config.look",
+                "equals": "print"
+              },
+              "hideBelowHeight": "md"
+            },
+            {
               "type": "info",
               "items": [
                 {
@@ -18039,20 +18053,6 @@
                 "field": "config.look",
                 "equals": "print"
               }
-            },
-            {
-              "type": "buttons",
-              "actions": [
-                "pause",
-                "resume",
-                "cancel",
-                "files_open"
-              ],
-              "when": {
-                "field": "config.look",
-                "equals": "print"
-              },
-              "hideBelowHeight": "md"
             },
             {
               "type": "view",
@@ -18344,7 +18344,8 @@
                   "in": [
                     "standby",
                     "complete",
-                    "cancelled"
+                    "cancelled",
+                    "error"
                   ]
                 }
               ]
@@ -18370,7 +18371,7 @@
           {
             "id": "start",
             "label": "Print this file",
-            "description": "Start printing one file already on the printer. Bosun checks on the printer that the file exists, that Klipper is ready, that nothing is printing or paused and that no enabled filament sensor reports no filament, then sends Moonraker's print start and waits for Klipper to report the print.",
+            "description": "Start printing one file already on the printer. Bosun checks that the file exists, that Klipper is ready, that nothing is printing or paused and that no filament sensor reports no filament, then starts it and waits for Klipper to report the print. A failed print can be replaced too.",
             "icon": "play",
             "permission": "klipper.start",
             "kind": "script",
@@ -18382,7 +18383,7 @@
                 "maxLength": 200,
                 "pattern": "^[^\\u0000-\\u001f\\u007f]{1,200}$",
                 "from": "path",
-                "description": "The print file's path exactly as Moonraker lists it under gcodes, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
               }
             },
             "timeoutSec": 30,
@@ -18406,7 +18407,8 @@
                   "in": [
                     "standby",
                     "complete",
-                    "cancelled"
+                    "cancelled",
+                    "error"
                   ]
                 }
               ]
@@ -18422,7 +18424,7 @@
           {
             "id": "pause",
             "label": "Pause",
-            "description": "Pause the running print. Refused unless Klipper reports the print as printing; Bosun then waits for Klipper to report it paused.",
+            "description": "Pause the running print. Refused unless Klipper reports the print as printing; Bosun waits for Klipper to report it paused. While Klipper waits on a heater the pause runs when that step ends, and Bosun says so.",
             "icon": "pause",
             "permission": "klipper.pause",
             "kind": "script",
@@ -18504,7 +18506,7 @@
           {
             "id": "cancel",
             "label": "Cancel",
-            "description": "Cancel the print that is running or paused. Refused when nothing is printing, and the print cannot be resumed after it.",
+            "description": "Cancel the print that is running or paused. Refused when nothing is printing, and the print cannot be resumed after it. While Klipper waits on a heater the cancel runs when that step ends, and Bosun says so.",
             "icon": "square",
             "permission": "klipper.cancel",
             "kind": "script",
@@ -18646,7 +18648,7 @@
           {
             "id": "set_temperature",
             "label": "Set a temperature",
-            "description": "Set one heater's target. The heater must be one this printer reports; the target is refused above that heater's own max_temp and, during a print, below its current target. 0 turns it off.",
+            "description": "Set one heater's target: a nozzle (extruder, extruder1 ...), the bed (heater_bed) or a heater_generic the printer reports. Refused above that heater's max_temp, while the print is heating up, and during a print when the target is lower. 0 turns it off.",
             "icon": "settings",
             "permission": "klipper.temperature",
             "kind": "script",
@@ -18689,7 +18691,7 @@
           {
             "id": "preheat",
             "label": "Preheat",
-            "description": "Preheat the first nozzle and the bed to one of this widget's presets (PLA, PETG, ABS, TPU; the targets are settings of the widget), each checked against that heater's max_temp.",
+            "description": "Heat the first nozzle and the bed to one of this widget's presets (PLA, PETG, ABS, TPU by default). The targets come from the widget's settings, never from the caller, and each is checked against that heater's max_temp.",
             "icon": "play",
             "permission": "klipper.temperature",
             "kind": "script",
@@ -18791,7 +18793,7 @@
                 "maxLength": 200,
                 "pattern": "^[^\\u0000-\\u001f\\u007f]{1,200}$",
                 "from": "path",
-                "description": "The print file's path exactly as Moonraker lists it under gcodes, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
+                "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
               }
             },
             "timeoutSec": 30,
@@ -19310,7 +19312,7 @@
           "files": {
             "kind": "page",
             "title": "Print files",
-            "description": "The files on the printer's gcodes disk, with the slicer's estimate, the filament, the layer height and when each one was printed.",
+            "description": "The files on the printer's gcodes disk, subfolders included, with the slicer's estimate, the filament, the layer height and when each one was printed.",
             "size": "lg",
             "load": {
               "files": {
@@ -19342,16 +19344,16 @@
                 "items": [
                   {
                     "label": "Files",
-                    "value": "{count}"
+                    "value": "{datasets.files.count}"
                   },
                   {
                     "label": "Free on the G-code disk",
-                    "value": "{diskFreeBytes}",
+                    "value": "{datasets.files.diskFreeBytes}",
                     "format": "bytes"
                   },
                   {
                     "label": "Disk used",
-                    "value": "{diskUsedPct}",
+                    "value": "{datasets.files.diskUsedPct}",
                     "format": "percent"
                   }
                 ]
@@ -19388,15 +19390,15 @@
                     },
                     {
                       "title": "Changed",
-                      "value": "{modifiedMs}",
+                      "value": "{modified}",
                       "format": "ago",
                       "hideBelow": "sm",
                       "sort": "modifiedMs"
                     },
                     {
                       "title": "Print time",
-                      "value": "{estimatedSec}",
-                      "format": "duration",
+                      "value": "{estimatedLabel}",
+                      "format": "text",
                       "hideBelow": "md",
                       "sort": "estimatedSec"
                     },
@@ -19420,7 +19422,7 @@
                     },
                     {
                       "title": "Last printed",
-                      "value": "{lastPrintedMs}",
+                      "value": "{lastPrinted}",
                       "format": "ago",
                       "hideBelow": "lg",
                       "sort": "lastPrintedMs"
@@ -19434,15 +19436,97 @@
                     "delete_file"
                   ],
                   "defaultSort": {
-                    "column": "Name",
-                    "dir": "asc"
+                    "column": "Changed",
+                    "dir": "desc"
                   }
                 },
-                "path": "datasets.files.files"
+                "path": "datasets.files.files",
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
               },
               {
-                "type": "text",
-                "text": "Bosun moves no print file: a download or an upload action needs the printer's address before the first byte, and a package cannot read a widget setting during a file transfer, so neither is offered here. Upload and download from the printer's own web interface (Mainsail or Fluidd); deleting a file here removes it from the printer's disk."
+                "type": "view",
+                "view": {
+                  "type": "table",
+                  "empty": "This printer has no print file.",
+                  "summary": [
+                    {
+                      "label": "files"
+                    }
+                  ],
+                  "filter": {
+                    "fields": [
+                      "path",
+                      "slicer"
+                    ],
+                    "placeholder": "Filter files"
+                  },
+                  "columns": [
+                    {
+                      "title": "Name",
+                      "value": "{path}",
+                      "format": "text",
+                      "sort": "path"
+                    },
+                    {
+                      "title": "Size",
+                      "value": "{sizeBytes}",
+                      "format": "bytes",
+                      "sort": "sizeBytes"
+                    },
+                    {
+                      "title": "Changed",
+                      "value": "{modified}",
+                      "format": "ago",
+                      "hideBelow": "sm",
+                      "sort": "modifiedMs"
+                    },
+                    {
+                      "title": "Print time",
+                      "value": "{estimatedLabel}",
+                      "format": "text",
+                      "hideBelow": "md",
+                      "sort": "estimatedSec"
+                    },
+                    {
+                      "title": "Filament",
+                      "value": "{filamentLabel}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    },
+                    {
+                      "title": "Slicer",
+                      "value": "{slicer}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Layer",
+                      "value": "{layerLabel}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Last printed",
+                      "value": "{lastPrinted}",
+                      "format": "ago",
+                      "hideBelow": "lg",
+                      "sort": "lastPrintedMs"
+                    }
+                  ],
+                  "rowActions": [],
+                  "defaultSort": {
+                    "column": "Changed",
+                    "dir": "desc"
+                  }
+                },
+                "path": "datasets.files.files",
+                "when": {
+                  "field": "config.control",
+                  "notEquals": "control"
+                }
               }
             ],
             "keepOpenAfterSubmit": false
@@ -19450,7 +19534,7 @@
           "control": {
             "kind": "page",
             "title": "Control {config.title}",
-            "description": "The state of the printer, its temperatures, pause and resume, cancel, the emergency stop and its print history.",
+            "description": "The state of the printer, its temperatures, pause and resume, cancel, the emergency stop and its recent print history.",
             "size": "lg",
             "load": {
               "summary": {
@@ -19494,68 +19578,64 @@
                 "type": "stat",
                 "items": [
                   {
-                    "label": "{datasets.summary.stateLabel}",
+                    "label": "State",
+                    "value": "{datasets.summary.stateLabel}",
+                    "sub": "Klipper {datasets.summary.klipperState}"
+                  },
+                  {
+                    "label": "Progress",
                     "value": "{datasets.summary.progressPct}",
-                    "sub": "{datasets.summary.remainingLabel}",
                     "bar": "{datasets.summary.progressPct}",
                     "unit": "%",
                     "decimals": 0,
                     "when": {
-                      "all": [
-                        {
-                          "field": "datasets.summary.progressPct",
-                          "exists": true
-                        }
-                      ]
-                    },
-                    "alternatives": [
-                      {
-                        "label": "State",
-                        "value": "{datasets.summary.stateLabel}"
-                      }
-                    ]
-                  }
-                ]
-              },
-              {
-                "type": "info",
-                "items": [
-                  {
-                    "label": "File",
-                    "value": "{filename}",
-                    "when": {
-                      "field": "filename",
+                      "field": "datasets.summary.progressPct",
                       "exists": true
                     }
                   },
                   {
                     "label": "Left",
-                    "value": "{remainingLabel}",
+                    "value": "{datasets.summary.remainingLabel}",
                     "when": {
-                      "field": "remainingLabel",
-                      "exists": true
-                    }
-                  },
-                  {
-                    "label": "Elapsed",
-                    "value": "{elapsedSec}",
-                    "format": "duration",
-                    "when": {
-                      "field": "elapsedSec",
+                      "field": "datasets.summary.remainingLabel",
                       "exists": true
                     }
                   },
                   {
                     "label": "Layer",
-                    "value": "{layer} / {layers}",
+                    "value": "{datasets.summary.layer} / {datasets.summary.layers}",
                     "when": {
-                      "field": "layer",
+                      "all": [
+                        {
+                          "field": "datasets.summary.layer",
+                          "exists": true
+                        },
+                        {
+                          "field": "datasets.summary.layers",
+                          "exists": true
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "label": "Nozzle",
+                    "value": "{datasets.summary.nozzle.temp}",
+                    "sub": "target {datasets.summary.nozzle.targetLabel}",
+                    "format": "temp",
+                    "when": {
+                      "field": "datasets.summary.nozzle.temp",
                       "exists": true
                     }
                   },
                   {
-                    "label": "Klipper",
-                    "value": "{klipperState}"
+                    "label": "Bed",
+                    "value": "{datasets.summary.bed.temp}",
+                    "sub": "target {datasets.summary.bed.targetLabel}",
+                    "format": "temp",
+                    "when": {
+                      "field": "datasets.summary.bed.temp",
+                      "exists": true
+                    }
                   }
                 ]
               },
@@ -19583,15 +19663,33 @@
                   ],
                   "rowActions": []
                 },
-                "path": "datasets.summary.heaters"
+                "path": "datasets.summary.heaters",
+                "when": {
+                  "count": {
+                    "path": "datasets.summary.heaters"
+                  },
+                  "gt": 0
+                }
               },
               {
                 "type": "buttons",
                 "actions": [
                   "pause",
                   "resume",
-                  "cancel"
+                  "cancel",
+                  "files_open"
                 ],
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
+                "type": "notice",
+                "level": "error",
+                "text": "Emergency stop: stops the printer at once, whatever it is doing. The print is lost and Klipper needs a firmware restart before it prints again. Use it for a real danger, not for a print you may cancel.",
+                "action": "emergency_stop",
+                "actionLabel": "Emergency stop",
                 "when": {
                   "field": "config.control",
                   "equals": "control"
@@ -19610,7 +19708,7 @@
                     "label": "Heater",
                     "input": "text",
                     "placeholder": "extruder, bed, chamber",
-                    "help": "A heater this printer reports: extruder, extruder1, bed, or a heater_generic name.",
+                    "help": "A heater this printer reports: extruder, extruder1, bed, or the name of a heater_generic. The table above lists them.",
                     "required": true
                   },
                   {
@@ -19618,7 +19716,7 @@
                     "label": "Target (°C)",
                     "input": "number",
                     "placeholder": "200",
-                    "help": "0 turns the heater off.",
+                    "help": "0 turns the heater off. Above the heater's max_temp is refused, and so is a lower target during a print.",
                     "required": true
                   }
                 ],
@@ -19650,7 +19748,7 @@
                     "name": "preset",
                     "label": "Preset",
                     "input": "select",
-                    "help": "The targets come from this widget's settings.",
+                    "help": "The targets come from this widget's settings, and each one is checked against the heater's max_temp.",
                     "options": [
                       {
                         "value": "pla",
@@ -19686,29 +19784,6 @@
                     "label": "Heaters off",
                     "style": "primary",
                     "params": {}
-                  }
-                ],
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
-              },
-              {
-                "type": "section",
-                "title": "Emergency stop",
-                "defaultOpen": false,
-                "badges": [],
-                "blocks": [
-                  {
-                    "type": "notice",
-                    "level": "warning",
-                    "text": "Stops the printer immediately, whatever it is doing. The print is lost and Klipper needs a firmware restart before it can print again. Use it for a real danger, not for a print you may cancel."
-                  },
-                  {
-                    "type": "buttons",
-                    "actions": [
-                      "emergency_stop"
-                    ]
                   }
                 ],
                 "when": {
@@ -19762,13 +19837,13 @@
                     },
                     {
                       "title": "Duration",
-                      "value": "{durationSec}",
-                      "format": "duration",
+                      "value": "{durationLabel}",
+                      "format": "text",
                       "sort": "durationSec"
                     },
                     {
                       "title": "Started",
-                      "value": "{startedMs}",
+                      "value": "{started}",
                       "format": "ago",
                       "hideBelow": "sm",
                       "sort": "startedMs"
@@ -23583,7 +23658,6 @@
           },
           {
             "id": "install",
-            "disruptive": true,
             "label": "Install updates",
             "description": "Install the pending updates on the host",
             "icon": "download",
@@ -23626,11 +23700,11 @@
               "destructive": true
             },
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "disruptive": true
           },
           {
             "id": "install_unraid",
-            "disruptive": true,
             "label": "Install Unraid update",
             "description": "Install the offered Unraid OS release on the USB flash drive; restart afterwards to finish",
             "icon": "download",
@@ -23686,7 +23760,8 @@
               "requireText": "{server.name}"
             },
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "disruptive": true
           },
           {
             "id": "restart_now",

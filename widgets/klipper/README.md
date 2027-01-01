@@ -44,13 +44,13 @@ Every action is off until someone with the permission turns it on for the widget
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| `moonraker_url` | `http://127.0.0.1:7125` | The printer's Moonraker address. The pattern is strict: `http` or `https`, a host name or an IPv4 address, an optional port, and **nothing else** — no path, no trailing slash, no user or password. `http://192.168.1.50:7125` is a printer on another machine. |
+| `moonraker_url` | `http://127.0.0.1:7125` | **Needs `klipper.admin`** (`requires_permission`): pointing a widget at another printer is the same decision as allowing control of it. The printer's Moonraker address. The pattern is strict: `http` or `https`, a host name or an IPv4 address, an optional port, and **nothing else** — no path, no trailing slash, no user or password. `http://192.168.1.50:7125` is a printer on another machine. |
 | `title` | empty | An optional name for this printer, shown in the widget and used as the label of its busy check ("Voron 2.4 is busy: …"). Without it the check is called "Klipper printer". |
 | `control` | `status` | **`status` = "Status only"** (the default) or **`control` = "Allow control"**. Nothing changes the printer unless this is exactly `control`; see [Status only](#status-only-the-server-says-no). Changing it needs the `klipper.admin` permission (`requires_permission` on the setting, so Bosun asks before it saves). |
-| `pla_nozzle`, `pla_bed` | 200, 60 | The PLA preset of `preheat` (°C). |
-| `petg_nozzle`, `petg_bed` | 235, 80 | The PETG preset. |
-| `abs_nozzle`, `abs_bed` | 245, 100 | The ABS preset. |
-| `tpu_nozzle`, `tpu_bed` | 220, 50 | The TPU preset. |
+| `pla_nozzle`, `pla_bed` | 200, 60 | The PLA preset of `preheat` (°C). **Needs `klipper.admin`**: a preset decides how hot `preheat` takes a printer, so a viewer must not edit it. |
+| `petg_nozzle`, `petg_bed` | 235, 80 | The PETG preset (`klipper.admin`). |
+| `abs_nozzle`, `abs_bed` | 245, 100 | The ABS preset (`klipper.admin`). |
+| `tpu_nozzle`, `tpu_bed` | 220, 50 | The TPU preset (`klipper.admin`). |
 
 A preset is only ever a number: the script refuses a widget whose preset is not a number, and refuses a target above
 that heater's own `max_temp` (read from Klipper's `configfile`), so a typo cannot melt a hotend.
@@ -66,22 +66,22 @@ checks the printer immediately before it acts. **Every one of them is refused wh
 
 | Action | Permission (default: admin) | It sends | It refuses when |
 | --- | --- | --- | --- |
-| `start` (`file`) | `klipper.start` | `POST /printer/print/start?filename=<a file Moonraker lists>` | the file is not exactly one the printer lists; Klipper is not ready; the printer is printing or paused; a macro is running; an enabled filament sensor reports no filament; the state is unknown |
-| `pause` | `klipper.pause` | `POST /printer/print/pause` | nothing is printing (including "already paused", "a macro is running", "Klipper is not ready") |
+| `start` (`file`) | `klipper.start` | `POST /printer/print/start?filename=<a file Moonraker lists>` | the file is not exactly one the printer lists; Klipper is not ready; the printer is printing or paused; a macro is running; an enabled filament sensor reports no filament; the state is unknown. A failed print (`error`) is over, so a new one may start from it |
+| `pause` | `klipper.pause` | `POST /printer/print/pause` | nothing is printing (including "already paused", "a macro is running", "Klipper is not ready"). While Klipper waits on a heater it carries the pause out when that step ends, and the answer says so instead of claiming it paused |
 | `resume` | `klipper.pause` | `POST /printer/print/resume` | the print is not paused |
-| `cancel` | `klipper.cancel` | `POST /printer/print/cancel` | nothing is printing or paused |
+| `cancel` | `klipper.cancel` | `POST /printer/print/cancel` | nothing is printing or paused; it is queued behind a heater step the same way `pause` is |
 | `emergency_stop` | `klipper.estop` (implied by start, pause, cancel and temperature) | `POST /printer/emergency_stop` | nothing — it is the button a person presses when everything else is wrong. Klipper is then in shutdown and needs `firmware_restart` before it prints again |
 | `firmware_restart` | `klipper.update` | `POST /printer/firmware_restart` | the printer is printing, paused, running a macro, or Klipper is starting (`disruptive: true`, so Bosun's busy guard is asked first) |
-| `set_temperature` (`heater`, `target`) | `klipper.temperature` | `printer/gcode/script` with `SET_HEATER_TEMPERATURE HEATER=… TARGET=…` | the heater is not one this printer reports; the target is not a number or is above that heater's `max_temp`; the target is below the current target (or 0) while printing or paused |
-| `preheat` (`preset`) | `klipper.temperature` | two of those lines: the first nozzle and the bed | the preset is not PLA, PETG, ABS or TPU; the widget's own preset is not a number; a target is above `max_temp` |
+| `set_temperature` (`heater`, `target`) | `klipper.temperature` | `printer/gcode/script` with `SET_HEATER_TEMPERATURE HEATER=… TARGET=…` | the heater is not one this printer reports; the target is not a number or is above that heater's `max_temp`; the target is below the current target (or 0) while printing or paused; the print is heating up (a heater more than 3 °C below its target), because Klipper would run the change at a random later moment |
+| `preheat` (`preset`) | `klipper.temperature` | two of those lines: the first nozzle and the bed | the preset is not PLA, PETG, ABS or TPU; the widget's own preset is not a number; a target is above `max_temp`; the print is heating up |
 | `heaters_off` | `klipper.temperature` | one line per heater, `TARGET=0` | a print is running or paused: a cold nozzle ends it |
 | `delete_file` (`file`) | `klipper.files` | `DELETE /server/files/gcodes/<the file>` | the name is not exactly one the printer lists; it is the file that is printing or paused |
 | `files_open`, `control_open` | `klipper.view` | nothing (they open a page) | — |
 
-Two actions the tray asks for are **not here**, and the reason is the same for both: a `download` or an `upload` action
-streams bytes through a script, and the spec gives a stream action no `variants`, so its `moonraker_url` parameter would
-have to come from the caller — exactly what this package must not allow. Bosun moves no print file; Mainsail, Fluidd or
-KlipperScreen do, and the README says so on the Files page too.
+Two actions are **not here**, and the reason is the same for both: a `download` or an `upload` action streams bytes
+through a script, and the spec gives a stream action no `variants`, so its `moonraker_url` parameter would have to come
+from the caller — exactly what this package must not allow. Bosun moves no print file; Mainsail, Fluidd or KlipperScreen
+do.
 
 ### What an action does, in order
 
@@ -109,7 +109,10 @@ lost answer cannot pause a print twice, and a `400`/`404`/`503` is reported as t
   no `control` at all, so it refuses too. **It fails closed**: unknown settings are never read as permission.
 - "Status only" hides the buttons as well — the row under the tiles, the row actions of the Files page and the
   temperature and preheat controls — but the hiding is cosmetic: the refusal happens on the server whether the button was
-  drawn or not.
+  drawn or not. A table row's action is tested against the row alone (`rowButtons` in `DeclarativeWidget` never sees the
+  screen's context), so the Files page draws **two** tables: the one with Print and Delete while control is allowed, and
+  the same table without them when it is not. The gate is the table block, which the real evaluation does read with the
+  screen's context.
 - An action's `when` is the browser's rule only: Bosun applies it while it draws the button (`actionApplies`) and
   does **not** test it when it runs the action, so a REST call or an MCP tool can ask for `pause` on an idle printer. The
   script reads the printer and refuses; nothing in this package treats a drawn button as a permission.
@@ -118,10 +121,11 @@ lost answer cannot pause a print twice, and a `400`/`404`/`503` is reported as t
   (a host script runs with the parameters of the widget that ran it and no other). Two widgets for one printer therefore
   need the setting twice; the value that counts is always the one of the widget (or of the MCP call) that acts, and it is
   never taken from the caller.
-- Turning it on needs `klipper.admin`; `klipper.start`, `klipper.pause`, `klipper.cancel`, `klipper.temperature`,
-  `klipper.files`, `klipper.update` and `klipper.estop` are admin permissions too, so an administrator grants each of
-  them to a person or an API key. The emergency stop is implied by start, pause, cancel and temperature: whoever can move
-  the printer can stop it.
+- Turning it on needs `klipper.admin`, and so do the address (`moonraker_url`) and the eight preset temperatures:
+  pointing a widget at another printer, or changing what "preheat" heats to, is the same kind of decision as allowing
+  control. `klipper.start`, `klipper.pause`, `klipper.cancel`, `klipper.temperature`, `klipper.files`, `klipper.update`
+  and `klipper.estop` are admin permissions too, so an administrator grants each of them to a person or an API key. The
+  emergency stop is implied by start, pause, cancel and temperature: whoever can move the printer can stop it.
 
 ## What it reads, and how much
 
@@ -244,10 +248,12 @@ setting decide whether it is drawn, and the script refuses it either way if it i
 `md` tall — at the Print look's floor of 4×3 the widget keeps the tiles and the menu, which is the same screen the row
 opens (Files on one entry, Control and history on the other). That is deliberate: a row of three buttons in 114 px of
 body would clip its own text, and the menu is never hidden. The emergency stop is not in the row (a stray click must not
-be needed) but on the Control page, in a section of its own, which the menu opens in one click.
+be needed) but on the Control page, as a red notice with its own button, which the menu opens in one click.
 
 **Emergency stop placement.** It is always drawn on the Control page while control is allowed, whatever the printer is
-doing — including while Klipper is in shutdown, when the firmware restart is the useful button next to it.
+doing — including while Klipper is in shutdown, when the firmware restart is the useful button next to it. It is a notice
+of its own rather than a section, so it is on the page without anybody opening anything, and it carries its warning and
+its button on the same line.
 
 The bottom line **drops its last pairs as the widget narrows** rather than cutting one, so the first pair — the file name,
 truncated with an ellipsis — is always there, and the whole line is in its hover title. That is why the file name stays
@@ -335,34 +341,47 @@ answer as the screen without repeating the address. Over MCP it is the read-only
 Both are read-only, both take their address from the widget's settings, and both are MCP tools
 (`klipper__files`, `klipper__history`) as well as what the two pages load.
 
-`files` reads `/server/files/list?root=gcodes&extended=true` — **one** request for the metadata of every file, never one
-per file — falls back to `/server/files/directory?path=gcodes&extended=true` when a Moonraker refuses the first, and adds
-the disk figure from one small `/server/files/directory?path=gcodes&extended=false`. It prints `available`, `notice`,
-`count`, `shown`, `truncated` (1 when there are more than 2000 files), `diskFreeBytes`, `diskUsedPct` and one row per
-file: `path`, `name`, `printable`, `sizeBytes`, `modifiedMs`, `estimatedSec`, `filamentG`, `filamentLabel`, `slicer`,
-`layerHeight`, `layerLabel`, `lastPrintedMs`. A name that is not a plain relative path under `gcodes` (a leading `/`, a
-`..` segment) is dropped, never shown, so a malicious entry cannot look like a file somewhere else. The answer is cut to
-fit the dataset's output budget by dropping the last rows (and saying so), so it can never be truncated mid-JSON. It
-carries **no printer address**: no download link is built, because a download needs the address on the client, and this
-package does not hand it out.
+`files` walks the `gcodes` folders with `/server/files/directory?path=gcodes&extended=true`, **one request per folder
+and never one per file**, and prints `available`, `notice`, `count`, `shown`, `truncated` (1 when there are more than
+2000 files), `diskFreeBytes`, `diskUsedPct` and one row per file: `path` (the folder included), `name`, `printable`,
+`sizeBytes`, `modified` (an ISO date, so the table can write "3h ago") and `modifiedMs`, `estimatedSec` and
+`estimatedLabel` ("2h 10m"), `filamentG` and `filamentLabel` ("42.5 g"), `slicer`, `layerHeight` and `layerLabel`
+("0.2 mm"), `lastPrinted` and `lastPrintedMs`. The walk reads at most 60 folders and 5 levels deep, skips hidden ones
+(`.thumbs`, `.git`), and when there are more folders than that it names the rest from one `/server/files/list?root=gcodes`
+without their metadata, saying so in `notice`. The disk figures come with the first folder's answer
+(`disk_usage`), so no extra request is needed.
+
+A name that is not a plain relative path under `gcodes` (a leading `/`, a `..` segment, a hidden segment, a control
+character) is dropped, never shown, so a malicious entry cannot look like a file somewhere else. The answer is cut to fit
+the dataset's output budget by dropping the last rows (and saying so), so it can never be truncated mid-JSON. It carries
+**no printer address**: no download link is built, because a download needs the address on the client, and this package
+does not hand it out.
+
+The plain `/server/files/list` is **not** used for metadata: a real Moonraker ignores `extended` there and answers only
+`path`, `size`, `modified` and `permissions`, and `/server/files/directory` names a file `filename` **without** its folder
+and puts the folders in `dirs`. Reading it as `path` silently lost every file, which is why the fake Moonraker now
+answers the way a real one does.
 
 `history` reads `/server/history/list?limit=20` and prints `available`, `notice`, `count` and `jobs[]` with `file`,
-`status`, `statusLabel`, `durationSec`, `startedMs`, `filamentLabel`. When Moonraker's `history` component is off the
-answer says so in one sentence instead of failing.
+`status`, `statusLabel`, `durationSec` and `durationLabel`, `started` and `startedMs`, `filamentLabel`. When Moonraker's
+`history` component is off the answer says so in one sentence instead of failing.
 
 ## The two pages
 
 **Files** (menu → "Print files", or the "Print a file" button) is a page: the count, the free space and the used
-percentage at the top, then a table of up to 2000 files with name, size, changed, print time, filament, slicer, layer and
-last printed — sorted by name, filterable over the name and the slicer, with a row action **Print** and **Delete** (and
-Delete in bulk). Columns drop as the page narrows, from `sm`; nothing is clipped. Deleting asks for the name; the file
-that is printing or paused is refused by the script.
+percentage at the top, then a table of up to 2000 files with **Name, Size, Changed, Print time, Filament, Slicer, Layer,
+Last printed** — newest first, every column sortable, filterable over the name and the slicer, with the row actions
+**Print this file** and **Delete** (Delete in bulk too, when the spec allows it). Columns drop as the page narrows (from
+`sm` for Changed, `md` for the print time and the filament, `lg` for the slicer, the layer and the last printed); nothing
+is clipped. A subfolder is a path in the name ("parts/bracket.gcode"). Deleting asks for the name; the file that is
+printing or paused is refused by the script.
 
-**Control** (menu → "Control and history") is a page: the state and the progress, the heaters with their targets, a form
-that sets one heater's target, a form with the four presets and "all heaters off", the print buttons, the emergency stop
-in its own section with a warning, and the last twenty prints with their result and duration. While the widget is
-"Status only" the page says so in one sentence at the top and draws none of the controls — only the temperatures and the
-history, which change nothing.
+**Control** (menu → "Control and history") is a page: the tiles (state, progress with its bar, time left, layer, both
+temperatures with their target), the heater table, the print buttons (Pause/Resume, Cancel, Print a file), the
+**emergency stop as a red notice with its own button** — not a section somebody has to open first — a form that sets one
+heater's target, a form with the four presets and "all heaters off", the firmware restart, and the last twenty prints with
+their result as a badge and their duration. While the widget is "Status only" the page says so in one sentence at the top
+and draws none of the controls — only the temperatures and the history, which change nothing.
 
 ## Files
 
@@ -397,9 +416,20 @@ host: they travel with the script text.
   condition code and the real layout rules (`toGridSize`, `fitsBox`, `actionApplies`), including the floor of each look;
   nobody has looked at them on a dashboard yet. In particular the editor forms on the Control page (a number field and
   a select) have not been typed into.
-- **Upload and download are not implemented** (see [Actions](#actions)): the spec cannot give a stream action a
-  parameter that comes from the widget's settings, and this package will not take a printer address from a caller. So the
-  Files page lists, prints and deletes, and says where to upload.
+- **Uploading, downloading and deleting several files at once are not part of the widget.** An `upload` or a
+  `download` action is a stream, and a stream action has no `variants` in the spec, so its address would have to come from
+  the caller — exactly what this package refuses. Bulk delete is left out for the same reason: a bulk action hands the
+  script a list of files and no place to put a per-file refusal that a person can read, so the Files page deletes one file
+  at a time, each with its own confirmation and its own check. Upload a file with Mainsail, Fluidd or KlipperScreen; the
+  page says so.
+- **Subfolders on a real printer.** The folder walk is tested against the fake Moonraker (which now answers the way a
+  real one does: `filename`, `dirs`, `disk_usage`) with nested folders, hidden folders, a folder 6 levels down and 61
+  folders. No real printer with a deep tree was read, so the 60-folder and 5-level limits are untested in practice, and so
+  is the fallback that names the folders the walk did not reach.
+- **A pause during a heat-up.** The fake printer hangs the write and never changes state, which is what Klipper looks
+  like while it waits on `M109`/`M190`; a real printer that finishes the step in the middle of Bosun's short poll was not
+  seen. The 3-second write timeout and the 6-second poll after it are the same numbers the live test would have to
+  confirm.
 - **A real Moonraker's exact answers** for the writes: the fake answers in Moonraker's shape (`{"result": ...}`, `400`
   for a refused action, `503` while Klipper is not connected, `404` for a missing file) and the errors were checked
   against Moonraker's own API documentation, not observed. A Moonraker with `[authorization]` enabled answers `401` to
