@@ -349,6 +349,8 @@ interface Reading {
   diskFreeBytes?: number;
   diskUsedPct?: number;
   flags?: { printing?: number; paused?: number; failed?: number; ready?: number; filamentOut?: number };
+  /** The camera block's own settings: the summary dataset only (one request, never on a status poll). */
+  camera?: { configured: boolean; name?: string; rotation?: number; flipHorizontal?: boolean; flipVertical?: boolean };
 }
 
 /** An answer a test forces instead of the one the fake printer would give: a status code, a redirect, an oversized body. */
@@ -1010,6 +1012,7 @@ describe('the Klipper package', () => {
       else if (id === 'summary') expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-camera.sh']);
       else if (files.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker-files.sh']);
       else expect(include, id).toEqual(['scripts/lib/moonraker.sh']);
+      expect(include.every(one => one.startsWith('scripts/lib/') && one.endsWith('.sh')), id).toBe(true);
     }
   });
 
@@ -1085,6 +1088,7 @@ describe('the Klipper views', () => {
     fanPct: 75, klipperVersion: 'v0.12.0-115', moonrakerVersion: 'v0.8.0-42', memAvailMb: 512, load: 0.42,
     diskFreeBytes: 59e9, diskUsedPct: 41,
     flags: { printing: 1, paused: 0, failed: 0, ready: 1, filamentOut: 0 },
+    camera: { configured: true, name: 'webcam', rotation: 0, flipHorizontal: false, flipVertical: false },
   });
 
   const idle = (): Reading => ({

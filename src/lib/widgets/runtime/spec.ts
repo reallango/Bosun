@@ -1279,7 +1279,7 @@ function validateImageRef(raw: unknown, where: string, imageActions: ReadonlyMap
   return { ok: true, value: { action: action.id, params, ...(when ? { when } : {}) } };
 }
 
-function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false, imageActions: ReadonlyMap<string, ActionSpec> = new Map(), uploadActions: ReadonlyMap<string, ActionSpec> = new Map()): Validated<ViewSpec> {
+function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false, imageActions: ReadonlyMap<string, ActionSpec> = new Map(), uploadActions: ReadonlyMap<string, ActionSpec> = new Map(), inColumns = false): Validated<ViewSpec> {
   if (!isObj(raw)) return fail('"view" is required');
   if (raw.type !== 'list' && raw.type !== 'table' && raw.type !== 'text' && raw.type !== 'fields' && raw.type !== 'chart' && raw.type !== 'layout') {
     return fail('view.type must be "list", "table", "fields", "chart", "layout" or "text"');
@@ -1287,7 +1287,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
   const view: ViewSpec = { type: raw.type };
   if (raw.type === 'layout') {
     if (!v2) return fail('layout views need spec version 2');
-    const blocks = validateLayout(raw.blocks, actionIds, inner => validateView(inner, actionIds, true, rowTargetIds, kinds, allowGates, imageActions, uploadActions), validateFields, kinds, allowGates, uploadActions);
+    const blocks = validateLayout(raw.blocks, actionIds, (inner, nested) => validateView(inner, actionIds, true, rowTargetIds, kinds, allowGates, imageActions, uploadActions, nested), validateFields, kinds, allowGates, uploadActions, inColumns);
     if (!blocks.ok) return blocks;
     view.blocks = blocks.value;
     return { ok: true, value: view };

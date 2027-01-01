@@ -56,7 +56,7 @@ function runStream(id: string, params: Record<string, string>, options: { body?:
     if (id === 'upload_file') {
       child.stdin.end(options.body ?? Buffer.alloc(0));
     } else {
-      child.stdin.end(invocation.stdin ?? '');
+      child.stdin.end((invocation as { stdin?: string }).stdin ?? '');
     }
   });
 }
@@ -92,14 +92,14 @@ interface Fake {
 
 const DISK = { used: 41e9, free: 59e9, total: 100e9 };
 
-function world(over: World | Obj = {}): World {
-  return {
+function world(over: Partial<World> = {}): World {
+  const base: World = {
     files: [{ path: 'benchy.gcode', size: 1048576, modified: 1700000000 }],
     content: { 'benchy.gcode': Buffer.from('G28\nG1 X10 Y10\n', 'utf8') },
     disk: { ...DISK },
     state: 'standby',
-    ...(over as World),
   };
+  return { ...base, ...over };
 }
 
 /** Moonraker's `modified` is a Unix time with microseconds; the package reads the seconds. */

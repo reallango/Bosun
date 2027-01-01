@@ -809,7 +809,7 @@ export function secretSettingKeys(blocks: readonly Block[] | undefined): string[
 
 // ---- layout view ---------------------------------------------------------------------------------------------
 
-type ViewValidator = (raw: unknown) => Validated<ViewSpec>;
+type ViewValidator = (raw: unknown, inColumns?: boolean) => Validated<ViewSpec>;
 
 function whenOf(raw: Obj, where: string): Validated<Cond | undefined> {
   if (raw.when === undefined) return { ok: true, value: undefined };
@@ -1236,13 +1236,15 @@ function validateInfoItems(raw: unknown, where: string): Validated<InfoItem[]> {
 
 export function validateLayout(
   rawBlocks: unknown, actionIds: ReadonlySet<string>, innerView: ViewValidator, validateFields: (raw: unknown, where: string) => Validated<FieldSpec[]>,
-  kinds: ReadonlySet<string> = new Set(), allowGates = false, uploadActions: ReadonlyMap<string, ActionSpec> = new Map()
+  kinds: ReadonlySet<string> = new Set(), allowGates = false, uploadActions: ReadonlyMap<string, ActionSpec> = new Map(),
+  /** True when these blocks stand inside a `columns` column: a `columns` block may not be nested in another. */
+  inColumns = false
 ): Validated<Block[]> {
   let count = 0;
   // Every tab id of this screen, and every stat tile that links to one; checked once the whole tree is known.
   const tabIds = new Set<string>();
   const statTabs: { tab: string; where: string }[] = [];
-  const walk = (raw: unknown, depth: number, where: string, inColumns = false): Validated<Block[]> => {
+  const walk = (raw: unknown, depth: number, where: string, nested = inColumns): Validated<Block[]> => {
     if (!Array.isArray(raw) || raw.length < 1 || raw.length > 30) return fail(`${where}: "blocks" must list 1-30 blocks`);
     if (depth > MAX_BLOCK_DEPTH) return fail(`${where}: blocks are nested too deeply`);
     const out: Block[] = [];
@@ -1278,7 +1280,7 @@ export function validateLayout(
           }
           const summary = b.summary === undefined ? undefined : text(b.summary, 200);
           if (summary === null) return fail(`${w}: "summary" must be text`);
-          const inner = walk(b.blocks, depth + 1, w);
+          const inner = walk(b.blocks, depth + 1, w, nested);
           if (!inner.ok) return inner;
           out.push({ type: 'section', title, defaultOpen: b.defaultOpen === true, badges, ...(summary ? { summary } : {}), blocks: inner.value, ...base });
           break;
@@ -1465,7 +1467,7 @@ export function validateLayout(
               if (typeof t.count !== 'string' || !FIELD_RE.test(t.count)) return fail(`${w}: tab "${t.id}": "count" must be a dotted data path such as "datasets.images"`);
               count = t.count;
             }
-            const inner = walk(t.blocks, depth + 1, `${w} tab "${t.id}"`);
+            const inner = walk(t.blocks, depth + 1, `${w} tab "${t.id}"`, nested);
             if (!inner.ok) return inner;
             tabs.push({ id: t.id, label, ...(count ? { count } : {}), blocks: inner.value });
           }
@@ -1570,7 +1572,7 @@ export function validateLayout(
           break;
         }
         case 'columns': {
-          if (inColumns) return fail(`${w}: a "columns" block cannot hold another "columns" block`);
+          if (nested) return fail(`${w}: a "columns" block cannot hold another "columns" block`);
           if (!Array.isArray(b.columns) || b.columns.length < 2 || b.columns.length > 3) return fail(`${w}: "columns" must list 2 or 3 columns`);
           const columns: { width: number; blocks: Block[] }[] = [];
           for (const [index, raw] of (b.columns as unknown[]).entries()) {
@@ -1603,6 +1605,7 @@ export function validateLayout(
             if (!isObj(b.params) || Object.keys(b.params).length > 12) return fail(`${w}: "params" must map up to 12 action parameters to context paths`);
             for (const [name, path] of Object.entries(b.params)) {
               if (!PARAM_RE.test(name)) return fail(`${w}: "${name}" is not a parameter name`);
+              if (name === 'name') return fail(`${w}: the file's own name fills the action's "name" parameter, so "params" cannot set it`);
               if (!paramOf(name)) return fail(`${w}: "params" names "${name}", which the action "${upload.id}" does not take`);
               const literal = typeof path === 'string' && path.startsWith('literal:') && /^[A-Za-z0-9_.:/ -]{0,200}$/.test(path.slice(8));
               if (typeof path !== 'string' || (!literal && !FIELD_RE.test(path))) {
@@ -1635,7 +1638,8 @@ export function validateLayout(
           break;
         }
         case 'view': {
-          const v = innerView(b.view);
+          // A view block holds its own layout, which may hold columns again: the flag travels with the walk.
+          const v = innerView(b.view, nested);
           if (!v.ok) return v;
           if (v.value.type === 'layout') return fail(`${w}: a view block cannot hold another layout`);
           if (b.path !== undefined && (typeof b.path !== 'string' || !FIELD_RE.test(b.path))) return fail(`${w}: "path" must be a dotted path into the widget's data`);
