@@ -73,6 +73,7 @@ export const AuditActions = {
   TERMINAL_MCP_INPUT: 'terminal.mcp_input',
   WIDGET_ACTION: 'widget.action',
   WIDGET_STREAM: 'widget.stream',
+  WIDGET_CAMERA: 'widget.camera',
   TRANSFER_START: 'transfer.start',
   TRANSFER_COMPLETE: 'transfer.complete',
   TRANSFER_CANCEL: 'transfer.cancel',

@@ -286,6 +286,11 @@ const STREAM_PS_COMMAND = powershellEncodedCommand(STREAM_PS_BOOTSTRAP);
  * PowerShell: the command is the constant bootstrap (see `STREAM_PS_BOOTSTRAP`) and `stdinPrefix` carries
  * `<length>\n<composed script>`; the caller writes the prefix and then the upload body (or ends stdin for a download).
  * The prelude writes the pid file and, for an upload, exports the declared size as `$env:BOSUN_STREAM_SIZE`.
+ *
+ * `stopWhenInputEnds` (a long-running script whose output is the point, such as a camera) makes the launcher end the
+ * script as soon as its input ends: Bosun holds the channel's input open and writes nothing, so the end of input is
+ * exactly the channel closing, which also happens when Bosun itself dies. PowerShell needs no such loop: the script runs
+ * in the session, and the session ends with the channel.
  */
 function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
   const { getAdapter } = require('../../os/registry');
@@ -320,7 +325,12 @@ function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
     sizeEnv = `BOSUN_STREAM_SIZE=${quoteSh(size)}`;
   }
   const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, `BOSUN_JOB_ID=${quoteSh(jobId)}`, ...(sizeEnv ? [sizeEnv] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
-  const runner = `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
+  // A long-running script is started in the background with its input on /dev/null, and the launcher itself waits on the
+  // channel: when the input ends (the channel closed, or Bosun went away) the script and everything it started is stopped.
+  const stoppedWithInput = 'sh -c "$1" & c=$!; while read -r _; do :; done 2>/dev/null; kill -TERM "$c" 2>/dev/null; wait "$c" 2>/dev/null; rc=$?';
+  const runner = opts.stopWhenInputEnds
+    ? `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; ${stoppedWithInput}; rm -f "$p"; exit $rc`
+    : `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
   return { command: `${env} sh -c ${quoteSh(runner)} bosun ${quoteSh(scriptText)}` };
 }
 
