@@ -6,17 +6,18 @@
 import { rqlite } from '@/lib/db/rqlite-client';
 import type { DataSpec } from '@/lib/widgets/runtime/spec';
 import { parseOutput, shapeData } from '@/lib/widgets/runtime/data';
+import { dataSectionFor as sectionFor } from '@/lib/widgets/runtime/data-section';
 
 type Parse = (kind: unknown, text: string) => unknown;
 type Shape = (spec: unknown, parsed: unknown) => unknown;
 
 /**
  * The snapshot section a command-sourced widget's data lives in: one per widget type and server, or one per widget when
- * its arguments or interval come from the widget's own settings.
+ * its arguments or interval come from the widget's own settings (the rule lives in `data-section.js`, which the poller
+ * and the camera recorder share).
  */
 export function dataSectionFor(type: string, ds: DataSpec, instanceId?: string): string {
-  const perInstance = ds.source === 'command' && !!ds.script && !!(ds.cacheSecFrom || (ds.args && Object.keys(ds.args).length) || ds.when);
-  return perInstance && instanceId ? `pkg:${type}#${instanceId}` : `pkg:${type}`;
+  return sectionFor(type, ds as never, instanceId);
 }
 
 /** Store the output of an action as the widget's data. Returns false when it cannot be read as the widget's data. */

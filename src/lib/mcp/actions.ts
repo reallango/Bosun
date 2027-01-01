@@ -20,7 +20,7 @@ export interface WidgetDeps {
   serverVisible(auth: TokenPayload, serverId: string): Promise<boolean>;
   requirePermission(auth: TokenPayload, permission: string, serverId?: string | null, resource?: ResourceContext | null): Promise<NextResponse | null>;
   viewFilter(auth: TokenPayload, permission: string, serverId: string, fields: ResourceFields | undefined): Promise<'all' | ((r: ResourceContext) => boolean) | null>;
-  loadDataset(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown): Promise<{ data: unknown; collectedAt: string }>;
+  loadDataset(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown, opts?: { instanceId?: string | null }): Promise<{ data: unknown; collectedAt: string }>;
   filterRows(data: unknown, fields: ResourceFields, allow: 'all' | ((r: ResourceContext) => boolean)): unknown;
   resolveTarget(serverId: string, loaded: LoadedSpec, target: ResourceTarget, value: unknown, kindValue?: unknown): Promise<ResourceContext>;
   runWidgetAction(auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody, opts?: { ip?: string; ownMode?: boolean }): Promise<NextResponse>;
@@ -98,9 +98,16 @@ export async function callWidgetDataset(
   if (!(await deps.serverVisible(ctx.auth, serverId))) return errorResult(`Server not found: ${serverId}`);
 
   const { args: rawArgs, reveal } = takeReveal(args);
+  // Level 36: the widget instance whose settings fill the arguments this call leaves out. It is a scope, never a value.
+  const instanceId = typeof rawArgs.widget_id === 'string' && rawArgs.widget_id.trim() ? rawArgs.widget_id.trim() : null;
   delete rawArgs.server_id;
+  delete rawArgs.widget_id;
   if (reveal && !revealAllowed(ds.permission)) return errorResult('Hidden values cannot be shown for this dataset: it needs more than a view permission.');
 
+
+  const load = (values: Record<string, unknown>) => (instanceId
+    ? deps.loadDataset(serverId, loaded, datasetId, values, { instanceId })
+    : deps.loadDataset(serverId, loaded, datasetId, values));
   let result: { data: unknown; collectedAt: string };
   let plain = false;
   if (ds.target) {
@@ -110,7 +117,7 @@ export async function callWidgetDataset(
       permission: ds.permission, permissionLabel: tool.permissionLabel, serverId,
       resource: { kind: resource.kind, name: resource.name },
     });
-    result = await deps.loadDataset(serverId, loaded, datasetId, rawArgs);
+    result = await load(rawArgs);
   } else {
     const view = await deps.viewFilter(ctx.auth, ds.permission, serverId, ds.resources);
     if (!view) {
@@ -119,7 +126,7 @@ export async function callWidgetDataset(
         ? permissionErrorFromResponse(denied, 'Not permitted', { permission: ds.permission, permissionLabel: tool.permissionLabel, serverId })
         : errorResult('Not permitted');
     }
-    result = await deps.loadDataset(serverId, loaded, datasetId, rawArgs);
+    result = await load(rawArgs);
     if (view !== 'all') result = { ...result, data: deps.filterRows(result.data, ds.resources!, view) };
     // Server-wide manage data: the caller can already do anything there, nothing to seal.
     plain = view === 'all' && revealAllowed(ds.permission);

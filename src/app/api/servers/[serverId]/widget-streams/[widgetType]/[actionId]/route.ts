@@ -86,6 +86,16 @@ async function loadStreamAction(
   return { loaded, action, params };
 }
 
+/**
+ * The widget instance a stream belongs to (level 36), if the caller says. It is a scope, never a script argument: it
+ * names whose settings fill `stream.args` and a post step, and it is recorded in the audit entry. `widget_id` is the name level 36 uses
+ * everywhere; `widgetId` is what an older upload URL sent, and is still read so a running page keeps working.
+ */
+function instanceOf(request: NextRequest): string | null {
+  const raw = request.nextUrl.searchParams.get('widget_id') ?? request.nextUrl.searchParams.get('widgetId');
+  return raw && raw.trim() ? raw.trim().slice(0, 64) : null;
+}
+
 function auditDetails(p: RouteParams, prepared: PreparedStream, extra: Record<string, unknown>): string {
   return JSON.stringify({
     widget: p.widgetType, action: p.actionId, stream: prepared.action.kind, as: prepared.action.as,
@@ -120,7 +130,7 @@ export async function GET(request: NextRequest, props: { params: Promise<RoutePa
   try {
     const found = await loadStreamAction(request, auth, p, 'download');
     if (found instanceof NextResponse) return found;
-    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params);
+    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params, { instanceId: instanceOf(request) });
     const session = await openStreamSession(p.serverId, prepared.action.as, prepared.command, {
       platform: prepared.platform, idleTimeoutMs: prepared.idleTimeoutMs, jobId: prepared.jobId, signal: request.signal,
       stdinPrefix: prepared.stdinPrefix, endStdinAfterPrefix: Boolean(prepared.stdinPrefix),
@@ -183,12 +193,14 @@ export async function GET(request: NextRequest, props: { params: Promise<RoutePa
     const type = streamContentType(header, prepared.action);
     let bytes = 0;
 
+    // A download writes nothing, so it has no post step to run: only the widget it was asked from goes on the record.
+    const instanceId = instanceOf(request);
     void session.done.then(end => {
       const success = end.exitCode === 0 && !end.timedOut && !end.aborted;
       void logAudit({
         userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM,
         status: success ? 'success' : 'failure',
-        details: auditDetails(p, prepared!, { bytes, exitCode: end.exitCode, timedOut: end.timedOut, aborted: end.aborted }),
+        details: auditDetails(p, prepared!, { bytes, exitCode: end.exitCode, timedOut: end.timedOut, aborted: end.aborted, ...(instanceId ? { widget_id: instanceId } : {}) }),
         durationMs: Date.now() - started, ipAddress: clientIp(request) ?? undefined,
       });
     });
@@ -270,7 +282,7 @@ export async function PUT(request: NextRequest, props: { params: Promise<RoutePa
     if ('expected_bytes' in found.action.params && declaredLength !== null && /^\d{1,20}$/.test(declaredLength)) {
       found.params.expected_bytes = declaredLength;
     }
-    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params, { declaredSize });
+    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params, { declaredSize, instanceId: instanceOf(request) });
     const declared = declaredSize ?? 0;
     if (Number.isFinite(declared) && declared > prepared.maxBytes) {
       return fail(`The upload is larger than the ${prepared.maxBytes} byte limit of this action`, 413, 'STREAM_TOO_LARGE');
@@ -362,13 +374,14 @@ export async function PUT(request: NextRequest, props: { params: Promise<RoutePa
     if (success) {
       post = await runPostStep({
         serverId: p.serverId, loaded: found.loaded, action: found.action, success: true,
-        instanceId: request.nextUrl.searchParams.get('widgetId'), actionArgs: prepared.values, stdout,
+        instanceId: instanceOf(request), actionArgs: prepared.values, stdout,
         as: found.loaded.spec.scripts?.[prepared.scriptId]?.as ?? prepared.action.as,
       });
     }
+    const uploadInstance = instanceOf(request);
     void logAudit({
       userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM, status: success ? 'success' : 'failure',
-      details: auditDetails(p, prepared, { bytes, exitCode: end.exitCode, timedOut: end.timedOut, aborted: end.aborted, ...(post ? { post: post.audit } : {}) }),
+      details: auditDetails(p, prepared, { bytes, exitCode: end.exitCode, timedOut: end.timedOut, aborted: end.aborted, ...(uploadInstance ? { widget_id: uploadInstance } : {}), ...(post ? { post: post.audit } : {}) }),
       durationMs: Date.now() - started, ipAddress: clientIp(request) ?? undefined,
     });
     if (end.timedOut) return fail('The upload stalled: the host stopped answering', 504, 'STREAM_TIMEOUT');

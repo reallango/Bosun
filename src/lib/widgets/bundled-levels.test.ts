@@ -105,6 +105,8 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
       break;
     }
     case 'credentials': bump(12); break;
+    // Level 36: a camera block (the package's own camera, live or the newest picture).
+    case 'camera': bump(36); break;
     case 'gates': bump(16); break;
     case 'terminal': bump(18); break;
     case 'view': if (isObj(b.view)) bump(viewLevel(b.view, widgetDefault)); break;
@@ -128,8 +130,9 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
     if (isObj(v.row)) {
       if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
       if (given(v.row, 'icon') || given(v.row, 'link')) bump(30);
+      if (given(v.row, 'image')) bump(36);
     }
-    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
+    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); if (given(c, 'image')) bump(36); }
     if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'hideBelowHeight')) bump(25); if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
     if (v.gauge && isObj(v.gauge)) { bump(7); if (given(v.gauge, 'format')) bump(10); }
   };
@@ -160,6 +163,8 @@ function widgetLevel(w: Obj): number {
   if (given(spec, 'density')) bump(8);
   // Level 35: the busy guard a disruptive action (or a restart) asks before it runs.
   if (isObj(spec.guard)) bump(35);
+  // Level 36: the camera the package offers (a stream, a permission and when Bosun records pictures).
+  if (isObj(spec.camera)) bump(36);
 
   const widgetDefault = size(w.default_size);
   const specLooks = isObj(spec.looks) ? spec.looks : null;
@@ -247,8 +252,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 35 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(35);
+      // Derived from the README's history table; 36 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(36);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -274,6 +279,17 @@ describe('every bundled package declares the API level it uses', () => {
     expect(manifestLevel(guard)).toBe(35);
     const disruptive = { widgets: [{ type: 'sample', spec: { version: 2, actions: [{ id: 'go', label: 'Go', kind: 'script', permission: 'p.go', disruptive: true }] } }] };
     expect(manifestLevel(disruptive)).toBe(35);
+  });
+
+  it('asks for level 36 for a camera, a camera block or a row picture', () => {
+    const camera = { widgets: [{ type: 'sample', spec: { version: 2, camera: { script: 'frames', permission: 'sample.camera' } } }] };
+    expect(manifestLevel(camera)).toBe(36);
+    const block = { widgets: [{ type: 'sample', spec: { version: 2, view: { blocks: [{ type: 'camera', mode: 'live', history: true }] } } }] };
+    expect(manifestLevel(block)).toBe(36);
+    const row = { widgets: [{ type: 'sample', spec: { version: 1, view: { type: 'list', row: { title: '{name}', actions: [], image: { action: 'thumb', params: {} } } } } }] };
+    expect(manifestLevel(row)).toBe(36);
+    const column = { widgets: [{ type: 'sample', spec: { version: 1, view: { type: 'table', columns: [{ title: 'A', value: '{a}', format: 'text', image: { action: 'thumb', params: {} } }] } } }] };
+    expect(manifestLevel(column)).toBe(36);
   });
 
   it('asks for level 31 for a boot mapping or an explicit-only permission', () => {
