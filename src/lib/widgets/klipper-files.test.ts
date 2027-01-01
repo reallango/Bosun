@@ -438,13 +438,20 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper upload action', () => {
 
 describe.skipIf(!hasSh || !hasPython)('the Klipper download action', () => {
   it('streams a file the printer lists, with a header line naming it', async () => {
-    const fake = await startFake(world());
+    const fake = await startFake(world({ files: [{ path: 'benchy.gcode', size: 15, modified: 1700000000 }] }));
     fakes.push(fake);
     const run = await runStream('download_file', { moonraker_url: fake.url, file: 'benchy.gcode' });
     expect(run.code, run.stderr).toBe(0);
     const header = JSON.parse(run.stdout.split('\n')[0]);
-    expect(header).toMatchObject({ name: 'benchy.gcode', size: 1048576 });
+    expect(header).toMatchObject({ name: 'benchy.gcode', size: 15 });
     expect(run.bytes.subarray(run.bytes.indexOf('\n') + 1).toString('utf8')).toBe('G28\nG1 X10 Y10\n');
+  });
+
+  it('does not call a file whole when the printer sent less than it lists', async () => {
+    const fake = await startFake(world());
+    fakes.push(fake);
+    const run = await runStream('download_file', { moonraker_url: fake.url, file: 'benchy.gcode' });
+    expect(run.code).toBe(1);
   });
 
   it('URL-encodes every segment, so a name is never a path', async () => {
