@@ -156,6 +156,17 @@ const JOB_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 const pidPathSh = (jobId) => `d=$HOME; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ]; } || d=/tmp; p="$d/.bosun-job-${jobId}.pid"`;
 
 /**
+ * POSIX shell text that stops a process and everything it started: every descendant is asked to stop (deepest first),
+ * and after two seconds whatever is left is killed outright. `pgrep` is used when the host has it, `ps` otherwise (a
+ * minimal BusyBox image may have neither `pgrep` nor `ps -eo`; then nothing is found and the plain `kill` of the script
+ * itself still runs, which is what the launcher did before).
+ */
+const KILL_TREE_SH = 'kids() { if command -v pgrep >/dev/null 2>&1; then pgrep -P "$1" 2>/dev/null; else ps -eo pid=,ppid= 2>/dev/null | while read a b; do [ "$b" = "$1" ] && echo "$a"; done; fi; }; '
+  + 'list() { for k in $(kids "$1"); do list "$k"; echo "$k"; done; }; '
+  + 'alive() { for k in $1; do kill -0 "$k" 2>/dev/null && return 0; done; return 1; }; '
+  + 'ktree() { t=$1; ks=$(list "$t"); for k in $ks; do kill -TERM "$k" 2>/dev/null; done; kill -TERM "$t" 2>/dev/null; if alive "$ks $t"; then sleep 2; for k in $ks $t; do kill -KILL "$k" 2>/dev/null; done; fi; }';
+
+/**
  * The command (and stdin) that runs `scriptText` on a host. `params` holds validated values as strings.
  * On Windows `command` is the PowerShell text to run (runOnServerId and execScript send it on stdin).
  */
@@ -325,11 +336,17 @@ function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
     sizeEnv = `BOSUN_STREAM_SIZE=${quoteSh(size)}`;
   }
   const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, `BOSUN_JOB_ID=${quoteSh(jobId)}`, ...(sizeEnv ? [sizeEnv] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
-  // A long-running script is started in the background with its input on /dev/null, and the launcher itself waits on the
-  // channel: when the input ends (the channel closed, or Bosun went away) the script and everything it started is stopped.
-  const stoppedWithInput = 'sh -c "$1" & c=$!; while read -r _; do :; done 2>/dev/null; kill -TERM "$c" 2>/dev/null; wait "$c" 2>/dev/null; rc=$?';
+  // A long-running script (a camera) whose output is the point: the script runs with its input on /dev/null, and the
+  // launcher ends the moment the script does. Everything the script started is stopped when the channel closes (which is
+  // also what happens when Bosun itself dies): a watcher reads the real input on a duplicated descriptor — a POSIX shell
+  // gives a background command /dev/null as input, so it cannot read the channel from fd 0.
+  const stopWithInput = `${KILL_TREE_SH}; exec 3<&0; sh -c "$1" </dev/null & c=$!; `
+    + `( while IFS= read -r _ <&3; do :; done; : > "$p.eof"; ktree "$c" ) & w=$!; `
+    // The script ending on its own ends the launcher at once, with the script's own exit code; the watcher is told first,
+    // so a tree that is still being stopped after the end of input is finished before the launcher goes away.
+    + `wait "$c"; rc=$?; if [ -f "$p.eof" ]; then wait "$w" 2>/dev/null; else kill -TERM "$w" 2>/dev/null; fi; rm -f "$p.eof" "$p"; exit $rc`;
   const runner = opts.stopWhenInputEnds
-    ? `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; ${stoppedWithInput}; rm -f "$p"; exit $rc`
+    ? `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p" "$p.eof"' EXIT HUP INT TERM; ${stopWithInput}`
     : `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
   return { command: `${env} sh -c ${quoteSh(runner)} bosun ${quoteSh(scriptText)}` };
 }
