@@ -57,6 +57,10 @@ def env_seconds(name, default, floor=0.0, ceiling=None):
 
 BUSY_WAIT = env_seconds("BOSUN_KLIPPER_BUSY_WAIT", 900.0, 0.5)
 READY_WAIT = env_seconds("BOSUN_KLIPPER_READY_WAIT", 120.0, 0.5)
+# How long a "ready" from the old Klipper process is doubted after an update.
+SETTLE_WAIT = min(20.0, READY_WAIT / 2)
+# How long Moonraker gets to restart itself after it updated itself.
+MOONRAKER_WAIT = min(60.0, READY_WAIT)
 POLL_EVERY = env_seconds("BOSUN_KLIPPER_POLL", 2.0, 0.05, 5.0)
 
 HALF_DONE = (
@@ -108,8 +112,8 @@ UPDATE_NOTICES = {
     "no_backup": "The config backup did not work, so nothing was updated: %s.",
     "firmware_jump": (
         "%s would go from %s to %s, which crosses a release: such a jump can need new firmware on the printer's boards "
-        "(%s), and flashing a board is manual. Nothing was sent. Tick \"I accept that a board may need new firmware\" "
-        "in the update form (accept_firmware_risk) to update anyway."),
+        "(%s), and flashing a board is manual. Nothing was sent. To do it anyway, use \"Update with the firmware risk "
+        "accepted\" on the Updates page (accept_firmware_risk)."),
     "refused": "Moonraker refused to update %s%s. Nothing else was sent.",
     "refused_rollback": "Moonraker refused to roll %s back%s. Nothing else was sent.",
     "old_api": (
@@ -158,9 +162,17 @@ def human_mb(value):
 
 # --- reading the update manager -------------------------------------------------------------------------------------
 
+def api_text(server):
+    """Moonraker sends `api_version` as a list ([1, 5, 0]) and `api_version_string` as text."""
+    listed = dict_of(server).get("api_version")
+    if isinstance(listed, list) and listed:
+        return ".".join(str(part) for part in listed[:3] if isinstance(part, int))
+    return clean_text(dict_of(server).get("api_version_string") or listed, 20)
+
+
 def api_tuple(server):
     """Moonraker's own `api_version` as (major, minor, patch), or None when it cannot be read."""
-    raw = clean_text(dict_of(server).get("api_version"), 20)
+    raw = api_text(server)
     if not raw:
         return None
     parts = raw.split(".")
@@ -230,7 +242,8 @@ def has_update(info):
         return True
     current = version_of(info)
     remote = remote_version_of(info)
-    return bool(current and remote and current != remote)
+    # Some web add-ons report `v1.39.0` installed and `1.39.0` available: the same version.
+    return bool(current and remote and current.lstrip("v") != remote.lstrip("v"))
 
 
 def warnings_of(info):
@@ -720,7 +733,7 @@ def updates_payload():
         "available": True,
         "notice": "",
         "readAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "apiVersion": clean_text(dict_of(reader.get("server")).get("api_version"), 20),
+        "apiVersion": api_text(reader.get("server")),
         "upgradeSupported": 1 if supports_upgrade(reader.get("server")) else 0,
         "busy": 1 if busy else 0,
         "printing": 1 if state in ("printing", "paused") else 0,
@@ -821,16 +834,22 @@ def wait_not_busy(opener, url, deadline, seconds):
         time.sleep(min(POLL_EVERY, max(0.1, min(limit, deadline) - time.monotonic())))
 
 
-def wait_klipper_ready(opener, url, deadline, seconds):
+def wait_klipper_ready(opener, url, deadline, seconds, old_process=None):
     """Poll until Klipper is ready again: right after an update it can be `startup` for 10 to 20 s, or the connection
-    can be missing while Moonraker restarts. Returns the last look (may be None)."""
+    can be missing while Moonraker restarts. A "ready" from the process that ran before the update (`old_process`) is
+    only believed after a short while: the restart may not have happened yet. Returns the last look (may be None)."""
     limit = time.monotonic() + seconds
+    settle = time.monotonic() + min(seconds, SETTLE_WAIT)
     last = None
     while True:
         reader, _why = glance(opener, url, deadline)
         if reader is not None:
             last = reader
-            if reader["connected"] and reader["klippy"] == "ready":
+            same = old_process is not None and reader["processId"] == old_process
+            if reader["connected"] and reader["klippy"] == "ready" and (not same or time.monotonic() >= settle):
+                return reader
+            # A Klipper that stopped on its own error stays there: no point in waiting the full time for "ready".
+            if reader["connected"] and reader["klippy"] in ("error", "shutdown") and time.monotonic() >= settle:
                 return reader
         left = min(limit, deadline) - time.monotonic()
         if left <= 0:
@@ -838,12 +857,30 @@ def wait_klipper_ready(opener, url, deadline, seconds):
         time.sleep(min(POLL_EVERY, max(0.1, left)))
 
 
+def wait_moonraker_version(opener, url, deadline, seconds, version):
+    """Poll until the running Moonraker is the installed one: it answers the update first and restarts itself after
+    that. Returns the version that runs at the end, "" when it cannot be read."""
+    limit = min(time.monotonic() + seconds, deadline)
+    running = ""
+    while True:
+        try:
+            server = result_of(get_json(opener, url, "/server/info", deadline))
+            running = clean_text(dict_of(server).get("moonraker_version"), 80)
+            if versions_match(version, running) is not False:
+                return running
+        except FetchError:
+            pass
+        if time.monotonic() >= limit:
+            return running
+        time.sleep(POLL_EVERY)
+
+
 def looks_like_mcu_mismatch(text):
     low = (text or "").lower()
     return any(phrase in low for phrase in MCU_MISMATCH_PHRASES)
 
 
-def klipper_outcome(old, new, before, after, boards):
+def klipper_outcome(old, new, before, after, boards, for_update=True):
     """(ok, sentence) for Klipper once the files are in place: the files, the process that runs them and its state.
 
     A version that did not change the running one is the half-done case: Moonraker may not restart services, so the
@@ -871,13 +908,15 @@ def klipper_outcome(old, new, before, after, boards):
         if message:
             text = "Klipper: %s is installed, but Klipper is %s, not ready. Klipper says: \"%s\"." % (
                 new, state or "in an unknown state", message)
+        boards = [board for board in boards if board["version"]]
         if looks_like_mcu_mismatch(message):
             text += " " + NOTICE_MCU_MISMATCH
             if boards:
                 text += " The boards report " + boards_label(boards) + "."
         elif boards:
             text += " The boards report " + boards_label(boards) + "."
-        text += " A rollback is available on the Updates page; Bosun did not roll anything back."
+        if for_update:
+            text += " A rollback is available on the Updates page; Bosun did not roll anything back."
         return False, text
     if match is None:
         return False, ("Klipper reports %s and its files are at %s, but Bosun could not read which version is running, "
@@ -1101,13 +1140,23 @@ def send_and_follow(opener, url, name, server, before, old, boards, deadline, fo
     if too_long:
         return False, UPDATE_NOTICES["busy_timeout"] + (" The answer was lost." if lost else "")
     step("Waiting for Klipper to be ready (at most 2 minutes)")
-    after = wait_klipper_ready(opener, url, deadline, READY_WAIT)
+    old_process = (before or {}).get("processId") if name == "klipper" else None
+    after = wait_klipper_ready(opener, url, deadline, READY_WAIT, old_process)
     new = version_of(version_info(status).get(name))
     if failure_message and not (old and new and new != old):
         template = UPDATE_NOTICES["refused"] if for_update else UPDATE_NOTICES["refused_rollback"]
         return False, template % (name, ": " + failure_message)
     if name == "klipper":
-        return klipper_outcome(old, new, before, after, boards)
+        return klipper_outcome(old, new, before, after, boards, for_update)
+    if name == "moonraker" and old and new and new != old:
+        step("Waiting for Moonraker to restart")
+        running = wait_moonraker_version(opener, url, deadline, MOONRAKER_WAIT, new)
+        if versions_match(new, running) is False:
+            return False, ("The new files are installed (%s), but the old Moonraker (%s) is still running: it is not "
+                           "allowed to restart services. Restart the Moonraker service, or roll back." % (new, running))
+    if failure_message:
+        return False, "%s: %s -> %s is installed, but Moonraker reported an error: \"%s\". Check it before you print." % (
+            name, old or "unknown", new, one_line(failure_message, 160))
     return other_outcome(name, old, new)
 
 

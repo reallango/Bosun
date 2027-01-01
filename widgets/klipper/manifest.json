@@ -2713,7 +2713,7 @@
           "updates": {
             "kind": "page",
             "title": "Updates {config.title}",
-            "description": "What is out of date on the printer: Klipper, Moonraker, Mainsail, Fluidd and every other add-on Moonraker's update manager reports, with the version each one runs, the version available, how far behind it is, whether the installed files differ from what runs, and the version a rollback would go to.",
+            "description": "What is out of date on the printer, and the version a rollback would go to.",
             "size": "lg",
             "load": {
               "updates": {
@@ -2966,8 +2966,16 @@
               {
                 "type": "editor",
                 "when": {
-                  "field": "config.control",
-                  "equals": "control"
+                  "all": [
+                    {
+                      "field": "config.control",
+                      "equals": "control"
+                    },
+                    {
+                      "field": "datasets.updates.firmwareWarning",
+                      "exists": true
+                    }
+                  ]
                 },
                 "fields": [
                   {

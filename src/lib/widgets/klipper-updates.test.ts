@@ -82,6 +82,8 @@ interface Printer {
   commands: boolean;
   processId: number;
   softwareVersion: string;
+  /** The version the running Moonraker reports; the files can be newer. */
+  moonrakerVersion: string;
   targets: Record<string, number>;
   mcu: Record<string, string>;
   /** Moonraker's `busy`, and how many status reads still report it. */
@@ -128,6 +130,7 @@ function printer(over: Partial<Printer> = {}): Printer {
     commands: false,
     processId: 1421,
     softwareVersion: MCU_VERSION,
+    moonrakerVersion: 'v0.11.0-12-g1234567',
     targets: { extruder: 0, heater_bed: 0 },
     mcu: { mcu: MCU_VERSION, 'mcu toolhead': 'v0.13.0-311-g6c2d0c0b' },
     busy: false,
@@ -195,6 +198,7 @@ function applyUpdate(p: Printer, name: string, rollback = false): void {
   }
   c.is_valid = true;
   c.is_dirty = false;
+  if (name === 'moonraker') p.moonrakerVersion = c.version;
   if (name === 'klipper') {
     p.processId += 1;
     p.softwareVersion = c.version;
@@ -324,9 +328,11 @@ function writeAnswer(p: Printer, url: URL, method: string, body: Obj | null, soc
       // Moonraker may not restart the services: the files are installed, the old process keeps running.
       const oldProcess = p.processId;
       const oldRunning = p.softwareVersion;
+      const oldMoonraker = p.moonrakerVersion;
       applyUpdate(p, target, rollback);
       p.processId = oldProcess;
       p.softwareVersion = oldRunning;
+      p.moonrakerVersion = oldMoonraker;
       return { ...errorAnswer(500, 'Interactive authentication required'), close: false };
     }
     case 'mcu':
@@ -384,8 +390,10 @@ async function startFake(p: Printer): Promise<Fake> {
               result: {
                 klippy_connected: p.connected,
                 klippy_state: p.connected ? p.klippy : 'disconnected',
-                moonraker_version: 'v0.11.0-12-g1234567',
-                api_version: p.apiVersion,
+                moonraker_version: p.moonrakerVersion,
+                // Moonraker's own shape: a list of numbers, and the same as text next to it.
+                api_version: p.apiVersion.split('.').map(Number),
+                api_version_string: p.apiVersion,
                 components: ['file_manager', 'history', 'update_manager'],
               },
             },
@@ -656,6 +664,16 @@ describe('the Updates table', () => {
     expect(row(data, 'klipper')).toMatchObject({ state: 'updating', canUpdate: false, canRollback: false });
     expect(String(row(data, 'klipper').stateLabel)).not.toMatch(/Cannot update/);
     expect(String(data.idleNotice)).toMatch(/updating something right now/);
+  });
+
+  it('reads 1.39.0 and v1.39.0 as the same version', async () => {
+    const p = printer();
+    p.components.fluidd.version = 'v1.39.0';
+    p.components.fluidd.remote_version = '1.39.0';
+    const out = await act(p, 'update_component', { name: 'fluidd' });
+    expect(out.ok).toBe(false);
+    expect(out.message).toMatch(/fluidd is already up to date/);
+    expect(out.upgrades).toHaveLength(0);
   });
 
   it('says so when the printer does not report its updates at all', async () => {
@@ -979,6 +997,20 @@ describe('updating one component', () => {
     // Bosun never rolls anything back by itself.
     expect(out.rollbacks).toEqual([]);
     expect(p.processId).toBe(1421);
+  });
+
+  it('does not call it a success when Moonraker itself, or an add-on, was only half updated', async () => {
+    const p = printer();
+    p.components.moonraker.remote_version = 'v0.11.0-41-gc390c46';
+    p.components.moonraker.commits_behind_count = 29;
+    p.behaviour.moonraker = 'half';
+    p.behaviour.mainsail = 'half';
+    const own = await act(p, 'update_component', { name: 'moonraker' });
+    expect(own.ok).toBe(false);
+    expect(own.message).toMatch(/old Moonraker \(v0\.11\.0-12-g1234567\) is still running/);
+    const addon = await act(p, 'update_component', { name: 'mainsail' });
+    expect(addon.ok).toBe(false);
+    expect(addon.message).toMatch(/v2\.9\.0 -> v2\.10\.1 is installed, but Moonraker reported an error: "Interactive authentication required"/);
   });
 
   it('quotes a failed update, and does not claim a version that is not there', async () => {
