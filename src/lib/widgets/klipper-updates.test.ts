@@ -1098,15 +1098,17 @@ describe('rolling one component back', () => {
     expect(p.backups).toHaveLength(1);
   });
 
-  it('stays possible while Klipper is in error, which is when it is needed', async () => {
-    const p = printer();
-    p.klippy = 'error';
-    p.stateMessage = 'MCU shutdown';
-    p.printState = 'error';
-    const out = await act(p, 'rollback_component', { name: 'klipper' });
-    expect(out.ok, out.run.stdout).toBe(true);
-    expect(out.rollbacks).toHaveLength(1);
-    expect(out.message).toMatch(/Klipper runs it/);
+  it('stays possible while Klipper is in error or shutdown, which is when it is needed', async () => {
+    for (const [state, message] of [['error', 'MCU shutdown'], ['shutdown', 'Klipper reports a shutdown']]) {
+      const p = printer();
+      p.klippy = state;
+      p.stateMessage = message;
+      p.printState = 'error';
+      const out = await act(p, 'rollback_component', { name: 'klipper' });
+      expect(out.ok, `${state}: ${out.run.stdout}`).toBe(true);
+      expect(out.rollbacks, state).toHaveLength(1);
+      expect(out.message, state).toMatch(/Klipper runs it/);
+    }
   });
 
   it('refuses a rollback while a print is paused or a heater is on, and below 500 MB', async () => {
