@@ -110,6 +110,14 @@ lost answer cannot pause a print twice, and a `400`/`404`/`503` is reported as t
 - "Status only" hides the buttons as well — the row under the tiles, the row actions of the Files page and the
   temperature and preheat controls — but the hiding is cosmetic: the refusal happens on the server whether the button was
   drawn or not.
+- An action's `when` is the browser's rule only: Bosun applies it while it draws the button (`actionApplies`) and
+  does **not** test it when it runs the action, so a REST call or an MCP tool can ask for `pause` on an idle printer. The
+  script reads the printer and refuses; nothing in this package treats a drawn button as a permission.
+- **One thing a package cannot see.** "Status only" is a setting of *one widget*. If the same printer is on two
+  widgets of one dashboard, each keeps its own setting, and a package script cannot look at the other widget's settings
+  (a host script runs with the parameters of the widget that ran it and no other). Two widgets for one printer therefore
+  need the setting twice; the value that counts is always the one of the widget (or of the MCP call) that acts, and it is
+  never taken from the caller.
 - Turning it on needs `klipper.admin`; `klipper.start`, `klipper.pause`, `klipper.cancel`, `klipper.temperature`,
   `klipper.files`, `klipper.update` and `klipper.estop` are admin permissions too, so an administrator grants each of
   them to a person or an API key. The emergency stop is implied by start, pause, cancel and temperature: whoever can move
