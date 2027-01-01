@@ -196,7 +196,7 @@ async function startFake(w: World): Promise<Fake> {
         const folder = (url.searchParams.get('path') ?? '').replace(/^\/?gcodes\/?/, '');
         if (folder.split('/').includes('..')) return answer(400, { error: { code: 400, message: 'Invalid path' } });
         if (folder && !w.files.some(file => file.path.startsWith(`${folder}/`))) {
-          return answer(404, { error: { code: 404, message: 'Not found' } });
+          return answer(400, { error: { code: 400, message: 'Not found' } });
         }
         return answer(200, { result: directoryOf(w, folder) });
       }

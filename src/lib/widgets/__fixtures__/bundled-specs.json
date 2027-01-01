@@ -17749,7 +17749,10 @@
                     },
                     "success": {
                       "field": "data.state",
-                      "equals": "printing"
+                      "in": [
+                        "printing",
+                        "complete"
+                      ]
                     }
                   },
                   "bar": "{data.progressPct}",
@@ -17794,7 +17797,10 @@
                         },
                         "success": {
                           "field": "data.state",
-                          "equals": "printing"
+                          "in": [
+                            "printing",
+                            "complete"
+                          ]
                         }
                       },
                       "bar": "{data.progressPct}",
@@ -17835,7 +17841,10 @@
                         },
                         "success": {
                           "field": "data.state",
-                          "equals": "printing"
+                          "in": [
+                            "printing",
+                            "complete"
+                          ]
                         }
                       }
                     }
@@ -17870,13 +17879,38 @@
                     },
                     "success": {
                       "field": "data.state",
-                      "equals": "printing"
+                      "in": [
+                        "printing",
+                        "complete"
+                      ]
                     }
                   }
                 },
                 {
                   "label": "Progress",
                   "value": "{data.progressPct}",
+                  "tone": {
+                    "danger": {
+                      "field": "data.state",
+                      "equals": "error"
+                    },
+                    "warning": {
+                      "field": "data.state",
+                      "in": [
+                        "paused",
+                        "unknown",
+                        "disconnected",
+                        "startup"
+                      ]
+                    },
+                    "success": {
+                      "field": "data.state",
+                      "in": [
+                        "printing",
+                        "complete"
+                      ]
+                    }
+                  },
                   "bar": "{data.progressPct}",
                   "unit": "%",
                   "decimals": 0,
@@ -18229,7 +18263,10 @@
                     },
                     "success": {
                       "field": "data.state",
-                      "equals": "printing"
+                      "in": [
+                        "printing",
+                        "complete"
+                      ]
                     }
                   },
                   "bar": "{data.progressPct}",
@@ -18274,7 +18311,10 @@
                         },
                         "success": {
                           "field": "data.state",
-                          "equals": "printing"
+                          "in": [
+                            "printing",
+                            "complete"
+                          ]
                         }
                       },
                       "bar": "{data.progressPct}",
@@ -18315,7 +18355,10 @@
                         },
                         "success": {
                           "field": "data.state",
-                          "equals": "printing"
+                          "in": [
+                            "printing",
+                            "complete"
+                          ]
                         }
                       }
                     }
@@ -18384,7 +18427,10 @@
                     },
                     "success": {
                       "field": "data.state",
-                      "equals": "printing"
+                      "in": [
+                        "printing",
+                        "complete"
+                      ]
                     }
                   },
                   "bar": "{data.progressPct}",
@@ -18994,6 +19040,7 @@
                 "type": "string",
                 "maxLength": 300,
                 "pattern": "^(?:[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199})(?:/[^\\u0000-\\u001f\\u007f/\\\\.][^\\u0000-\\u001f\\u007f/\\\\]{0,199}){0,4}$",
+                "from": "path",
                 "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
               }
             },
@@ -20271,7 +20318,7 @@
           "control": {
             "kind": "page",
             "title": "Control {config.title}",
-            "description": "The printer's camera, its state, its temperatures, pause and resume, cancel, the emergency stop, its print files and its recent print history: one page to watch and run it.",
+            "description": "Watch and run this printer: camera, state, temperatures, print files and recent prints.",
             "size": "lg",
             "load": {
               "summary": {
@@ -20341,18 +20388,6 @@
                           "field": "config.camera",
                           "notEquals": true
                         }
-                      },
-                      {
-                        "type": "camera",
-                        "mode": "latest",
-                        "history": true,
-                        "rotate": "{datasets.summary.camera.rotation}",
-                        "flipX": "{datasets.summary.camera.flipHorizontal}",
-                        "flipY": "{datasets.summary.camera.flipVertical}",
-                        "when": {
-                          "field": "config.camera",
-                          "equals": true
-                        }
                       }
                     ]
                   },
@@ -20365,11 +20400,55 @@
                           {
                             "label": "State",
                             "value": "{datasets.summary.stateLabel}",
-                            "sub": "Klipper {datasets.summary.klipperState}"
+                            "sub": "Klipper {datasets.summary.klipperState}",
+                            "tone": {
+                              "danger": {
+                                "field": "datasets.summary.state",
+                                "equals": "error"
+                              },
+                              "warning": {
+                                "field": "datasets.summary.state",
+                                "in": [
+                                  "paused",
+                                  "unknown",
+                                  "disconnected",
+                                  "startup"
+                                ]
+                              },
+                              "success": {
+                                "field": "datasets.summary.state",
+                                "in": [
+                                  "printing",
+                                  "complete"
+                                ]
+                              }
+                            }
                           },
                           {
                             "label": "Progress",
                             "value": "{datasets.summary.progressPct}",
+                            "tone": {
+                              "danger": {
+                                "field": "datasets.summary.state",
+                                "equals": "error"
+                              },
+                              "warning": {
+                                "field": "datasets.summary.state",
+                                "in": [
+                                  "paused",
+                                  "unknown",
+                                  "disconnected",
+                                  "startup"
+                                ]
+                              },
+                              "success": {
+                                "field": "datasets.summary.state",
+                                "in": [
+                                  "printing",
+                                  "complete"
+                                ]
+                              }
+                            },
                             "bar": "{datasets.summary.progressPct}",
                             "unit": "%",
                             "decimals": 0,
@@ -20379,18 +20458,48 @@
                             }
                           },
                           {
-                            "label": "Left",
-                            "value": "{datasets.summary.remainingLabel}",
+                            "label": "{datasets.summary.nozzle.label}",
+                            "value": "{datasets.summary.nozzle.temp}",
+                            "sub": "target {datasets.summary.nozzle.targetLabel}",
+                            "unit": "°C",
+                            "decimals": 0,
+                            "format": "temp",
                             "when": {
-                              "field": "datasets.summary.remainingLabel",
+                              "field": "datasets.summary.nozzle.temp",
                               "exists": true
                             }
                           },
+                          {
+                            "label": "{datasets.summary.bed.label}",
+                            "value": "{datasets.summary.bed.temp}",
+                            "sub": "target {datasets.summary.bed.targetLabel}",
+                            "unit": "°C",
+                            "decimals": 0,
+                            "format": "temp",
+                            "when": {
+                              "field": "datasets.summary.bed.temp",
+                              "exists": true
+                            }
+                          }
+                        ],
+                        "columns": 2
+                      },
+                      {
+                        "type": "info",
+                        "items": [
                           {
                             "label": "File",
                             "value": "{datasets.summary.filename}",
                             "when": {
                               "field": "datasets.summary.filename",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Left",
+                            "value": "{datasets.summary.remainingLabel}",
+                            "when": {
+                              "field": "datasets.summary.remainingLabel",
                               "exists": true
                             }
                           },
@@ -20423,35 +20532,6 @@
                           "field": "config.control",
                           "equals": "control"
                         }
-                      },
-                      {
-                        "type": "stat",
-                        "items": [
-                          {
-                            "label": "{datasets.summary.nozzle.label}",
-                            "value": "{datasets.summary.nozzle.temp}",
-                            "sub": "target {datasets.summary.nozzle.targetLabel}",
-                            "unit": "°C",
-                            "decimals": 0,
-                            "format": "temp",
-                            "when": {
-                              "field": "datasets.summary.nozzle.temp",
-                              "exists": true
-                            }
-                          },
-                          {
-                            "label": "{datasets.summary.bed.label}",
-                            "value": "{datasets.summary.bed.temp}",
-                            "sub": "target {datasets.summary.bed.targetLabel}",
-                            "unit": "°C",
-                            "decimals": 0,
-                            "format": "temp",
-                            "when": {
-                              "field": "datasets.summary.bed.temp",
-                              "exists": true
-                            }
-                          }
-                        ]
                       },
                       {
                         "type": "view",
@@ -20530,8 +20610,20 @@
                           }
                         ],
                         "when": {
-                          "field": "config.control",
-                          "equals": "control"
+                          "all": [
+                            {
+                              "field": "config.control",
+                              "equals": "control"
+                            },
+                            {
+                              "field": "datasets.summary.state",
+                              "notEquals": "printing"
+                            },
+                            {
+                              "field": "datasets.summary.state",
+                              "notEquals": "paused"
+                            }
+                          ]
                         }
                       },
                       {
@@ -20548,6 +20640,26 @@
                     ]
                   }
                 ]
+              },
+              {
+                "type": "section",
+                "title": "Pictures of this printer",
+                "defaultOpen": false,
+                "badges": [],
+                "blocks": [
+                  {
+                    "type": "camera",
+                    "mode": "latest",
+                    "history": true,
+                    "rotate": "{datasets.summary.camera.rotation}",
+                    "flipX": "{datasets.summary.camera.flipHorizontal}",
+                    "flipY": "{datasets.summary.camera.flipVertical}"
+                  }
+                ],
+                "when": {
+                  "field": "config.camera",
+                  "equals": true
+                }
               },
               {
                 "type": "upload",
