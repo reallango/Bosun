@@ -998,16 +998,17 @@ describe('the Klipper package', () => {
     const writes = ['command', 'delete_file', 'preheat', 'start', 'temperature', 'check_updates', 'update_component',
       'rollback_component'];
     const updaters = ['updates', 'check_updates', 'update_component', 'rollback_component'];
-    const camera = ['camera_frames', 'summary'];
     const files = ['download_file', 'thumbnail', 'upload_file'];
     for (const [id, script] of Object.entries(scripts)) {
       const full = ((script as unknown as { include: Record<string, string[]> }).include).linux;
       const include = updaters.includes(id) ? full.slice(0, -1) : full;
-      expect(include[0], id).toBe('scripts/lib/moonraker.sh');
+      // A stream's program travels on the command line on a POSIX host, so those bring their own small fragment alone.
+      if (id !== 'camera_frames' && !files.includes(id)) expect(include[0], id).toBe('scripts/lib/moonraker.sh');
       if (updaters.includes(id)) expect(full[full.length - 1], id).toBe('scripts/lib/moonraker-update.sh');
       if (writes.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-control.sh']);
-      else if (camera.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-camera.sh']);
-      else if (files.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-files.sh']);
+      else if (id === 'camera_frames') expect(include, id).toEqual(['scripts/lib/moonraker-camera.sh']);
+      else if (id === 'summary') expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-camera.sh']);
+      else if (files.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker-files.sh']);
       else expect(include, id).toEqual(['scripts/lib/moonraker.sh']);
     }
   });
