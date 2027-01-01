@@ -551,7 +551,9 @@ one of the package's `download` actions whose `stream.type` is an image type:
 ```
 
 The same permission as the action is checked, a picture that fails renders nothing, and only Bosun's own stream route is
-ever used — an external URL is not accepted.
+ever used — an external URL is not accepted. The URL Bosun builds carries the action's own parameters filled from the row
+plus `widget_id` (the widget instance the picture belongs to), which never reaches the script: it is a scope, and it is
+what the audit entry names. An `upload` and a `download` accept it in the query string for the same reason.
 
 
 The check runs immediately before the command or job starts, so it protects what is already running: work that begins

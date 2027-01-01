@@ -105,12 +105,13 @@ function RowIcon({ src }: { src: string }) {
  * that action's own parameters filled from the row. Nothing else can be pointed at, so the browser only ever fetches
  * something Bosun serves for this widget.
  */
-function pictureUrl(serverId: string, widgetType: string, action: string, params: Record<string, string>, row: Row): string {
+function pictureUrl(serverId: string, widgetType: string, widgetId: string | undefined, action: string, params: Record<string, string>, row: Row): string {
   const query = new URLSearchParams();
   for (const [name, template] of Object.entries(params)) {
     const value = fillTemplate(template, row);
     if (value) query.set(name, value);
   }
+  if (widgetId) query.set('widget_id', widgetId);
   const qs = query.toString();
   return `/api/servers/${encodeURIComponent(serverId)}/widget-streams/${encodeURIComponent(widgetType)}/${encodeURIComponent(action)}${qs ? `?${qs}` : ''}`;
 }
@@ -341,7 +342,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
             <li key={i} {...rowProps(row)} className={`flex items-center gap-2 py-1.5 ${clickable ? 'cursor-pointer hover:bg-muted' : ''}`}>
               {r.dot && <span className={`size-2 shrink-0 rounded-full ${DOT[r.dot.colors[String(getPath(row, r.dot.field) ?? '')]] || 'bg-muted-foreground'}`} aria-hidden />}
               {r.image && pictureActionAllowed(r.image.action) && (
-                <RowPicture src={pictureUrl(serverId, widgetType, r.image.action, r.image.params, row)} />
+                <RowPicture src={pictureUrl(serverId, widgetType, widgetId, r.image.action, r.image.params, row)} />
               )}
               <div className="min-w-0 flex-1">
                 <div className={`flex flex-wrap gap-x-2 gap-y-0.5 ${iconSrc ? 'items-center' : 'items-baseline'}`}>
@@ -422,7 +423,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                     ? (text ? <span className={`inline-block whitespace-nowrap rounded px-1 ${tone ? BADGE_TONE[tone] : 'bg-muted'}`}>{text}</span> : null)
                     : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text;
                   const picture = c.image && pictureActionAllowed(c.image.action)
-                    ? <RowPicture src={pictureUrl(serverId, widgetType, c.image.action, c.image.params, row)} className="size-6" />
+                    ? <RowPicture src={pictureUrl(serverId, widgetType, widgetId, c.image.action, c.image.params, row)} className="size-6" />
                     : null;
                   const toggle = ci === 0 && hasExpand
                     ? (lines.length > 0

@@ -595,6 +595,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const streamUrlFor = (action: PublicActionLike, params: Record<string, unknown>): string => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) qs.set(k, String(v));
+    // Level 36: the widget instance the download was asked from, for the audit entry (never a script argument).
+    if (ui.widgetId) qs.set('widget_id', ui.widgetId);
     return `/api/servers/${encodeURIComponent(serverId)}/widget-streams/${encodeURIComponent(widgetType)}/${encodeURIComponent(action.id)}?${qs.toString()}`;
   };
   const streamUrl = (action: PublicActionLike, item?: FileItem | null): string => {
@@ -944,7 +946,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     for (const [name, value] of Object.entries(params)) {
       if (value !== undefined && value !== null) qs.set(name, String(value));
     }
-    if (ui.widgetId) qs.set('widgetId', ui.widgetId);
+    // Level 36: which widget instance the upload ran from, so the post step reads its settings and the audit entry says so.
+    if (ui.widgetId) qs.set('widget_id', ui.widgetId);
     return `/api/servers/${encodeURIComponent(serverId)}/widget-streams/${encodeURIComponent(widgetType)}/${encodeURIComponent(action.id)}?${qs.toString()}`;
   };
 

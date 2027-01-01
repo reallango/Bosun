@@ -244,7 +244,7 @@ describe('the File Manager ownership UI text', () => {
 
   it('shows the apply step message after an upload', () => {
     const block = read('src/components/widgets/declarative/FilesBlock.tsx');
-    expect(block).toContain("qs.set('widgetId'");
+    expect(block).toContain("qs.set('widget_id'");
     expect(block).toContain('body.message');
     expect(block).toContain('setNotice');
   });
