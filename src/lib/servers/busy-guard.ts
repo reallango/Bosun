@@ -211,6 +211,9 @@ export async function askGuard(serverId: string, instance: ActiveGuard): Promise
       const reason = sanitizeHostText(body.reason);
       return { state: 'busy', widgetType, label: who, reason: reason || `${who} says the host is busy` };
     }
+    // `null` is the documented "cannot tell": the script's own reason is what a person can act on.
+    const why = sanitizeHostText(body.reason);
+    if (body.busy === null && why) return { state: 'unknown', widgetType, label: who, reason: why };
     const answer = body.busy === null ? 'null' : body.busy === undefined ? 'nothing' : JSON.stringify(body.busy);
     return unknown(`${who} answered busy: ${sanitizeHostText(answer, 60)} instead of true or false`);
   } catch (error) {
