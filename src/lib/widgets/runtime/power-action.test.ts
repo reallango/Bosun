@@ -15,6 +15,20 @@ const state = vi.hoisted(() => ({
 vi.mock('@/lib/servers/power', () => ({
   performServerPower: async (...args: unknown[]) => { state.calls.push(args); return state.outcome; },
 }));
+
+const guard = vi.hoisted(() => ({
+  calls: [] as unknown[][],
+  response: null as NextResponse | null,
+  /** The instances could not be read (the database query threw): the check itself failed. */
+  throws: false,
+}));
+vi.mock('@/lib/servers/busy-guard', () => ({
+  guardHostBusy: async (...args: unknown[]) => {
+    guard.calls.push(args);
+    if (guard.throws) throw new Error('rqlite: no leader');
+    return guard.response;
+  },
+}));
 vi.mock('@/lib/db/rqlite-client', () => ({
   rqlite: { execute: async (...args: unknown[]) => { state.executed.push(args); }, query: async () => ({ values: [] }) },
 }));
@@ -28,6 +42,7 @@ vi.mock('@/lib/widgets/runtime/invalidate', () => ({
 }));
 vi.mock('@/lib/widgets/runtime/execute', () => ({
   loadInstance: async () => null,
+  loadServer: async () => ({ id: 's1', platform: 'linux' }),
   prepareScriptAction: async (_serverId: string, _loaded: unknown, action: { id: string; script?: string }, rawParams: unknown) => {
     state.prepared.push([action.id, rawParams]);
     return { scriptId: action.script ?? action.id, args: {}, credentials: {} };
@@ -59,6 +74,9 @@ beforeEach(() => {
   state.scriptsRun = [];
   state.prepared = [];
   state.audits = [];
+  guard.calls = [];
+  guard.response = null;
+  guard.throws = false;
 });
 
 describe('the instance label of a widget action run', () => {
@@ -90,7 +108,7 @@ describe('a widget power action', () => {
     const res = await runWidgetAction(auth, 's1', loaded, action, { confirm: true }, { ip: '10.0.0.5' });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ data: { success: true, action: 'restart' } });
-    expect(state.calls).toEqual([[auth, 's1', 'restart', true, '10.0.0.5']]);
+    expect(state.calls).toEqual([[auth, 's1', 'restart', true, '10.0.0.5', { allowOverride: false, overrideBusy: undefined, overrideText: undefined }]]);
     expect(state.invalidated).toEqual([['s1']]);
     expect(state.executed).toHaveLength(1);
     const [sql, params] = state.executed[0] as [string, unknown[]];
@@ -227,5 +245,89 @@ describe('followUpOutcome', () => {
     expect(followUpOutcome({ error: { message: 'not allowed' } })).toEqual({ success: false, message: 'not allowed' });
     expect(followUpOutcome({ success: true, message: 'flat is not the envelope' })).toEqual({ success: false, message: null });
     expect(followUpOutcome(null)).toEqual({ success: false, message: null });
+  });
+});
+
+describe('a disruptive action and the busy guard', () => {
+  const install = {
+    id: 'install_updates', label: 'Install updates', permission: 'updates.install', kind: 'script', as: 'service',
+    script: 'install', command: '', params: {}, timeoutSec: 600, disruptive: true, result: 'toast', after: 'none',
+  } as never;
+  const spec = { actions: [install], scripts: { install: { as: 'service', params: {} } } } as never;
+  const run = (over: Record<string, unknown> = {}, opts: Record<string, unknown> = {}) => runWidgetAction(
+    auth, 's1', { type: 'updates', packageId: 'updates', spec, network: [], credentials: [] } as never, install, { confirm: true, ...over }, opts,
+  );
+
+  it('asks the guard once, right before the script runs, and runs it when the host is free', async () => {
+    state.scriptResults = [{ stdout: 'DONE Installed 3 updates.\n', stderr: '', exitCode: 0, timedOut: false, success: true, protocol: { steps: [], progress: null, done: 'Installed 3 updates.', error: null, lines: [] } }];
+    const res = await run();
+    expect(res.status).toBe(200);
+    expect(guard.calls).toHaveLength(1);
+    expect(guard.calls[0].slice(0, 2)).toEqual([auth, 's1']);
+    expect(guard.calls[0][2]).toMatchObject({ action: 'install_updates', widgetType: 'updates', permission: 'updates.install', allowOverride: false });
+    expect(state.scriptsRun).toEqual(['install']);
+  });
+
+  it('does not ask it for an action that is not disruptive', async () => {
+    const plain = { ...(install as object), disruptive: undefined } as never;
+    state.scriptResults = [{ stdout: 'DONE ok\n', stderr: '', exitCode: 0, timedOut: false, success: true, protocol: { steps: [], progress: null, done: 'ok', error: null, lines: [] } }];
+    const res = await runWidgetAction(auth, 's1', { type: 'updates', packageId: 'updates', spec, network: [], credentials: [] } as never, plain, { confirm: true });
+    expect(res.status).toBe(200);
+    expect(guard.calls).toEqual([]);
+    expect(state.scriptsRun).toEqual(['install']);
+  });
+
+  it('returns the refusal unchanged and runs nothing on the host', async () => {
+    guard.response = NextResponse.json({ error: { message: 'Parity check is busy: 62% done.', code: 'HOST_BUSY' } }, { status: 409 });
+    const res = await run();
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: { code: 'HOST_BUSY', message: 'Parity check is busy: 62% done.' } });
+    expect(state.scriptsRun).toEqual([]);
+    expect(state.audits).toEqual([]);
+  });
+
+  it('passes the override of the REST route through, and nothing for any other caller', async () => {
+    state.scriptResults = [
+      { stdout: 'DONE ok\n', stderr: '', exitCode: 0, timedOut: false, success: true, protocol: { steps: [], progress: null, done: 'ok', error: null, lines: [] } },
+      { stdout: 'DONE ok\n', stderr: '', exitCode: 0, timedOut: false, success: true, protocol: { steps: [], progress: null, done: 'ok', error: null, lines: [] } },
+    ];
+    await run({ override_busy: true, override_text: 'tower' }, { allowOverride: true });
+    expect(guard.calls[0][2]).toMatchObject({ allowOverride: true, overrideBusy: true, overrideText: 'tower' });
+    // An MCP call, a schedule or an access request never sets allowOverride: the fields are inert for them.
+    await run({ override_busy: true, override_text: 'tower' });
+    expect(guard.calls[1][2]).toMatchObject({ allowOverride: false, overrideBusy: true, overrideText: 'tower' });
+  });
+
+  it('runs nothing when the check itself fails: a script action', async () => {
+    guard.throws = true;
+    await expect(run()).rejects.toThrow(/no leader/);
+    expect(guard.calls).toHaveLength(1);
+    expect(state.scriptsRun).toEqual([]);
+    // The throw is recorded as a failed action, and nothing ran on the host.
+    expect(state.audits.at(-1)).toMatchObject({ status: 'failure' });
+  });
+
+  it('runs nothing when the check itself fails: a command action', async () => {
+    const command = {
+      id: 'upgrade', label: 'Upgrade', permission: 'updates.install', kind: 'command', as: 'service',
+      command: 'apt-get upgrade -y', commands: { linux: 'apt-get upgrade -y' }, params: {}, timeoutSec: 600,
+      disruptive: true, result: 'toast', after: 'none',
+    } as never;
+    const commandSpec = { actions: [command], scripts: {} } as never;
+    guard.throws = true;
+    await expect(runWidgetAction(
+      auth, 's1', { type: 'updates', packageId: 'updates', spec: commandSpec, network: [], credentials: [] } as never, command, { confirm: true },
+    )).rejects.toThrow(/no leader/);
+    expect(guard.calls).toHaveLength(1);
+    expect(state.executed).toEqual([]);
+    expect(state.audits.at(-1)).toMatchObject({ status: 'failure' });
+  });
+
+  it('leaves the check to the power path for a power action', async () => {
+    const res = await runWidgetAction(auth, 's1', loaded, action, { confirm: true, override_busy: true, override_text: 'tower' }, { allowOverride: true });
+    expect(res.status).toBe(200);
+    expect(guard.calls).toEqual([]);
+    // The shared path gets the override and asks the guard itself.
+    expect(state.calls[0].slice(5)).toEqual([{ allowOverride: true, overrideBusy: true, overrideText: 'tower' }]);
   });
 });

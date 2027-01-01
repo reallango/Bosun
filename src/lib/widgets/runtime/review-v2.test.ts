@@ -59,3 +59,46 @@ describe('the install review of a package with scripts', () => {
     expect(r.permissions.length).toBeGreaterThan(0);
   });
 });
+
+describe('the install review of a package with a busy guard', () => {
+  const guardManifest = {
+    schema: 1, id: 'guardtest', name: 'Guard test', version: '1.0.0', description: 'A package with a busy guard.',
+    author: 'Bosun', requires: { api: 35 },
+    permissions: [
+      { id: 'guardtest.view', label: 'See it', description: 'See the widget.', group: 'Guard test', defaultLevel: 'viewer', risk: 'low', scope: 'server' },
+      { id: 'guardtest.install', label: 'Install', description: 'Install.', group: 'Guard test', defaultLevel: 'operator', risk: 'high', scope: 'server' },
+    ],
+    widgets: [{
+      type: 'guard_test', name: 'Guard test', display_name: 'Guard test', description: 'A widget with a guard.',
+      spec: {
+        version: 2,
+        data: { source: 'command', script: 'probe', as: 'service', parse: 'json', permission: 'guardtest.view' },
+        view: { type: 'text', text: '{output}' },
+        scripts: {
+          probe: { as: 'service', linux: 'scripts/probe.sh', params: {} },
+          busy: { as: 'service', linux: 'scripts/busy.sh', timeoutSec: 5, params: {} },
+          install: { as: 'service', linux: 'scripts/install.sh', params: {} },
+        },
+        actions: [{ id: 'install', label: 'Install', kind: 'script', permission: 'guardtest.install', variants: [{ script: 'install' }], disruptive: true }],
+        guard: { script: 'busy' },
+      },
+    }],
+  };
+
+  it('lists the guard script like any other, and says what it is for', () => {
+    const m = validateManifest(guardManifest);
+    if (!m.ok) throw new Error(m.error);
+    const r = reviewPackage(m.value);
+    const scripts = r.widgets.flatMap(w => w.scripts);
+    const busy = scripts.find(s => s.usedBy.some(u => /busy guard/.test(u)));
+    expect(busy).toBeDefined();
+    expect(busy!.usedBy.some(u => /read-only/.test(u))).toBe(true);
+    expect(scripts.length).toBe(3);
+    // Counted like any other command, so the guard shows up in the confirmation the admin reads.
+    const withoutGuard = JSON.parse(JSON.stringify(guardManifest)) as { widgets: { spec: Record<string, unknown> }[] };
+    delete withoutGuard.widgets[0].spec.guard;
+    const plain = validateManifest(withoutGuard);
+    if (!plain.ok) throw new Error(plain.error);
+    expect(r.commandCount).toBe(reviewPackage(plain.value).commandCount + 1);
+  });
+});

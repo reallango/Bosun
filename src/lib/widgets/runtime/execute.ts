@@ -223,7 +223,7 @@ export async function loadScriptText(packageId: string, script: ScriptSpec, plat
  * against the script's declaration and reach the script as data (environment variables), never as part of its text.
  * `ext.credentials` are the BOSUN_CRED_* values already resolved for this one script (see prepareScriptAction).
  */
-export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: string, args: unknown, ext: RunExtras & { jobId?: string; credentials?: ResolvedCredentials; secrets?: Record<string, string>; extraEnv?: Record<string, string> } = {}): Promise<ScriptResult> {
+export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: string, args: unknown, ext: RunExtras & { jobId?: string; credentials?: ResolvedCredentials; secrets?: Record<string, string>; extraEnv?: Record<string, string>; timeoutSec?: number } = {}): Promise<ScriptResult> {
   const script = loaded.spec.scripts?.[scriptId];
   if (!script) throw new RuntimeError(`The package has no script "${scriptId}"`, 404, 'SCRIPT_NOT_FOUND');
   const server = await loadServer(serverId);
@@ -236,7 +236,7 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   const secretValues = [...Object.values(secrets), ...(ext.credentials?.secrets ?? [])].filter(v => v.length >= 4);
   const scrub = (s: string) => secretValues.reduce((acc, v) => acc.split(v).join('***'), s);
   const onData = ext.onData && secretValues.length ? (t: string, isErr: boolean) => ext.onData!(scrub(t), isErr) : ext.onData;
-  const out = await runAs(server, script.as, inv.command, script.timeoutSec, inv.stdin, { onData, signal: ext.signal });
+  const out = await runAs(server, script.as, inv.command, ext.timeoutSec ?? script.timeoutSec, inv.stdin, { onData, signal: ext.signal });
   const stdout = clipOutput(scrub(out.stdout), ext.maxOutput);
   return { ...out, stdout, stderr: scrub(out.stderr).slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut, protocol: parseScriptOutput(stdout) };
 }

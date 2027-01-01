@@ -145,6 +145,11 @@ export interface ActionSpec extends ActionCommandAliases {
   /** Stream actions only: the script that moves the bytes and its limits. */
   stream?: StreamSpec;
   /**
+   * Level 35: the action destroys work in progress (an install, a long render), so Bosun asks the busy guard of every
+   * enabled widget instance on the server first and refuses while one says the host is busy (or cannot tell).
+   */
+  disruptive?: boolean;
+  /**
    * Display actions only: the package script that prints the endpoint (`protocol=vnc`, `host=`, `port=`, optional
    * `password=`). A `snapshot` provider (level 22) also names the scripts that return a frame and send input; the
    * endpoint's own `protocol=snapshot` selects it, so one action can serve VNC on one platform and snapshot on another.
@@ -341,6 +346,22 @@ export interface WidgetSpec {
   reachability?: ReachabilitySpec;
   /** Level 34: a read-only scan script the poller runs so core can report which objects a package owns (see ownership). */
   ownership?: OwnershipSpec;
+  /** Level 35: a read-only check that tells core whether the host is busy, so a disruptive action can be refused. */
+  guard?: GuardSpec;
+}
+
+/**
+ * Level 35: the "busy guard" a widget offers. `script` is read-only, takes every parameter from `args` (a
+ * `config.<path>` setting) or its own default, and prints one JSON object `{ "busy": true|false|null, "reason": "...",
+ * "label": "..." }`. `when` decides per widget instance whether the guard applies to this server; `timeoutSec` caps one
+ * run. Anything but a clear `busy: true` or `busy: false` (no output, bad JSON, a non-zero exit, a timeout, a lost
+ * connection) is UNKNOWN, which also blocks.
+ */
+export interface GuardSpec {
+  script: string;
+  args?: Record<string, string>;
+  when?: Cond;
+  timeoutSec?: number;
 }
 
 /**
@@ -671,7 +692,7 @@ function actionParams(raw: Obj, where: string): Validated<Record<string, ParamSp
 }
 
 /** The parts every kind of action shares: when it is offered, its confirmation, what it shows afterwards. */
-function actionTail(raw: Obj, where: string, ownPerms?: ReadonlySet<string>): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates' | 'followUp' | 'own' | 'stamp' | 'dismiss'>> {
+function actionTail(raw: Obj, where: string, ownPerms?: ReadonlySet<string>, v2?: boolean): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates' | 'followUp' | 'own' | 'stamp' | 'dismiss' | 'disruptive'>> {
   let when: Cond | undefined;
   if (raw.when !== undefined) {
     const c = cond(raw.when, `${where} "when"`);
@@ -731,7 +752,17 @@ function actionTail(raw: Obj, where: string, ownPerms?: ReadonlySet<string>): Va
     for (const k of Object.keys(raw.dismiss)) if (k !== 'rowParam') return fail(`${where}: "dismiss" only knows "rowParam"`);
     dismiss = { rowParam: raw.dismiss.rowParam };
   }
-  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}), ...(followUp ? { followUp } : {}), ...(own ? { own } : {}), ...(stamp ? { stamp } : {}), ...(dismiss ? { dismiss } : {}) } };
+  let disruptive: boolean | undefined;
+  if (raw.disruptive !== undefined) {
+    if (!v2) return fail(`${where}: "disruptive" needs spec version 2`);
+    if (typeof raw.disruptive !== 'boolean') return fail(`${where}: "disruptive" must be true or false`);
+    // Only the kinds that ask a guard honour it: a script or a command. A power action is always checked.
+    if (raw.disruptive && !['script', 'command', 'power'].includes(String(raw.kind))) {
+      return fail(`${where}: "disruptive" is only for a script or a command action (a power action is always checked)`);
+    }
+    if (raw.disruptive) disruptive = true;
+  }
+  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}), ...(followUp ? { followUp } : {}), ...(own ? { own } : {}), ...(stamp ? { stamp } : {}), ...(dismiss ? { dismiss } : {}), ...(disruptive ? { disruptive } : {}) } };
 }
 
 /** The parameters core fills for a post script; the package may not map them from settings. */
@@ -804,7 +835,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       || raw.screen !== undefined || (isObj(raw.params) && Object.keys(raw.params).length > 0)) {
       return fail(`${where}: a power action runs Bosun's built-in ${power}: it has no command, variants, parameters or screen`);
     }
-    const ptail = actionTail(raw, where, ownPerms);
+    const ptail = actionTail(raw, where, ownPerms, !!v2);
     if (!ptail.ok) return ptail;
     return {
       ok: true,
@@ -842,6 +873,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     const hasCommand = hasCommandFields(raw)
       || (isObj(raw.params) && Object.keys(raw.params).length > 0);
     if (hasCommand) return fail(`${where}: a terminal action opens the web terminal and cannot also have a command or parameters`);
+    if (raw.disruptive !== undefined) return fail(`${where}: "disruptive" is only for a script or a command action (a power action is always checked)`);
     let when: Cond | undefined;
     if (raw.when !== undefined) {
       const c = cond(raw.when, `${where} "when"`);
@@ -867,6 +899,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (hasCommandFields(raw) || raw.variants !== undefined || (isObj(raw.params) && Object.keys(raw.params).length > 0)) {
       return fail(`${where}: a screen action only opens a screen: it has no command, variants or parameters`);
     }
+    if (raw.disruptive !== undefined) return fail(`${where}: "disruptive" is only for a script or a command action (a power action is always checked)`);
     let swhen: Cond | undefined;
     if (raw.when !== undefined) { const c = cond(raw.when, `${where} "when"`); if (!c.ok) return c; swhen = c.value; }
     return {
@@ -887,7 +920,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (raw.post !== undefined) return fail(`${where}: a registry action runs in Bosun and has no post step`);
     const sparams = actionParams(raw, where);
     if (!sparams.ok) return sparams;
-    const stail = actionTail(raw, where, ownPerms);
+    const stail = actionTail(raw, where, ownPerms, !!v2);
     if (!stail.ok) return stail;
     const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!starget.ok) return fail(starget.error);
@@ -936,7 +969,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     }
     const sparams = actionParams(raw, where);
     if (!sparams.ok) return sparams;
-    const stail = actionTail(raw, where, ownPerms);
+    const stail = actionTail(raw, where, ownPerms, !!v2);
     if (!stail.ok) return stail;
     const dtarget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!dtarget.ok) return fail(dtarget.error);
@@ -998,7 +1031,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     }
     const streamCsp = raw.stream.csp === undefined ? undefined : text(raw.stream.csp, 300);
     if (streamCsp === null || (streamCsp !== undefined && /[\r\n]/.test(streamCsp))) return fail(`${where}: "stream.csp" must be short text`);
-    const stail = actionTail(raw, where, ownPerms);
+    const stail = actionTail(raw, where, ownPerms, !!v2);
     if (!stail.ok) return stail;
     const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!starget.ok) return fail(starget.error);
@@ -1031,7 +1064,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (!sparams.ok) return sparams;
     const variants = validateVariants(raw.variants, where, v2.scripts, sparams.value, credentialKinds);
     if (!variants.ok) return variants;
-    const stail = actionTail(raw, where, ownPerms);
+    const stail = actionTail(raw, where, ownPerms, !!v2);
     if (!stail.ok) return stail;
     if (stail.value.dismiss && !(stail.value.dismiss.rowParam in sparams.value)) {
       return fail(`${where}: "dismiss.rowParam" must name one of the action's parameters`);
@@ -1082,7 +1115,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
   if (!command.ok) return command;
   const timeoutSec = intIn(raw.timeoutSec, 1, 300, 30);
   if (timeoutSec === null) return fail(`${where}: timeoutSec must be 1-300`);
-  const tail = actionTail(raw, where, ownPerms);
+  const tail = actionTail(raw, where, ownPerms, !!v2);
   if (!tail.ok) return tail;
   const ctarget = validateTarget(raw.target, where, Object.keys(params.value));
   if (!ctarget.ok) return fail(ctarget.error);
@@ -1425,12 +1458,50 @@ function validateMetrics(raw: unknown, packageId: string | undefined): Validated
   return { ok: true, value: out };
 }
 
+/**
+ * Level 35: the busy guard. Its script must be askable with no caller input (every parameter comes from `args` or has a
+ * default), and it never takes a permission of its own: the action that asks it decides who may act.
+ */
+function validateGuard(raw: unknown, scripts: Record<string, ScriptSpec>): Validated<GuardSpec> {
+  if (!isObj(raw)) return fail('"guard" must be an object');
+  if (typeof raw.script !== 'string' || !(raw.script in scripts)) return fail('guard.script must name one of the package scripts');
+  const script = scripts[raw.script];
+  let args: Record<string, string> | undefined;
+  if (raw.args !== undefined) {
+    if (!isObj(raw.args)) return fail('guard.args must map script parameters to settings');
+    const entries = Object.entries(raw.args);
+    if (entries.length > 16) return fail('guard.args may map at most 16 parameters');
+    args = {};
+    for (const [name, path] of entries) {
+      if (!(name in script.params)) return fail(`the guard script "${raw.script}" has no parameter "${name}"`);
+      if (typeof path !== 'string' || !path.startsWith('config.') || !FIELD_RE.test(path)) return fail(`guard.args.${name} must be a setting such as "config.target"`);
+      args[name] = path;
+    }
+  }
+  const missing = Object.entries(script.params).filter(([name, p]) => !args?.[name] && p.default === undefined);
+  if (missing.length) {
+    return fail(`the guard script "${raw.script}" must take "${missing[0][0]}" from guard.args or declare a default (a guard is asked without a caller)`);
+  }
+  let when: Cond | undefined;
+  if (raw.when !== undefined) {
+    const c = cond(raw.when, 'guard "when"');
+    if (!c.ok) return c;
+    when = c.value;
+  }
+  const timeoutSec = raw.timeoutSec === undefined ? undefined : intIn(raw.timeoutSec, 1, 20, 5);
+  if (timeoutSec === null) return fail('guard.timeoutSec must be a whole number from 1 to 20');
+  return {
+    ok: true,
+    value: { script: raw.script, ...(args && Object.keys(args).length ? { args } : {}), ...(when ? { when } : {}), ...(timeoutSec !== undefined ? { timeoutSec } : {}) },
+  };
+}
+
 export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string[], packageId?: string, credentialKinds: readonly string[] = []): Validated<WidgetSpec> {
   if (!isObj(raw)) return fail('"spec" must be an object');
   if (raw.version !== 1 && raw.version !== 2) return fail('spec.version must be 1 or 2');
   const v2on = raw.version === 2;
   if (!v2on) {
-    for (const k of ['scripts', 'state', 'lookups', 'datasets', 'screens', 'menu'] as const) if (raw[k] !== undefined) return fail(`"${k}" needs spec version 2`);
+    for (const k of ['scripts', 'state', 'lookups', 'datasets', 'screens', 'menu', 'guard'] as const) if (raw[k] !== undefined) return fail(`"${k}" needs spec version 2`);
   }
   let looks: LooksSpec | undefined;
   if (raw.looks !== undefined) {
@@ -1551,6 +1622,12 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     if (!m.ok) return m;
     metrics = m.value;
   }
+  let guard: GuardSpec | undefined;
+  if (raw.guard !== undefined) {
+    const g = validateGuard(raw.guard, scripts.value);
+    if (!g.ok) return g;
+    guard = g.value;
+  }
   return {
     ok: true,
     value: {
@@ -1566,6 +1643,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
       ...(schedules.value.length ? { schedules: schedules.value } : {}),
       ...(reachability.value ? { reachability: reachability.value } : {}),
       ...(ownership ? { ownership } : {}),
+      ...(guard ? { guard } : {}),
     },
   };
 }
@@ -1745,7 +1823,7 @@ export function actionRunsOnWindows(spec: WidgetSpec, action: ActionSpec): boole
  * The part of a spec the browser needs: how to draw the widget and which actions exist, but
  * not the commands that implement them.
  */
-export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions' | 'scripts' | 'state' | 'lookups' | 'datasets'> & {
+export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions' | 'scripts' | 'state' | 'lookups' | 'datasets' | 'guard'> & {
   data: { source: DataSpec['source'] };
   actions: (Omit<ActionSpec, 'command' | 'commands' | 'as' | 'timeoutSec' | 'variants' | 'terminal' | 'post' | keyof ActionCommandAliases> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
   /** The permission of each dataset, so a screen can skip one the person may not load. */

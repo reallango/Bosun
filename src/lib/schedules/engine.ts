@@ -140,6 +140,16 @@ async function notifyFailure(row: ScheduleRow, runId: string, message: string): 
   });
 }
 
+/** A run the host's busy guard refused: one notice per run, worded as a skip, never as a crash. */
+async function notifySkipped(row: ScheduleRow, runId: string, message: string): Promise<void> {
+  await notify({
+    kind: 'alert', severity: 'warning', audience: 'admin', link: LINK,
+    title: `Scheduled run skipped: ${row.name}`.slice(0, 200),
+    message: message.slice(0, 2000), serverId: row.server_id,
+    dedupeKey: `schedule-skipped:${runId}`, data: { scheduleId: row.id, runId, skipped: true },
+  });
+}
+
 async function auditRun(row: ScheduleRow, userId: string | undefined, status: 'success' | 'failure' | 'pending', details: Record<string, unknown>, ip?: string): Promise<void> {
   await logAudit({
     userId, serverId: row.server_id, action: 'schedule.execute', category: 'schedules',
@@ -289,9 +299,16 @@ export async function executeScheduleRun(scheduleId: string, opts: { trigger: 's
       return { started: true, runId, status: 'skipped', message: reason };
     }
     const res = await runWidgetAction(requester, row.server_id, loaded, run.action, { params, confirm: true }, { ip: opts.ip });
-    const json = await res.json().catch(() => null) as { data?: { jobId?: string; status?: string; success?: boolean; message?: string; output?: string }; error?: { message?: string } } | null;
+    const json = await res.json().catch(() => null) as { data?: { jobId?: string; status?: string; success?: boolean; message?: string; output?: string }; error?: { message?: string; code?: string } } | null;
     if (res.status >= 400) {
       const message = json?.error?.message || `The action failed (HTTP ${res.status})`;
+      // The host's busy guard refused it: nothing ran, so this is a skip with a reason, not a failure of the action.
+      if (json?.error?.code === 'HOST_BUSY' || json?.error?.code === 'HOST_BUSY_UNKNOWN') {
+        await finishRun(runId, 'skipped', message);
+        await notifySkipped(row, runId, message);
+        await auditRun(row, requester.userId, 'failure', { run: runId, skipped: true, reason: message });
+        return { started: true, runId, status: 'skipped', message };
+      }
       await finishRun(runId, 'failed', message);
       await notifyFailure(row, runId, message);
       await auditRun(row, requester.userId, 'failure', { run: runId, error: message });
