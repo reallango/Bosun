@@ -331,7 +331,7 @@ interface Reading {
 /** An answer a test forces instead of the one the fake printer would give: a status code, a redirect, an oversized body. */
 interface Answer { status?: number; location?: string; big?: boolean; raw?: string }
 type Endpoint = '/server/info' | '/printer/info' | '/printer/objects/list' | '/printer/objects/query'
-  | '/server/files/metadata' | '/server/files/directory';
+  | '/server/files/metadata' | '/server/files/directory' | '/server/files/list' | '/server/history/list';
 
 /**
  * A printer as Moonraker reports it. The fake builds every answer from this in Moonraker's own shape: every answer is
@@ -565,12 +565,6 @@ function world(options: World = {}): World {
   };
 }
 
-/** A world whose printer is printing benchy.gcode (the state most control tests start from or change). */
-function printingWorld(options: World = {}): World {
-  return world({ ...options, live: { printState: 'printing', filename: 'benchy.gcode', progress: 0.42,
-    targets: { extruder: 210, heater_bed: 60 }, ...options.live } });
-}
-
 const GCODE_RE = /^SET_HEATER_TEMPERATURE HEATER=([A-Za-z0-9_][A-Za-z0-9_.\- ]{0,39}) TARGET=([0-9]+(?:\.[0-9]+)?)$/;
 
 /** What the fake printer does with one write, in Moonraker's shape: a status code and the body of its answer. */
@@ -701,7 +695,7 @@ async function startFake(world: World): Promise<Fake> {
     const method = req.method ?? '';
     if ((world.live?.hang ?? []).includes(url.pathname)) return; // never answers, so the script's budget decides
     const forced = world.over?.[url.pathname as Endpoint];
-    let answer = forced
+    const answer = forced
       ? { status: forced.status ?? 500, body: { error: { code: forced.status ?? 500, message: 'refused' } } as Obj }
       : method === 'GET' ? plainAnswer(world, url) : writeAnswer(world, url, method);
     const send = () => {
@@ -1853,7 +1847,6 @@ describe('the Klipper scripts are read-only', () => {
 describe('the Klipper controls on the screens', () => {
   const manifest = validateManifest(raw);
   if (!manifest.ok) throw new Error(manifest.error);
-  const widget = manifest.value.widgets[0];
   const spec = raw.widgets[0].spec as {
     actions: { id: string; label: string; permission?: string; when?: unknown; params?: Record<string, unknown>;
       confirm?: { text: string; destructive?: boolean } }[];
@@ -1866,7 +1859,7 @@ describe('the Klipper controls on the screens', () => {
   const publicAction = (id: string) => {
     const a = actions.get(id)!;
     return { id: a.id, label: a.label, permission: a.permission, when: a.when, params: a.params as never,
-      variants: undefined } as Parameters<typeof actionApplies>[0];
+      variants: undefined } as unknown as Parameters<typeof actionApplies>[0];
   };
 
   /** What a person may run, given the permissions granted to them (the emergency stop comes with four of them). */
@@ -1995,7 +1988,7 @@ describe('the Klipper controls on the screens', () => {
     expect(table.defaultSort).toBeDefined();
     // The free space is at the top, and it is the printer's own number.
     const info = files.blocks.find(block => block.type === 'info') as Extract<Block, { type: 'info' }>;
-    expect(info.path).toBe('datasets.files');
+    expect((info as unknown as { path?: string }).path).toBe('datasets.files');
     expect(info.items!.map(item => item.label)).toEqual(['Files', 'Free on the G-code disk', 'Disk used']);
     // No upload and no download action: the package cannot reach the printer during a file transfer (see the README).
     expect(spec.actions.some(action => (action as { kind?: string }).kind === 'upload'
@@ -2272,7 +2265,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     for (const name of names) {
       const fake = await printer({ printState: 'standby', files: [fileEntry(name)] });
       const { answer } = await run('start', widgetParams(fake.url, 'control', { file: name }));
-      expect(answer!.ok, `${name}: ${answer && answer.error}`).toBe(true);
+      expect(answer!.ok, `${name}: ${answer?.error ?? undefined}`).toBe(true);
       expect(new URL(writes(fake)[0].path, 'http://127.0.0.1').searchParams.get('filename'), name).toBe(name);
     }
   }, 60_000);
@@ -2379,7 +2372,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
   it('sends one fixed G-code line for a temperature, and nothing a caller wrote', async () => {
     const fake = await printer({ printState: 'standby', targets: { extruder: 0, heater_bed: 0 } });
     const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target: '200' }));
-    expect(answer, answer && answer.error).toMatchObject({ ok: true, confirmed: true });
+    expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true, confirmed: true });
     expect(endpoints(fake)).toEqual(['/printer/gcode/script']);
     expect(sentScript(writes(fake)[0])).toBe('SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200');
     expect(fake.requests.some(request => request.path.includes('configfile=settings'))).toBe(true);
@@ -2435,7 +2428,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
   it('turns every heater off, but never during a print', async () => {
     const fake = await printer({ printState: 'standby', targets: { extruder: 200, heater_bed: 60 } });
     const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: '', target: '0' }));
-    expect(answer, answer && answer.error).toMatchObject({ ok: true });
+    expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true });
     expect(answer!.message).toMatch(/Heaters off: Nozzle, Bed/);
     expect(writes(fake).map(sentScript)).toEqual(['SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0',
       'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=0']);
@@ -2450,7 +2443,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     const fake = await printer({ printState: 'standby', targets: { extruder: 0, heater_bed: 0 } });
     const { answer } = await run('preheat', widgetParams(fake.url, 'control',
       { preset: 'petg', petg_nozzle: '235', petg_bed: '80' }));
-    expect(answer, answer && answer.error).toMatchObject({ ok: true });
+    expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true });
     expect(writes(fake).map(sentScript)).toEqual(['SET_HEATER_TEMPERATURE HEATER=extruder TARGET=235',
       'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=80']);
     for (const preset of ['nylon', '../pla', 'PLA', 'pla; M112']) {
