@@ -49,8 +49,13 @@ function toolDir(): string {
 // -------------------------------------------------------------------------------------------------------------------
 const shOf = spawnSync('sh', ['-c', 'command -v sh'], { encoding: 'utf8' }).stdout.trim() || 'sh';
 const hasDash = hasSh && spawnSync('sh', ['-c', 'command -v dash >/dev/null 2>&1']).status === 0;
-// listAgeHours reads the time of the newest apt list file with `find -printf`, which is GNU find: every apt host has it.
+// listAgeHours reads the time of the apt update stamp, the partial folder or a list file with `find -printf`: that is GNU
+// find, which every apt host has.
 const hasFindPrintf = hasSh && spawnSync('sh', ['-c', 't=$(mktemp -d); find "$t" -printf "%T@\\n" >/dev/null 2>&1; r=$?; rm -rf "$t"; exit $r']).status === 0;
+// The refresh command. APT::Update::Error-Mode=any makes a failed index download an error: without it apt 2.8 prints
+// warnings only and exits 0 when there is no network.
+const APT_UPDATE = 'apt-get -o APT::Update::Error-Mode=any -o DPkg::Lock::Timeout=120 update';
+const SUDO_UPDATE = `sudo -n env DEBIAN_FRONTEND=noninteractive ${APT_UPDATE}`;
 
 /** A folder of fake commands first on the PATH, with one log file holding every call they got. */
 function fakeBin() {
@@ -152,8 +157,8 @@ esac`);
     expect(j).toMatchObject({ manager: 'apt', updatesAvailable: 1 });
     expect(j.refreshError).toBeUndefined();
     expect(box.calls()).toEqual([
-      'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update',
-      'apt-get -o DPkg::Lock::Timeout=120 update',
+      SUDO_UPDATE,
+      APT_UPDATE,
       'apt-get -s -o Debug::NoLocking=1 upgrade',
     ]);
   });
@@ -182,10 +187,35 @@ esac`);
     expect(j.refreshError).toMatch(/sudo: a password is required/);
   });
 
-  it.skipIf(!hasAwk || !hasFindPrintf)('reports how old the package list is, with a note once it is a week old', () => {
+  it.skipIf(!hasAwk)('a refresh that only warned is a failure: no network is not an up-to-date host', () => {
+    // apt 2.8 without network: exit 0, "W: Failed to fetch ... Temporary failure resolving" and no index at all.
+    box.sudoOk();
+    box.apt(`case " $* " in
+  *" update "*) printf 'W: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble/InRelease  Temporary failure resolving\\nW: Some index files failed to download. They have been ignored, or old ones used instead.\\n' >&2; exit 0 ;;
+  *" -s "*) : ;;
+  *) exit 7 ;;
+esac`);
+    const j = json(box.run(read('check.sh'), {}, { refresh: 'true' }));
+    expect(j.updatesAvailable).toBe(0);
+    expect(j.refreshError).toMatch(/The package list could not be refreshed/);
+    expect(j.refreshError).toMatch(/Some index files failed to download/);
+  });
+
+  it.skipIf(!hasAwk)('the harmless sudo hostname warning is not quoted as the reason', () => {
+    box.fake('sudo', `printf 'sudo: unable to resolve host build-01: Temporary failure in name resolution\\n' >&2\nprintf 'W: Failed to fetch http://repo.example/x 404  Not Found\\n' >&2\nexit 1`);
+    box.apt(`case " $* " in *" -s "*) printf 'Inst a [1] (2 x)\\n' ;; *) exit 7 ;; esac`);
+    const j = json(box.run(read('check.sh'), {}, { refresh: 'true' }));
+    expect(j.updatesAvailable).toBe(1);
+    expect(j.refreshError).toMatch(/404  Not Found/);
+    expect(j.refreshError).not.toMatch(/unable to resolve host/);
+    expect(j.refreshError).not.toMatch(/name resolution/);
+  });
+
+  it.skipIf(!hasAwk || !hasFindPrintf)('reports how old the package list is from a list file, and notes it past a week', () => {
     const lists = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-lists-'));
     try {
       box.apt(`case " $* " in *" -s "*) printf 'Inst a [1] (2 x)\\n' ;; *) exit 7 ;; esac`);
+      // no stamp and no partial folder: the list file is the last resort
       const env = { BOSUN_APT_LISTS: lists, BOSUN_APT_STAMP: path.join(lists, 'missing') };
       const file = path.join(lists, 'deb.debian.org_debian_dists_trixie_InRelease');
       fs.writeFileSync(file, 'x');
@@ -204,7 +234,27 @@ esac`);
     } finally { fs.rmSync(lists, { recursive: true, force: true }); }
   });
 
-  it.skipIf(!hasAwk || !hasFindPrintf)('takes the update stamp when it is newer than the list, and leaves the age out when it cannot tell', () => {
+  it.skipIf(!hasAwk || !hasFindPrintf)('prefers the partial folder apt touches on every update to the server time of the files', () => {
+    // apt gives a list file the Last-Modified time of the server, so a list fetched a minute ago can look days old.
+    const lists = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-lists-'));
+    try {
+      box.apt(`case " $* " in *" -s "*) printf 'Inst a [1] (2 x)\\n' ;; *) exit 7 ;; esac`);
+      const file = path.join(lists, 'list');
+      fs.writeFileSync(file, 'x');
+      const fortyDaysAgo = Date.now() / 1000 - 40 * 24 * 3600;
+      fs.utimesSync(file, fortyDaysAgo, fortyDaysAgo);
+      const partial = path.join(lists, 'partial');
+      fs.mkdirSync(partial);
+      const threeHoursAgo = Date.now() / 1000 - 3 * 3600;
+      fs.utimesSync(partial, threeHoursAgo, threeHoursAgo);
+      const j = json(box.run(read('check.sh'), { BOSUN_APT_LISTS: lists, BOSUN_APT_STAMP: path.join(lists, 'missing') }));
+      expect(j.listAgeHours).toBeGreaterThanOrEqual(2);
+      expect(j.listAgeHours).toBeLessThanOrEqual(4);
+      expect(j.listAgeNote).toBeUndefined();
+    } finally { fs.rmSync(lists, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(!hasAwk || !hasFindPrintf)('takes the update stamp first, and leaves the age out when it cannot tell', () => {
     const lists = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-lists-'));
     try {
       box.apt(`case " $* " in *" -s "*) printf 'Inst a [1] (2 x)\\n' ;; *) exit 7 ;; esac`);
@@ -212,6 +262,8 @@ esac`);
       fs.writeFileSync(file, 'x');
       const monthAgo = Date.now() / 1000 - 30 * 24 * 3600;
       fs.utimesSync(file, monthAgo, monthAgo);
+      fs.mkdirSync(path.join(lists, 'partial'));
+      fs.utimesSync(path.join(lists, 'partial'), monthAgo, monthAgo);
       const stamp = path.join(lists, 'update-success-stamp');
       fs.writeFileSync(stamp, '');
       const twoHoursAgo = Date.now() / 1000 - 2 * 3600;
@@ -224,6 +276,30 @@ esac`);
       expect(unknown.listAgeHours).toBeUndefined();
       expect(unknown.listAgeNote).toBeUndefined();
       expect(unknown.updatesAvailable).toBe(1);
+    } finally { fs.rmSync(lists, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(!hasAwk || !hasFindPrintf)('never shows the age note next to a refresh that worked', () => {
+    const lists = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-lists-'));
+    try {
+      box.sudoOk();
+      box.apt(`case " $* " in
+  *" update "*) printf 'Hit:1 http://x InRelease\\n' ;;
+  *" -s "*) printf 'Inst a [1] (2 x)\\n' ;;
+  *) exit 7 ;;
+esac`);
+      const stamp = path.join(lists, 'stamp');
+      fs.writeFileSync(stamp, '');
+      const tenDaysAgo = Date.now() / 1000 - 10 * 24 * 3600;
+      fs.utimesSync(stamp, tenDaysAgo, tenDaysAgo);
+      const env = { BOSUN_APT_LISTS: lists, BOSUN_APT_STAMP: stamp };
+      // the same old stamp: the note the check shows by itself, and none next to a refresh that worked
+      const stale = json(box.run(read('check.sh'), env));
+      expect(stale.listAgeNote).toBe('The package list is 10 days old. Check for updates to refresh it.');
+      const refreshed = json(box.run(read('check.sh'), env, { refresh: 'true' }));
+      expect(refreshed.refreshError).toBeUndefined();
+      expect(refreshed.listAgeHours).toBe(0);
+      expect(refreshed.listAgeNote).toBeUndefined();
     } finally { fs.rmSync(lists, { recursive: true, force: true }); }
   });
 });
@@ -244,7 +320,7 @@ esac`);
     const r = box.run(read('install.sh'));
     expect(r.status).toBe(0);
     expect(box.aptCalls()).toEqual([
-      'apt-get -o DPkg::Lock::Timeout=120 update',
+      APT_UPDATE,
       'apt-get -s -o Debug::NoLocking=1 upgrade',
       'apt-get -y -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 upgrade',
     ]);
@@ -492,6 +568,83 @@ esac
       const r = runWithOnly(tools, read('install.sh'));
       expect(out(r.stdout)).toEqual(['ERROR: No supported package manager was found (apt, dnf or yum)']);
     } finally { fs.rmSync(tools, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(!hasSh)('a refresh that only warned is a failure, and nothing pending is then an ERROR', () => {
+    // apt 2.8 without network exits 0 after "W: Failed to fetch ... Temporary failure resolving" and no index at all: the
+    // list was not refreshed, so an empty list must not read "Already up to date".
+    box.sudoOk();
+    box.apt(`case " $* " in
+  *" update "*) printf 'W: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble/InRelease  Temporary failure resolving\\nW: Some index files failed to download. They have been ignored, or old ones used instead.\\n' >&2; exit 0 ;;
+  *" -s "*) : ;;
+  *) printf 'the upgrade must not run\\n' ;;
+esac`);
+    const r = box.run(read('install.sh'));
+    const p = parseScriptOutput(r.stdout);
+    expect(p.done).toBeNull();
+    expect(p.error).toMatch(/The package list could not be refreshed, so an empty list is not up to date/);
+    expect(p.error).toMatch(/Some index files failed to download/);
+    expect(box.aptCalls()).toHaveLength(2);
+  });
+
+  it.skipIf(!hasSh)('those warnings do not block the upgrade', () => {
+    box.sudoOk();
+    box.apt(`case " $* " in
+  *" update "*) printf 'W: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble/InRelease  Temporary failure resolving\\nW: Some index files failed to download. They have been ignored, or old ones used instead.\\n' >&2; exit 0 ;;
+  *" -s "*) printf 'Inst a [1] (2 x)\\n' ;;
+  *) printf 'Setting up a (2) ...\\n' ;;
+esac`);
+    const r = box.run(read('install.sh'));
+    expect(out(r.stdout)).toContain('The package list could not be refreshed; the update list below may be out of date');
+    expect(out(r.stdout)).toContain('W: Some index files failed to download. They have been ignored, or old ones used instead.');
+    expect(parseScriptOutput(r.stdout).done).toBe('Updates installed');
+    expect(box.aptCalls()).toHaveLength(3);
+  });
+
+  it.skipIf(!hasSh)('a sudo hostname warning is neither a passwordless sudo problem nor the download reason', () => {
+    // sudo also warns "unable to resolve host NAME: Temporary failure in name resolution" on a host whose name is not in
+    // /etc/hosts; that must not hide the real failure of the step.
+    box.fake('sudo', `printf 'sudo %s\\n' "$*" >> "$BOSUN_TEST_CALLS"\nprintf 'sudo: unable to resolve host build-01: Temporary failure in name resolution\\n' >&2\nshift\n[ "$1" = "-n" ] && shift\nexec "$@"`);
+    box.apt(`case " $* " in
+  *" update "*) printf 'Hit:1 http://x InRelease\\n' ;;
+  *" -s "*) printf 'Inst a [1] (2 x)\\n' ;;
+  *) printf 'E: Failed to fetch http://repo.example/a_2_amd64.deb 404  Not Found\\n' >&2; exit 100 ;;
+esac`);
+    const p = parseScriptOutput(box.run(read('install.sh')).stdout);
+    expect(p.error).toMatch(/^A package download failed: E: Failed to fetch /);
+    expect(p.error).toMatch(/404  Not Found/);
+    expect(p.error).not.toMatch(/sudo|password|name resolution/);
+  });
+
+  it.skipIf(!hasSh)('names a sudo line that really means sudo could not run the command', () => {
+    box.fake('sudo', `printf 'sudo %s\\n' "$*" >> "$BOSUN_TEST_CALLS"\necho 'build-01 : user is not in the sudoers file.  This incident will be reported.' >&2\nexit 1`);
+    box.apt(`case " $* " in *" -s "*) printf 'Inst a [1] (2 x)\\n' ;; *) exit 7 ;; esac`);
+    expect(parseScriptOutput(box.run(read('install.sh')).stdout).error).toBe('Passwordless sudo is required for the SSH user');
+  });
+
+  it.skipIf(!hasSh)('ends with an ERROR when it cannot make a private temporary folder', () => {
+    // The invocation writes the script body with a plain `mktemp` first, so only the folder variant (`mktemp -d`) fails.
+    const real = spawnSync('sh', ['-c', 'command -v mktemp'], { encoding: 'utf8' }).stdout.trim();
+    const tools = toolDir();
+    try {
+      fs.rmSync(path.join(tools, 'mktemp'), { force: true });
+      fs.writeFileSync(path.join(tools, 'mktemp'), `#!/bin/sh
+case " $* " in
+  *" -d "*) printf 'mktemp: failed to create directory via template\\n' >&2; exit 1 ;;
+esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+      const r = runWithOnly(tools, read('install.sh'));
+      expect(out(r.stdout)).toEqual(['ERROR: Cannot write to a temporary folder']);
+    } finally { fs.rmSync(tools, { recursive: true, force: true }); }
+  });
+
+  it('never falls back to a predictable temp folder, never sources its state, and keeps the folder private', () => {
+    // the script runs with passwordless sudo: a fixed /tmp name could be prepared by another local user
+    expect(read('install.sh')).not.toMatch(/bosun-updates-\$\$|\/tmp\/bosun/);
+    expect(read('install.sh')).not.toMatch(/\.\s+"\$work\/status"/);
+    expect(read('install.sh')).toMatch(/umask 077/);
+    expect(read('install.sh')).toMatch(/read -r rc locks warns shown kept < "\$work\/status"/);
   });
 
   it.skipIf(!hasSh || !hasDash)('runs under dash (POSIX sh), not only under the sh of this host', () => {
