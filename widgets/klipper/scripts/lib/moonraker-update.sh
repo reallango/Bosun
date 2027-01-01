@@ -37,12 +37,27 @@ DEPRECATED_PATHS = {"klipper": "/machine/update/klipper", "moonraker": "/machine
 # Moonraker blocks its answer until the update is done: seconds here, minutes on a slow board. A longer wait is read as
 # "answer lost" and settled by polling, which is why the send itself is never repeated.
 SEND_WAIT = 60.0
-BUSY_WAIT = 900.0
-READY_WAIT = 120.0
-POLL_EVERY = 2.0
 # The whole run stays under the script's own 1800 s cap: backup, 15 minutes of updating and 2 minutes of Klipper.
-ACTION_BUDGET = 1740.0
+UPDATE_BUDGET = 1740.0
 MAX_LINE = 300
+
+
+def env_seconds(name, default, floor=0.0, ceiling=None):
+    """A wait of this program, made short by the package's own tests and by nothing else: Bosun sets none of these, so
+    the defaults a person was promised (15 minutes of updating, 2 minutes of Klipper) are what really runs. A value is
+    never longer than the default."""
+    try:
+        value = float(os.environ.get(name) or "")
+    except ValueError:
+        return default
+    if value != value or value < floor:
+        return default
+    return min(value, ceiling if ceiling is not None else default)
+
+
+BUSY_WAIT = env_seconds("BOSUN_KLIPPER_BUSY_WAIT", 900.0, 0.5)
+READY_WAIT = env_seconds("BOSUN_KLIPPER_READY_WAIT", 120.0, 0.5)
+POLL_EVERY = env_seconds("BOSUN_KLIPPER_POLL", 2.0, 0.05, 5.0)
 
 HALF_DONE = (
     "The new files are installed, but the old Klipper is still running: Moonraker is not allowed to restart services. "
@@ -94,7 +109,7 @@ UPDATE_NOTICES = {
     "firmware_jump": (
         "%s would go from %s to %s, which crosses a release: such a jump can need new firmware on the printer's boards "
         "(%s), and flashing a board is manual. Nothing was sent. Tick \"I accept that a board may need new firmware\" "
-        "to update anyway."),
+        "in the update form (accept_firmware_risk) to update anyway."),
     "refused": "Moonraker refused to update %s%s. Nothing else was sent.",
     "refused_rollback": "Moonraker refused to roll %s back%s. Nothing else was sent.",
     "old_api": (
@@ -298,29 +313,6 @@ def versions_match(installed, running):
     return longer[len(shorter):].startswith("-")
 
 
-def board_versions(opener, url, deadline):
-    """Every board (`mcu`, `mcu <name>`) with the firmware version it reports, from the printer's own objects."""
-    try:
-        listing = result_of(get_json(opener, url, "/printer/objects/list", deadline))
-    except FetchError:
-        return []
-    names = [name for name in listing.get("objects") or [] if isinstance(name, str)]
-    boards = [name for name in names if name == "mcu" or name.startswith("mcu ")]
-    boards.sort(key=lambda name: (name != "mcu", name))
-    if not boards:
-        return []
-    query = "/printer/objects/query?" + "&".join(
-        urllib.parse.quote(name, safe="") + "=mcu_version" for name in boards)
-    try:
-        status = result_of(get_json(opener, url, query, deadline)).get("status")
-    except FetchError:
-        return []
-    rows = []
-    for name in boards:
-        rows.append({"name": name, "version": clean_text(dict_of(dict_of(status).get(name)).get("mcu_version"), 60)})
-    return rows
-
-
 def boards_label(boards):
     """The boards of the printer as a person reads them: "mcu v0.13.0..., mcu toolhead v0.13.0..."."""
     if not boards:
@@ -382,12 +374,23 @@ def updatable_objects(names):
     return chosen + seen
 
 
+def board_names(names):
+    """The printer's boards: `mcu` and every `mcu <name>` Klipper reports."""
+    boards = [name for name in names if name == "mcu" or name.startswith("mcu ")]
+    boards.sort(key=lambda name: (name != "mcu", name))
+    return boards
+
+
 def printer_now(opener, url, deadline):
-    """What the printer is doing right now, heaters included. Klipper may be shut down: this reads and does not refuse,
-    so that a rollback stays possible exactly when it is needed. (None, sentence) when Moonraker gave no answer."""
+    """What the printer is doing right now: the print state, the heaters and the firmware each board reports.
+
+    Klipper may be shut down: this reads and does not refuse, so that a rollback stays possible exactly when it is
+    needed. One query carries all of it, and nothing here is more than the printer needs. (None, sentence) when
+    Moonraker gave no answer at all."""
     reader, why = glance(opener, url, deadline)
     if reader is None:
         return None, why
+    reader["boards"] = []
     if not reader["connected"]:
         return reader, ""
     try:
@@ -398,15 +401,22 @@ def printer_now(opener, url, deadline):
         return reader, ""
     names = [name for name in listing.get("objects") or [] if isinstance(name, str)]
     objects = updatable_objects(names)
-    if "print_stats" not in objects:
+    boards = board_names(names)
+    if not objects:
         return reader, ""
-    query = "/printer/objects/query?" + "&".join(urllib.parse.quote(name, safe="") for name in objects)
+    parts = [urllib.parse.quote(name, safe="") for name in objects]
+    parts += [urllib.parse.quote(name, safe="") + "=mcu_version" for name in boards]
+    query = "/printer/objects/query?" + "&".join(parts)
     try:
-        status = result_of(get_json(opener, url, query, deadline)).get("status")
+        status = dict_of(result_of(get_json(opener, url, query, deadline)).get("status"))
     except FetchError:
         return reader, ""
-    status = dict_of(status)
     if not status:
+        return reader, ""
+    reader["boards"] = [{"name": name,
+                         "version": clean_text(dict_of(status.get(name)).get("mcu_version"), 60)}
+                        for name in boards]
+    if "print_stats" not in objects:
         return reader, ""
     stats = dict_of(status.get("print_stats"))
     reader["printState"] = clean_text(stats.get("state"), 20).lower()
@@ -426,13 +436,10 @@ def printer_now(opener, url, deadline):
     return reader, ""
 
 
-def state_refusal(reader, allow_stopped):
-    """The plain sentence when the printer may not be touched now, else "". `allow_stopped` is for a rollback: Klipper
-    in error or shutdown is when it is needed most, and nothing prints in that state."""
+def printing_refusal(reader, allow_stopped):
+    """The plain sentence when a print or the printer's own commands are running, else ""."""
     if reader is None:
         return UPDATE_NOTICES["unknown_state"]
-    if not reader["connected"]:
-        return "" if allow_stopped else UPDATE_NOTICES["disconnected"]
     state = reader.get("printState") or ""
     if state in ("printing", "paused"):
         text = "printing" if state == "printing" else "paused"
@@ -447,6 +454,19 @@ def state_refusal(reader, allow_stopped):
             return UPDATE_NOTICES["unknown_state"]
     if reader.get("runningCommands"):
         return UPDATE_NOTICES["commands"]
+    return ""
+
+
+def state_refusal(reader, allow_stopped):
+    """The plain sentence when the printer may not be touched now, else "". `allow_stopped` is for a rollback: Klipper
+    in error or shutdown is when it is needed most, and nothing prints in that state."""
+    if reader is None:
+        return UPDATE_NOTICES["unknown_state"]
+    if not reader["connected"]:
+        return "" if allow_stopped else UPDATE_NOTICES["disconnected"]
+    refusal = printing_refusal(reader, allow_stopped)
+    if refusal:
+        return refusal
     klippy = reader["klippy"]
     if klippy in ("shutdown", "error"):
         if not allow_stopped:
@@ -597,27 +617,32 @@ def prune_backups(opener, url, deadline, rows):
 
 # --- the dataset -----------------------------------------------------------------------------------------------------
 
-def state_of(info, running, klipper):
-    """The state of one row: what a person has to know, in the order that matters. (state, label, note, updatable)."""
+def state_of(info, running, klipper, busy=False):
+    """The state of one row: what a person has to know, in the order that matters. (state, label, note).
+
+    While Moonraker is updating, a component can report `version: "?"` and `is_valid: false`: that is the update in
+    progress, not an error, so nothing is called invalid then."""
+    if busy:
+        return ("updating", "Updating now",
+                "Moonraker is updating this printer right now: the row shows what it reported before the update started.")
     problem = component_problem(info, True)
     update = has_update(info)
-    row = {"canUpdate": False, "note": ""}
     if klipper:
         match = versions_match(version_of(info), running)
         if match is False:
             return ("running_old", "Installed differs from running",
                     "The files are at %s but Klipper runs %s: restart the Klipper service, or roll back."
-                    % (version_of(info) or "an unknown version", running), row)
+                    % (version_of(info) or "an unknown version", running))
     if problem:
-        return ("cannot_update", "Cannot update: " + problem, "", row)
+        return ("cannot_update", "Cannot update: " + problem, "")
     if update:
-        return ("update_available", "Update available", "", row)
-    return ("up_to_date", "Up to date", "", row)
+        return ("update_available", "Update available", "")
+    return ("up_to_date", "Up to date", "")
 
 
-def component_row(name, info, running=""):
+def component_row(name, info, running="", busy=False):
     """One row of the Updates table. Nothing of Moonraker's raw answer and no address reaches it."""
-    state, label, note, flags = state_of(info, running, name == "klipper")
+    state, label, note = state_of(info, running, name == "klipper", busy)
     current = version_of(info)
     remote = remote_version_of(info)
     rollback = rollback_version_of(info)
@@ -634,13 +659,13 @@ def component_row(name, info, running=""):
         "stateLabel": label,
         "note": note or problem,
         "canUpdate": state == "update_available",
-        "canRollback": bool(rollback and current and rollback != current
+        "canRollback": bool(not busy and rollback and current and rollback != current
                             and not dict_of(info).get("corrupt") and not warnings_of(info)
                             and dict_of(info).get("is_dirty") is not True),
     }
     if name == "klipper" and running:
         row["running"] = running
-    if jump:
+    if jump and state == "update_available":
         row["firmwareRisk"] = 1
         row["firmwareLabel"] = "new firmware may be needed"
     return row
@@ -664,7 +689,7 @@ def updates_payload():
         return {"available": False, "notice": NOTICE_BAD_URL}
     deadline = time.monotonic() + TOTAL_BUDGET + 6.0
     opener = make_opener()
-    reader, why = glance(opener, url, deadline)
+    reader, why = printer_now(opener, url, deadline)
     if reader is None:
         return {"available": False, "notice": why}
     try:
@@ -677,11 +702,11 @@ def updates_payload():
     if not info:
         return {"available": False, "notice": UPDATE_NOTICES["no_update_manager"]}
     running = reader.get("runningVersion") or ""
-    rows = [component_row(name, info[name], running) for name in component_names(status)]
-    boards = board_versions(opener, url, deadline) if reader["connected"] else []
+    busy = dict_of(status).get("busy") is True
+    rows = [component_row(name, info[name], running, busy) for name in component_names(status)]
+    boards = reader.get("boards") or []
     backups, _read = backups_of(opener, url, deadline)
     state = reader.get("printState") or ""
-    busy = dict_of(status).get("busy") is True
     idle_notice = ""
     if state in ("printing", "paused"):
         idle_notice = ("The printer is %s%s: Bosun updates nothing until it is idle, and the table below still shows "
@@ -833,6 +858,8 @@ def klipper_outcome(old, new, before, after, boards):
     message = one_line(after.get("message"), 160)
     if not new:
         return False, UPDATE_NOTICES["no_version"] % "Klipper"
+    if old and new == old:
+        return False, UPDATE_NOTICES["unchanged"] % ("Klipper", new)
     match = versions_match(new, running)
     if match is False:
         return False, HALF_DONE
@@ -885,14 +912,15 @@ def do_check(opener, url, params, deadline):
     """Refresh Moonraker's update status: for one named component, or for all of them. Never during a print."""
     wanted = (params.get("name") or "").strip()
     step("Reading the printer")
-    reader, why = glance(opener, url, deadline)
+    reader, why = printer_now(opener, url, deadline)
     if reader is None:
         return finish(why, ok=False)
-    refusal = state_refusal(reader, False) if reader["connected"] else ""
-    if refusal:
-        return finish(refusal, ok=False)
     if not reader["connected"]:
         return finish(UPDATE_NOTICES["disconnected"], ok=False)
+    # A check costs the printer only its own CPU: a cold or hot printer is fine, a printing one is not.
+    refusal = printing_refusal(reader, True)
+    if refusal:
+        return finish(refusal, ok=False)
     status, why = read_status_or_refuse(opener, url, deadline, wanted)
     if status is None:
         return finish(why, ok=False)
@@ -947,7 +975,8 @@ def inspect(opener, url, deadline, name, for_update):
     if dict_of(status).get("busy") is True:
         return None, {}, None, None, UPDATE_NOTICES["busy"]
     component = info[name]
-    problem = component_problem(component, True)
+    # A rollback must stay possible when an update left the repo invalid: that is what it is for.
+    problem = component_problem(component, for_update)
     if problem:
         return None, {}, None, None, UPDATE_NOTICES["cannot"] % (name, problem)
     if for_update:
@@ -989,15 +1018,13 @@ def do_update(opener, url, params, deadline):
         return finish(why, ok=False)
     old = version_of(component)
     remote = remote_version_of(component)
-    boards, backup = [], ""
+    boards, backup = (before.get("boards") or []) if before else [], ""
     if name == "klipper":
         jump = release_jump(old, remote)
         if jump is not False and not accepted:
-            boards = board_versions(opener, url, deadline)
             return finish(UPDATE_NOTICES["firmware_jump"] % (
                 "Klipper", old or "an unknown version", remote or "an unknown version", boards_label(boards)),
                 ok=False)
-        boards = board_versions(opener, url, deadline)
     stamp = utc_stamp()
     step("Backing up the config to %s/%s.zip" % (BACKUP_FOLDER, stamp))
     written, backup = make_backup(opener, url, stamp, listing, deadline)
@@ -1018,7 +1045,7 @@ def do_rollback(opener, url, params, deadline):
     if component is None:
         return finish(why, ok=False)
     old = version_of(component)
-    boards = board_versions(opener, url, deadline) if name == "klipper" else []
+    boards = (before.get("boards") or []) if name == "klipper" and before else []
     stamp = utc_stamp()
     step("Backing up the config to %s/%s.zip" % (BACKUP_FOLDER, stamp))
     written, backup = make_backup(opener, url, stamp, listing, deadline)
@@ -1052,6 +1079,7 @@ def send_and_follow(opener, url, name, server, before, old, boards, deadline, fo
     if path is None:
         return False, UPDATE_NOTICES["old_api"] % name
     lost = False
+    failure_message = ""
     try:
         write_call(opener, url, path, "POST", payload, deadline, timeout=SEND_WAIT)
     except SendError as err:
@@ -1060,6 +1088,7 @@ def send_and_follow(opener, url, name, server, before, old, boards, deadline, fo
             return False, template % (name, (": " + err.message) if err.message else "")
         # A 500 can be the half-done case: the files are updated and the services were not restarted.
         lost = True
+        failure_message = err.message
     except FetchError:
         # A closed connection or a timeout after sending is "unknown": the printer is asked, never sent something twice.
         lost = True
@@ -1072,12 +1101,15 @@ def send_and_follow(opener, url, name, server, before, old, boards, deadline, fo
     step("Waiting for Klipper to be ready (at most 2 minutes)")
     after = wait_klipper_ready(opener, url, deadline, READY_WAIT)
     new = version_of(version_info(status).get(name))
+    if failure_message and not (old and new and new != old):
+        template = UPDATE_NOTICES["refused"] if for_update else UPDATE_NOTICES["refused_rollback"]
+        return False, template % (name, ": " + failure_message)
     if name == "klipper":
         return klipper_outcome(old, new, before, after, boards)
     return other_outcome(name, old, new)
 
 
-def act(mode, opener, url, params, deadline):
+def run_action(mode, opener, url, params, deadline):
     if mode == "check_updates":
         return do_check(opener, url, params, deadline)
     if mode == "update_component":
@@ -1087,7 +1119,7 @@ def act(mode, opener, url, params, deadline):
     return finish("This Klipper widget has no update action \"%s\"." % clean_text(mode, 40), ok=False)
 
 
-def main(argv):
+def update_main(argv):
     mode = argv[1] if len(argv) > 1 else "updates"
     if mode == "updates":
         try:
@@ -1104,10 +1136,10 @@ def main(argv):
     params, url, _control, refusal = gate()
     if refusal:
         return finish(refusal, ok=False)
-    deadline = time.monotonic() + ACTION_BUDGET
+    deadline = time.monotonic() + UPDATE_BUDGET
     opener = make_opener()
     try:
-        return act(mode, opener, url, params, deadline)
+        return run_action(mode, opener, url, params, deadline)
     except Exception:
         import traceback
         traceback.print_exc()
@@ -1115,17 +1147,25 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(update_main(sys.argv))
 BOSUN_MOONRAKER_UPDATE_PY
+}
+
+# The fragments this program is built from end with their own entry point, which would answer before this program's
+# runs. Each is used for its definitions alone: everything after that entry point is unreachable when the fragment runs
+# on its own, so dropping it keeps the reader, the gate and the send helpers exactly as they are.
+moonraker_defs() {
+  sed '/^if __name__ == "__main__":/,$d'
 }
 
 # The `updates` dataset: the printer's update status, read-only, from the widget's own settings.
 moonraker_updates() {
-  { moonraker_core_py; moonraker_update_py; } | python3 - updates
+  { moonraker_core_py; moonraker_read_py | moonraker_defs; moonraker_update_py; } | python3 - updates
 }
 
 # One update action: $1 is the mode ("check_updates", "update_component" or "rollback_component"). The address and the
 # widget's control setting arrive in BOSUN_PARAM_*, filled by Bosun on the server.
 moonraker_update_act() {
-  { moonraker_core_py; moonraker_control_py; moonraker_update_py; } | python3 - "$1"
+  { moonraker_core_py; moonraker_read_py | moonraker_defs; moonraker_control_py | moonraker_defs; moonraker_update_py; } \
+    | python3 - "$1"
 }
