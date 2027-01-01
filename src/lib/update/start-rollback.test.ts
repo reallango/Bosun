@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
   restoreBosunContainer: vi.fn(),
   removeBosunBackup: vi.fn(),
   listNodes: vi.fn(),
+  getCurrentVersion: vi.fn(),
 }));
 
 const pkgs = vi.hoisted(() => ({
@@ -39,6 +40,8 @@ vi.mock('@/lib/widgets/package-hold', () => ({ clearPackageHolds: pkgs.clearPack
 vi.mock('@/lib/db/migrations', () => ({
   getConfig: async (key: string) => m.config[key] ?? null,
   setConfig: async (key: string, value: string) => { m.config[key] = value; },
+  SCHEMA_VERSION: 49,
+  getCurrentVersion: m.getCurrentVersion,
 }));
 vi.mock('@/lib/db/rqlite-client', () => ({
   rqlite: { backup: m.backup, getNodes: m.getNodes, getStatus: async () => null },
@@ -73,6 +76,7 @@ beforeEach(() => {
   m.config['update.image'] = 'ghcr.io/reallango/bosun';
   m.config['update.channel'] = 'dev';
   m.imageRevision.mockReset();
+  m.getCurrentVersion.mockReset().mockResolvedValue(49);
   m.backup.mockReset();
   m.logAudit.mockReset().mockResolvedValue(undefined);
   m.notify.mockReset().mockResolvedValue(true);
@@ -123,6 +127,39 @@ describe('starting a rollback', () => {
     m.imageRevision.mockResolvedValue({ commit: 'ccccccc333333333333333333333333333333333', digest: null });
     await expect(startRollback(auth)).rejects.toMatchObject({ code: 'NO_IMAGE' });
     expect(m.backup).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the target build cannot open the database, before the backup and any package rollback', async () => {
+    m.config['update.rollout'] = finished({ from_schema: 48 });
+    m.imageRevision.mockResolvedValue({ commit: OLD, digest: 'sha256:old', schemaVersion: 48 });
+    m.getCurrentVersion.mockResolvedValue(49);
+
+    await expect(startRollback(auth)).rejects.toMatchObject({ code: 'SCHEMA_TOO_NEW', status: 409 });
+    expect(m.backup).not.toHaveBeenCalled();
+    expect(pkgs.clearPackageHolds).not.toHaveBeenCalled();
+    expect(pkgs.rollbackPackages).not.toHaveBeenCalled();
+    expect(m.replaceBosunContainer).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the image label when the record being undone has no schema version', async () => {
+    m.config['update.rollout'] = finished();
+    m.imageRevision.mockResolvedValue({ commit: OLD, digest: '', schemaVersion: 48 });
+
+    await expect(startRollback(auth)).rejects.toMatchObject({ code: 'SCHEMA_TOO_NEW' });
+    expect(m.backup).not.toHaveBeenCalled();
+  });
+
+  it('records the schema version the cluster ran before the rollback, and allows a target that knows the database', async () => {
+    m.config['update.rollout'] = finished({ from_schema: 49 });
+    m.imageRevision.mockResolvedValue({ commit: OLD, digest: '', schemaVersion: 49 });
+    m.backup.mockResolvedValue(Buffer.from('sqlite'));
+    m.listNodes.mockResolvedValue([node()]);
+
+    const rollout = await startRollback(auth);
+
+    expect(rollout.from_schema).toBe(49);
+    expect(JSON.parse(m.config['update.rollout']!)).toMatchObject({ from_schema: 49 });
+    expect(m.backup).toHaveBeenCalled();
   });
 
   it('plans an update from Docker inspect, with no stack widget installed', async () => {

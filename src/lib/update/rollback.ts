@@ -10,7 +10,7 @@ import { commitTag } from './version';
 
 export type RolloutKind = 'update' | 'rollback';
 
-/** The parts of a rollout record a rollback decision reads (older records may lack `kind` and `from`). */
+/** The parts of a rollout record a rollback decision reads (older records may lack `kind`, `from` and `from_schema`). */
 export interface RolloutRecord {
   target: string;
   status: 'running' | 'done' | 'failed';
@@ -18,6 +18,8 @@ export interface RolloutRecord {
   finished_at?: string | null;
   kind?: RolloutKind;
   from?: string | null;
+  /** The database schema version of the build the cluster ran before that rollout. */
+  from_schema?: number | null;
 }
 
 export interface ImageRevision { commit: string | null }
@@ -68,4 +70,46 @@ export function rollbackImageProblem(rev: ImageRevision | null | undefined, targ
   if (!rev?.commit) return `The registry has no image for ${target.slice(0, 7)} (${image}); it may have been removed`;
   if (!sameCommit(rev.commit, target)) return `The registry's image for ${image} was built from ${rev.commit.slice(0, 7)}, not ${target.slice(0, 7)}`;
   return null;
+}
+
+/**
+ * The schema version of the build a rollback goes to: the rollout record first (it says what the cluster ran before
+ * that rollout), else the image's `org.bosun.schema-version` label. Null when neither knows.
+ */
+export function rollbackTargetSchema(record: RolloutRecord | null, imageSchema: number | null): number | null {
+  if (record && typeof record.from_schema === 'number') return record.from_schema;
+  return imageSchema;
+}
+
+export interface SchemaCheck {
+  /** The target build's schema version, or null when nothing says. */
+  target: number | null;
+  /** The database's current schema version, or null when it could not be read. */
+  current: number | null;
+  /** True when the target build cannot open the current database: the rollback must not start. */
+  blocked: boolean;
+  /** What the person is told: why it is refused, or what to watch for; null when there is nothing to say. */
+  message: string | null;
+}
+
+/**
+ * Whether a rollback to a build that supports schema version `target` can open a database at `current`.
+ * A newer database than the build knows makes it refuse to start, so such a rollback is refused here instead.
+ * Pure, so the API and the confirmation screen share one answer.
+ */
+export function rollbackSchemaCheck(target: number | null, current: number | null, targetShort: string): SchemaCheck {
+  if (current === null) return { target, current, blocked: false, message: null };
+  if (target === null) {
+    return {
+      target, current, blocked: false,
+      message: `Bosun could not tell which database version ${targetShort} supports. If that build does not know version ${current}, the rollback will fail.`,
+    };
+  }
+  if (target < current) {
+    return {
+      target, current, blocked: true,
+      message: `Cannot roll back to ${targetShort}: it supports database schema version ${target}, but the database is at version ${current}. To go back, restore a database export taken before the update together with the old image.`,
+    };
+  }
+  return { target, current, blocked: false, message: null };
 }

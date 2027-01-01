@@ -42,6 +42,15 @@ export interface ReplaceOptions {
   healthTimeoutSec?: number;
   /** For a self update, the target commit the health endpoint must report. */
   commit?: string;
+  /**
+   * The newest database schema the previous container (the build running this code) can open. The host script does not
+   * put that container back when the database has moved past it: it would refuse to start. Omitted: always restore.
+   */
+  schemaVersion?: number;
+  /** How many times the host script asks the new container for the database version before giving up. */
+  schemaAttempts?: number;
+  /** Seconds between those attempts. */
+  schemaSleepSec?: number;
 }
 
 export interface ReplaceResult {
@@ -56,6 +65,37 @@ export interface ReplaceResult {
 }
 
 export const DEFAULT_SELF_HEALTH_SEC = 240;
+
+/**
+ * Run inside a Bosun container: print the database's current schema version, or exit non-zero when it cannot be read.
+ * It asks the node's own rqlite with the credentials every container derives from AUTH_SECRET (src/lib/secrets.js);
+ * the credentials stay inside the container and are never printed.
+ */
+export const DB_SCHEMA_JS = "const s=require('/app/src/lib/secrets.js');"
+  + "const c=s.rqliteCredentials();"
+  + "const h=c?{Authorization:'Basic '+Buffer.from(c.username+':'+c.password).toString('base64')}:{};"
+  + "const u='http://127.0.0.1:'+(process.env.RQLITE_HTTP_PORT||'4001')+'/db/query?level=none';"
+  + "fetch(u,{method:'POST',headers:Object.assign({},h,{'Content-Type':'application/json'}),"
+  + "body:JSON.stringify([['SELECT MAX(version) FROM schema_migrations']]),signal:AbortSignal.timeout(8000)})"
+  + ".then(r=>r.json()).then(j=>{const q=j&&j.results&&j.results[0];const v=q&&q.values&&q.values[0]&&q.values[0][0];"
+  + "if(v===undefined||v===null)process.exit(1);process.stdout.write(String(v));})"
+  + ".catch(()=>process.exit(1));";
+
+/**
+ * Shell: print the database's schema version read from inside the container named by `target` (a shell expression),
+ * empty when it cannot be read. Retried because a crash-looping container is only running between restarts.
+ */
+const readSchemaSh = (target: string, attempts: number, sleepSec: number) => `read_schema() {
+  i=0
+  v=''
+  while [ "$i" -lt ${attempts} ]; do
+    i=$((i + 1))
+    v=$($D exec ${target} node -e "$SCHEMA_JS" 2>/dev/null | tr -dc '0-9')
+    [ -z "$v" ] || break
+    [ "$i" -ge ${attempts} ] || sleep ${sleepSec}
+  done
+  printf '%s' "$v"
+}`;
 
 /**
  * Run inside the new container: exits 0 when Bosun answers healthy on the expected commit (BOSUN_EXPECT_COMMIT).
@@ -387,10 +427,16 @@ export async function inspectBosunContainer(serverId: string, containerId: strin
  * mode the script starts the same work in a detached subshell, waits for the new container to be healthy on the host,
  * and rolls back there if it is not.
  */
-export function replaceScript(args: string[], opts: { self: boolean; healthTimeoutSec: number; name: string; image: string; commit?: string; as?: string }): string {
+export function replaceScript(args: string[], opts: {
+  self: boolean; healthTimeoutSec: number; name: string; image: string; commit?: string; as?: string;
+  schemaVersion?: number; schemaAttempts?: number; schemaSleepSec?: number;
+}): string {
   const create = args.map(a => `  ${shq(a)} \\`).join('\n').replace(/ \\$/, '');
   const health = opts.self ? Math.max(30, Math.floor(opts.healthTimeoutSec)) : NON_SELF_WAIT_SEC;
   const commit = opts.commit ? shq(opts.commit) : "''";
+  const prevSchema = Number.isInteger(opts.schemaVersion) && (opts.schemaVersion ?? 0) > 0 ? String(opts.schemaVersion) : "''";
+  const attempts = Math.max(1, Math.floor(opts.schemaAttempts ?? 5));
+  const sleepSec = Math.max(0, Math.floor(opts.schemaSleepSec ?? 2));
   return `#!/bin/sh
 set -u
 D=docker
@@ -404,11 +450,22 @@ NAME=${shq(opts.name)}
 IMG=${shq(opts.image)}
 COMMIT=${commit}
 HEALTH_JS=${shq(HEALTH_JS)}
+SCHEMA_JS=${shq(DB_SCHEMA_JS)}
+PREV_SCHEMA=${prevSchema}
 AS=${shq(composeTag(opts.as ?? ''))}
 BACKUP="$NAME-bosun-prev"
 NEWID=''
 WASRUN=false
+${readSchemaSh('"$NEWID"', attempts, sleepSec)}
 rollback() {
+  # The database may have moved past the previous build, which then refuses to start. Keep the new container instead:
+  # a node that is down either way is better off on the build that can open its database. Unknown: restore as before.
+  if [ -n "$PREV_SCHEMA" ] && [ -n "$NEWID" ]; then
+    db=$(read_schema)
+    if [ -n "$db" ] && [ "$db" -gt "$PREV_SCHEMA" ]; then
+      fail "$1. The database is now at schema version $db and the previous build only supports $PREV_SCHEMA, so the previous container was not restored; $NAME is left in place. To go back, restore a database export taken before the update together with the old image"
+    fi
+  fi
   [ -z "$NEWID" ] || $D rm -f "$NEWID" >/dev/null 2>&1
   if ! $D rename "$BACKUP" "$NAME" >/dev/null 2>"$errf"; then
     fail "$1; and the old container could not be renamed back (it is still there as $BACKUP): $(lastline)"
@@ -496,6 +553,9 @@ export async function replaceBosunContainer(
     image,
     commit: opts.commit,
     as: container.composeImage,
+    schemaVersion: opts.schemaVersion,
+    schemaAttempts: opts.schemaAttempts,
+    schemaSleepSec: opts.schemaSleepSec,
   });
   const r = await runOnServerId(serverId, `printf %s ${shq(Buffer.from(script).toString('base64'))} | base64 -d | sh`, {
     timeoutMs: (opts.self ? 20 : 15) * 60_000,
@@ -514,10 +574,11 @@ export async function removeBosunBackup(serverId: string, name: string): Promise
   } catch { /* the next update removes a stale backup before it starts */ }
 }
 
-/** Put the old container back after a non-self node did not become healthy. Never throws; answers a sentence. */
 /** The host script that puts the previous Bosun container back (see restoreBosunContainer). */
-export function restoreScript(name: string, as = ''): string {
+export function restoreScript(name: string, as = '', opts: { schemaAttempts?: number; schemaSleepSec?: number } = {}): string {
   const backup = backupName(name);
+  const attempts = Math.max(1, Math.floor(opts.schemaAttempts ?? 5));
+  const sleepSec = Math.max(0, Math.floor(opts.schemaSleepSec ?? 2));
   return `#!/bin/sh
 set -u
 D=docker
@@ -528,7 +589,23 @@ BACKUP=${shq(backup)}
 # The new container that did not come back is kept, stopped, as <name>-bosun-failed (the one from an earlier failure is
 # replaced), and its state and last log lines are reported: without them nobody can tell why it failed.
 FAILED="$NAME-bosun-failed"
+SCHEMA_JS=${shq(DB_SCHEMA_JS)}
+${readSchemaSh('"$NAME"', attempts, sleepSec)}
+# The schema version the previous image declares, from its org.bosun.schema-version label (empty when it has none).
+prev_schema() {
+  img=$($D inspect --type container --format '{{.Image}}' "$BACKUP" 2>/dev/null) || img=''
+  [ -n "$img" ] || { printf '%s' ''; return; }
+  $D image inspect --format '{{if .Config.Labels}}{{index .Config.Labels "org.bosun.schema-version"}}{{end}}' "$img" 2>/dev/null | tr -dc '0-9'
+}
 if [ "$($D inspect --type container --format '{{.Name}}' "$BACKUP" 2>/dev/null)" = "/$BACKUP" ] && $D inspect --type container "$NAME" >/dev/null 2>&1; then
+  # The database may have moved past the previous build, which then refuses to start. Keep the new container instead.
+  # Unknown (an unlabeled image, or a database that cannot be read): restore as before.
+  prev=$(prev_schema)
+  db=$(read_schema)
+  if [ -n "$prev" ] && [ -n "$db" ] && [ "$db" -gt "$prev" ]; then
+    echo "REFUSED the database is now at schema version $db and the previous build only supports $prev, so the previous container was not restored; $NAME is left in place. To go back, restore a database export taken before the update together with the old image"
+    exit 0
+  fi
   echo "FAILED_STATE $($D inspect --type container --format '{{.State.Status}}, exit code {{.State.ExitCode}}, {{.RestartCount}} restarts{{if .State.Health}}, health {{.State.Health.Status}}{{end}}' "$NAME" 2>/dev/null)"
   $D logs --tail 12 "$NAME" 2>&1 | tail -n 12 | sed 's/^/FAILED_LOG /'
   $D update --restart=no "$NAME" >/dev/null 2>&1 || true
@@ -548,11 +625,14 @@ echo "DONE restored $NAME"
 `;
 }
 
-export async function restoreBosunContainer(serverId: string, name: string, as = ''): Promise<string> {
-  const script = restoreScript(name, as);
+export async function restoreBosunContainer(serverId: string, name: string, as = '', opts: { schemaAttempts?: number; schemaSleepSec?: number } = {}): Promise<string> {
+  const script = restoreScript(name, as, opts);
   try {
     const r = await runOnServerId(serverId, `printf %s ${shq(Buffer.from(script).toString('base64'))} | base64 -d | sh`, { timeoutMs: 5 * 60_000 });
     const out = `${r.stdout}\n${r.stderr}`.trim();
+    // The previous build cannot open the database any more, so it was not put back; the sentence says why.
+    const refused = /^REFUSED (.*)$/m.exec(out)?.[1]?.trim();
+    if (refused) return refused;
     const state = /^FAILED_STATE (.*)$/m.exec(out)?.[1]?.trim();
     const logs = out.split(/\r?\n/).filter(l => l.startsWith('FAILED_LOG ')).map(l => l.slice(11).trim()).filter(Boolean).slice(-4);
     const failed = state

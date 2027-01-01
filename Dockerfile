@@ -128,11 +128,16 @@ ARG BOSUN_VERSION=unknown
 # from the source and passes it; a local build keeps the default. A rollback reads it to know which packages the older
 # build can run, and the rollout record is the primary source (see lib/update/rollout.ts).
 ARG WIDGET_API_LEVEL=1
+# The newest database schema this build can open (SCHEMA_VERSION in src/lib/db/migrations/index.ts). The image workflow
+# reads it from the source and passes it. A rollback compares it with the database's current version, and a failed
+# update checks it before putting an older container back (see lib/update/rollback.ts and lib/update/self-container.ts).
+ARG SCHEMA_VERSION=1
 ENV BOSUN_COMMIT=${BOSUN_COMMIT} BOSUN_CHANNEL=${BOSUN_CHANNEL} BOSUN_VERSION=${BOSUN_VERSION}
 LABEL org.opencontainers.image.source="https://github.com/reallango/Bosun" \
       org.opencontainers.image.revision="${BOSUN_COMMIT}" \
       org.opencontainers.image.version="${BOSUN_VERSION}" \
-      org.bosun.widget-api-level="${WIDGET_API_LEVEL}"
+      org.bosun.widget-api-level="${WIDGET_API_LEVEL}" \
+      org.bosun.schema-version="${SCHEMA_VERSION}"
 
 EXPOSE 3042 4001 4002
 

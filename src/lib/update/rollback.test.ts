@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { UpdateError } from './errors';
 import {
-  previousCommit, rollbackImageProblem, rollbackTarget, rolloutRunning, sameCommit, usableCommit,
-  type RolloutRecord,
+  previousCommit, rollbackImageProblem, rollbackSchemaCheck, rollbackTarget, rollbackTargetSchema, rolloutRunning,
+  sameCommit, usableCommit, type RolloutRecord,
 } from './rollback';
 
 const OLD = 'aaaaaaa111111111111111111111111111111111';
@@ -102,5 +102,38 @@ describe('the image a rollback needs', () => {
   it('is refused when the tag points at another commit', () => {
     expect(rollbackImageProblem({ commit: OTHER }, OLD, image)).toContain(OTHER.slice(0, 7));
     expect(rollbackImageProblem({ commit: OTHER }, OLD, image)).toContain(OLD.slice(0, 7));
+  });
+});
+
+describe('the database version a rollback meets', () => {
+  it('comes from the rollout record first, else the image label', () => {
+    expect(rollbackTargetSchema(rollout({ from_schema: 48 }), 47)).toBe(48);
+    expect(rollbackTargetSchema(rollout(), 47)).toBe(47);
+    expect(rollbackTargetSchema(null, 47)).toBe(47);
+    expect(rollbackTargetSchema(rollout({ from_schema: null }), null)).toBeNull();
+    expect(rollbackTargetSchema(null, null)).toBeNull();
+  });
+
+  it('is allowed when the target build knows the database version', () => {
+    expect(rollbackSchemaCheck(49, 49, 'aaaaaaa')).toEqual({ target: 49, current: 49, blocked: false, message: null });
+    expect(rollbackSchemaCheck(50, 49, 'aaaaaaa')).toEqual({ target: 50, current: 49, blocked: false, message: null });
+    // The database version could not be read: nothing is claimed.
+    expect(rollbackSchemaCheck(48, null, 'aaaaaaa')).toEqual({ target: 48, current: null, blocked: false, message: null });
+  });
+
+  it('is refused, naming both versions, when the target build is older than the database', () => {
+    expect(rollbackSchemaCheck(48, 49, 'aaaaaaa')).toEqual({
+      target: 48, current: 49, blocked: true,
+      message: 'Cannot roll back to aaaaaaa: it supports database schema version 48, but the database is at version 49. To go back, restore a database export taken before the update together with the old image.',
+    });
+  });
+
+  it('warns instead of refusing when nothing says which version the target build supports', () => {
+    const check = rollbackSchemaCheck(null, 49, 'aaaaaaa');
+    expect(check.blocked).toBe(false);
+    expect(check.message).toContain('could not tell');
+    expect(check.message).toContain('aaaaaaa');
+    expect(check.message).toContain('49');
+    expect(check.message).toContain('fail');
   });
 });

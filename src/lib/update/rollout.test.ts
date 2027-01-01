@@ -16,6 +16,7 @@ const healthState = vi.hoisted(() => ({
   settled: 'ready' as 'ready' | 'waiting' | 'unknown',
   backup: 'none' as 'none' | 'running' | 'stopped' | 'unknown',
   containerName: 'bosun',
+  schema: 49,
 }));
 
 vi.mock('@/lib/widgets/bundled-seed', () => ({ retryDeferredBundledPackages: retry }));
@@ -26,6 +27,8 @@ vi.mock('@/lib/db/migrations', () => ({
     return store.get(key) ?? null;
   },
   setConfig: async (key: string, value: string) => { store.set(key, value); },
+  SCHEMA_VERSION: 49,
+  getCurrentVersion: async () => healthState.schema,
 }));
 vi.mock('@/lib/db/rqlite-client', () => ({
   rqlite: {
@@ -268,12 +271,44 @@ describe('the host script has to be finished, not just the new Bosun healthy', (
   });
 });
 
+describe('a restore the host script refused', () => {
+  it('reports why when the database is newer than the previous build, instead of waiting for a rollback', async () => {
+    healthState.healthy = false;
+    healthState.settled = 'waiting';
+    healthState.backup = 'stopped';
+    healthState.schema = 49;
+    uptime.sec = SELF_SETTLE_MAX_SEC;
+    store.set('update.rollout', JSON.stringify(runningRollout('restarting', { id: 'refused', from: '1234567890abcdef', from_schema: 48 })));
+
+    await expect(finishRolloutOnStart()).resolves.toBe('failed');
+    const saved = JSON.parse(store.get('update.rollout')!);
+    expect(saved.status).toBe('failed');
+    expect(saved.steps[0].message).toContain('schema version 49');
+    expect(saved.steps[0].message).toContain('only supports 48');
+    expect(saved.steps[0].message).toContain('restore a database export');
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('still waits when the database did not move past the previous build', async () => {
+    healthState.healthy = false;
+    healthState.settled = 'waiting';
+    healthState.backup = 'stopped';
+    healthState.schema = 48;
+    uptime.sec = SELF_SETTLE_MAX_SEC;
+    store.set('update.rollout', JSON.stringify(runningRollout('restarting', { id: 'unchanged', from: '1234567890abcdef', from_schema: 48 })));
+
+    await expect(finishRolloutOnStart()).resolves.toBe('waiting');
+    expect(JSON.parse(store.get('update.rollout')!).status).toBe('running');
+  });
+});
+
 describe('a backup left behind after the script can no longer be running', () => {
   it('waits before the bound, closes as done after it, and warns once naming the backup', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     healthState.settled = 'waiting';
     healthState.backup = 'stopped';
     healthState.containerName = 'bosun';
+    healthState.schema = 49;
     uptime.sec = SELF_SETTLE_MAX_SEC - 1;
     store.set('update.rollout', JSON.stringify(runningRollout('restarting', { id: 'left-behind' })));
 

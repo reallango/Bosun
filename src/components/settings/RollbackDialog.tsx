@@ -5,6 +5,7 @@ import { AlertTriangle, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { PackageChoice, PackageRollbackItem } from '@/lib/widgets/package-rollback';
+import { cn } from '@/lib/utils';
 
 export interface RollbackPackagePreview {
   target: string;
@@ -12,11 +13,27 @@ export interface RollbackPackagePreview {
   packages: PackageRollbackItem[];
 }
 
+/** What the page knows about the database version the rollback target supports. */
+export interface RollbackSchema {
+  /** The commit the rollback goes to. */
+  commit: string;
+  /** The database schema version that build supports, or null when nothing says. */
+  target: number | null;
+  /** The database's current schema version, or null when it could not be read. */
+  current: number | null;
+  /** True when that build cannot open the current database. */
+  blocked: boolean;
+  /** The refusal or the warning. */
+  message: string | null;
+}
+
 interface RollbackDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   targetShort: string;
   preview: RollbackPackagePreview | null;
+  /** The database version the target build supports (null when nothing is known). */
+  schema: RollbackSchema | null;
   busy: boolean;
   /** Starts the rollback; throws (with a message) when the API refuses it, so the dialog can stay open. */
   onRollback: (packages: PackageChoice) => Promise<void>;
@@ -29,7 +46,7 @@ const version = (v: string | null) => v ?? '—';
  * but some installed package needs a newer widget API level than the target build has, lists those packages and
  * offers to roll back only those or to ignore the warning.
  */
-export function RollbackDialog({ open, onOpenChange, targetShort, preview, busy, onRollback }: RollbackDialogProps) {
+export function RollbackDialog({ open, onOpenChange, targetShort, preview, schema, busy, onRollback }: RollbackDialogProps) {
   const [alsoPackages, setAlsoPackages] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +59,7 @@ export function RollbackDialog({ open, onOpenChange, targetShort, preview, busy,
   const restorable = preview?.packages.filter(p => p.canRestore) ?? [];
   const restorableIncompatible = incompatible.filter(p => p.canRestore);
   const working = busy || running;
+  const blocked = !!schema?.blocked;
 
   const run = async (choice: PackageChoice) => {
     setRunning(true);
@@ -67,13 +85,22 @@ export function RollbackDialog({ open, onOpenChange, targetShort, preview, busy,
           <DialogDescription asChild>
             <div className="break-words">
               Every node goes back to <span className="font-mono">{targetShort}</span> one at a time (this node last).
-              The database is backed up first but is <strong>not</strong> restored: schema changes made by the newer
-              version stay. Bosun&apos;s migrations only add, so the older version keeps working, but a rollback across
-              a release that changed data may need the backup.
+              The database is backed up first and is not restored, so changes the newer version made to the data stay.
             </div>
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-3 text-sm">
+          {schema?.message && (
+            <p
+              role={blocked ? 'alert' : undefined}
+              className={cn(
+                'rounded-md border px-2 py-1.5 text-xs',
+                blocked ? 'border-destructive/30 bg-destructive/10 text-destructive' : 'border-warning/40 bg-warning/10',
+              )}
+            >
+              {schema.message}
+            </p>
+          )}
           <label className="flex items-start gap-2">
             <input
               type="checkbox"
@@ -125,26 +152,26 @@ export function RollbackDialog({ open, onOpenChange, targetShort, preview, busy,
         <DialogFooter className="flex-wrap">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={working}>Cancel</Button>
           {alsoPackages ? (
-            <Button variant="destructive" onClick={() => void run('all')} disabled={working}>
+            <Button variant="destructive" onClick={() => void run('all')} disabled={working || blocked}>
               {working && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
               Roll back Bosun and all widget packages
             </Button>
           ) : incompatible.length > 0 ? (
             <>
-              <Button variant="outline" onClick={() => void run('none')} disabled={working}>
+              <Button variant="outline" onClick={() => void run('none')} disabled={working || blocked}>
                 Ignore and continue
               </Button>
               <Button
                 variant="destructive"
                 onClick={() => void run(restorableIncompatible.map(p => p.id))}
-                disabled={working || restorableIncompatible.length === 0}
+                disabled={working || blocked || restorableIncompatible.length === 0}
               >
                 {working && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
                 Roll back these widgets
               </Button>
             </>
           ) : (
-            <Button variant="destructive" onClick={() => void run('none')} disabled={working}>
+            <Button variant="destructive" onClick={() => void run('none')} disabled={working || blocked}>
               {working && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
               Roll back to {targetShort}
             </Button>

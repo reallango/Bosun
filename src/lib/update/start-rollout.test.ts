@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
   restoreBosunContainer: vi.fn(),
   removeBosunBackup: vi.fn(),
   listNodes: vi.fn(),
+  getCurrentVersion: vi.fn(),
 }));
 
 const pkgs = vi.hoisted(() => ({
@@ -39,6 +40,8 @@ vi.mock('@/lib/widgets/package-hold', () => ({ clearPackageHolds: pkgs.clearPack
 vi.mock('@/lib/db/migrations', () => ({
   getConfig: async (key: string) => m.config[key] ?? null,
   setConfig: async (key: string, value: string) => { m.config[key] = value; },
+  SCHEMA_VERSION: 49,
+  getCurrentVersion: m.getCurrentVersion,
 }));
 vi.mock('@/lib/db/rqlite-client', () => ({
   rqlite: { backup: m.backup, getNodes: m.getNodes, getStatus: async () => null },
@@ -69,6 +72,7 @@ beforeEach(() => {
   m.config['update.image'] = 'ghcr.io/reallango/bosun';
   m.config['update.channel'] = 'dev';
   m.imageRevision.mockReset();
+  m.getCurrentVersion.mockReset().mockResolvedValue(49);
   m.backup.mockReset().mockResolvedValue(Buffer.from('sqlite'));
   m.getNodes.mockReset();
   m.logAudit.mockReset().mockResolvedValue(undefined);

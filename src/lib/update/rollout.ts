@@ -13,7 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { rqlite } from '@/lib/db/rqlite-client';
-import { getConfig, setConfig } from '@/lib/db/migrations';
+import { getConfig, getCurrentVersion, setConfig, SCHEMA_VERSION } from '@/lib/db/migrations';
 import { logAudit } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import { nodeName, ownContainerIds } from '@/lib/network/node-host';
@@ -26,7 +26,7 @@ import {
 import { health, listNodes, configuredWebPort, recordSelf, selfRecord, webAddress, type NodeStatus } from './nodes';
 import { bosunVersion, commitTag } from './version';
 import { UpdateError } from './errors';
-import { previousCommit, rollbackImageProblem, rollbackTarget, rolloutRunning, sameCommit, usableCommit, type RolloutKind } from './rollback';
+import { previousCommit, rollbackImageProblem, rollbackSchemaCheck, rollbackTargetSchema, rollbackTarget, rolloutRunning, sameCommit, usableCommit, type RolloutKind } from './rollback';
 import { clusterMinimumLevel } from '@/lib/widgets/cluster-level';
 import { listInstalledPackages } from '@/lib/widgets/package-store';
 import {
@@ -64,6 +64,8 @@ export interface Rollout {
   packages?: PackageSnapshotEntry[];
   /** The widget API level of the build the cluster ran before this rollout. */
   from_api_level?: number | null;
+  /** The database schema version of the build the cluster ran before this rollout. */
+  from_schema?: number | null;
   /** The widget API level of the build this rollout moves to. */
   to_api_level?: number | null;
   /** What the package rollback did (a rollback only). */
@@ -111,6 +113,7 @@ export async function getRollout(): Promise<Rollout | null> {
     ...r,
     kind: r.kind === 'rollback' ? 'rollback' : 'update',
     from: usableCommit(r.from),
+    from_schema: typeof r.from_schema === 'number' ? r.from_schema : null,
     steps: Array.isArray(r.steps) ? r.steps.map(s => ({ ...s, container: typeof s.container === 'string' ? s.container : null, from: usableCommit(s.from) })) : [],
   };
 }
@@ -208,7 +211,8 @@ export async function updateStatus() {
   const { steps, problems } = await plan(nodes, { updating: new Set(updating) });
   const previous = previousCommit(rollout);
   const rollbackPackages = previous ? await rollbackPackagePreview(rollout, previous) : null;
-  return { config, running: bosunVersion(), latest, nodes, plan: steps, problems, updating, rollout, previous, rollbackPackages };
+  const rollbackSchema = previous ? await rollbackSchemaPreview(rollout, previous, config.image) : null;
+  return { config, running: bosunVersion(), latest, nodes, plan: steps, problems, updating, rollout, previous, rollbackPackages, rollbackSchema };
 }
 
 /**
@@ -229,6 +233,34 @@ export function rollbackTargetApiLevel(record: Rollout | null, imageApiLevel: nu
   return imageApiLevel;
 }
 
+/** What the Updates page shows about the database version a rollback would meet. */
+export interface RollbackSchema {
+  /** The commit the rollback goes to. */
+  commit: string;
+  /** The database schema version that build supports, or null when nothing says. */
+  target: number | null;
+  /** The database's current schema version, or null when it could not be read. */
+  current: number | null;
+  /** True when that build cannot open the current database: the page disables the rollback. */
+  blocked: boolean;
+  /** The refusal or the warning, for the page and the confirmation. */
+  message: string | null;
+}
+
+/**
+ * The database version a rollback would meet, for the confirmation screen. The target build's schema version comes from
+ * the rollout record; only an older record needs a registry call for the image label.
+ */
+async function rollbackSchemaPreview(rollout: Rollout | null, target: string, image: string): Promise<RollbackSchema> {
+  const fromRecord = rollout && typeof rollout.from_schema === 'number' ? rollout.from_schema : null;
+  const imageSchema = fromRecord === null
+    ? await imageRevision(image, commitTag(target)).then(r => r.schemaVersion).catch(() => null)
+    : null;
+  const current = await getCurrentVersion().catch(() => null);
+  const check = rollbackSchemaCheck(rollbackTargetSchema(rollout, imageSchema), current, target.slice(0, 7));
+  return { commit: target, target: check.target, current: check.current, blocked: check.blocked, message: check.message };
+}
+
 /** The lowest widget API level among the cluster's voters (null when one did not say). Pure. */
 export function clusterMinimumFrom(nodes: { id: string; apiLevel: number | null }[]): number | null {
   return clusterMinimumLevel(nodes.map(n => ({ id: n.id, level: n.apiLevel })));
@@ -247,6 +279,8 @@ interface Launch {
   packages: PackageSnapshotEntry[];
   fromApiLevel: number | null;
   toApiLevel: number | null;
+  /** The database schema version of the build the cluster runs before this rollout. */
+  fromSchema: number | null;
   /** Runs after the database backup and before any node moves (the package rollback of a rollback). */
   preRun?: () => Promise<PackageRollbackOutcome>;
 }
@@ -257,7 +291,8 @@ async function launch(auth: TokenPayload, l: Launch, cfg: UpdateConfig, steps: P
     id: `${Date.now()}`, kind: l.kind, target: l.target, from: l.from, image: `${cfg.image}:${commitTag(l.target)}`,
     started_by: auth.username, started_at: new Date().toISOString(), finished_at: null, status: 'running',
     backup: await backup(l.target), steps: [...steps.filter(s => !s.self), ...steps.filter(s => s.self)],
-    packages: l.packages, from_api_level: l.fromApiLevel, to_api_level: l.toApiLevel, package_rollback: null,
+    packages: l.packages, from_api_level: l.fromApiLevel, from_schema: l.fromSchema,
+    to_api_level: l.toApiLevel, package_rollback: null,
   };
   // A new rollout installs the newest packages again; do it after the backup, so a backup that fails leaves the
   // holds of an earlier rollback in place.
@@ -303,7 +338,10 @@ export async function startRollout(auth: TokenPayload, ip?: string): Promise<Rol
   const packages = await snapshotPackages().catch(() => []);
   const fromApiLevel = clusterMinimumFrom(nodes);
   const toApiLevel = typeof latest.api_level === 'number' ? latest.api_level : null;
-  return launch(auth, { target: latest.commit, kind: 'update', from: usableCommit(nodes.find(n => n.self)?.commit), packages, fromApiLevel, toApiLevel }, cfg, steps, ip);
+  return launch(auth, {
+    target: latest.commit, kind: 'update', from: usableCommit(nodes.find(n => n.self)?.commit), packages,
+    fromApiLevel, toApiLevel, fromSchema: SCHEMA_VERSION,
+  }, cfg, steps, ip);
 }
 
 /**
@@ -315,7 +353,7 @@ export async function startRollback(auth: TokenPayload, ip?: string, packageChoi
   const current = await getRollout();
   const cfg = await getUpdateConfig();
   const choice = rollbackTarget(current, cfg.image);
-  let rev: { commit: string | null; digest: string | null; apiLevel?: number | null };
+  let rev: { commit: string | null; digest: string | null; apiLevel?: number | null; schemaVersion?: number | null };
   try {
     rev = await imageRevision(cfg.image, commitTag(choice.target));
   } catch (e) {
@@ -323,6 +361,14 @@ export async function startRollback(auth: TokenPayload, ip?: string, packageChoi
   }
   const missing = rollbackImageProblem(rev, choice.target, choice.image);
   if (missing) throw new UpdateError(missing, 409, 'NO_IMAGE');
+  // The older build refuses to start on a database that is newer than it knows. Refuse the rollback here instead, before
+  // the backup and before any package is put back. When the target's version is unknown, the warning says what may fail.
+  const schema = rollbackSchemaCheck(
+    rollbackTargetSchema(current, rev.schemaVersion ?? null),
+    await getCurrentVersion().catch(() => null),
+    choice.target.slice(0, 7),
+  );
+  if (schema.blocked) throw new UpdateError(schema.message!, 409, 'SCHEMA_TOO_NEW');
   const nodes = await listNodes(cfg.webPort);
   const { steps, problems } = await plan(nodes);
   if (problems.length) throw new UpdateError(`Not ready: ${problems.join('; ')}`);
@@ -339,13 +385,16 @@ export async function startRollback(auth: TokenPayload, ip?: string, packageChoi
     installed: await listInstalledPackages().catch(() => []),
     snapshot: before, choice: packageChoice, targetApiLevel, holdApiLevel: fromApiLevel, userId: auth.userId, ip,
   });
-  return launch(auth, { target: choice.target, kind: 'rollback', from: usableCommit(nodes.find(n => n.self)?.commit), packages, fromApiLevel, toApiLevel: targetApiLevel, preRun }, cfg, steps, ip);
+  return launch(auth, {
+    target: choice.target, kind: 'rollback', from: usableCommit(nodes.find(n => n.self)?.commit), packages,
+    fromApiLevel, toApiLevel: targetApiLevel, fromSchema: SCHEMA_VERSION, preRun,
+  }, cfg, steps, ip);
 }
 
 async function replace(step: PlanStep, image: string, target: string, self: boolean): Promise<void> {
   if (!step.server_id || !step.container) throw new Error(`${step.node} does not know which container it runs in`);
   const c = await inspectBosunContainer(step.server_id, step.container);
-  await replaceBosunContainer(step.server_id, c, image, { self, commit: target });
+  await replaceBosunContainer(step.server_id, c, image, { self, commit: target, schemaVersion: SCHEMA_VERSION });
 }
 
 /** A replaced node's web address: from its current API address when rqlite reports one, else the one known before. */
@@ -568,6 +617,39 @@ function warnLeftBehindBackup(r: Rollout, state: SelfFinishState): void {
   console.warn(`[update] ${backup} was left behind after this node had run for ${Math.floor(process.uptime())} s, longer than the host script's ${SELF_SETTLE_MAX_SEC} s limit; closing the update as done. The next update removes it.`);
 }
 
+/**
+ * The host script keeps this container instead of putting the previous image back when the database is newer than that
+ * build can open (see replaceScript in self-container.ts). The `-bosun-prev` backup then stays behind and this node is
+ * not healthy on the target. Say why, instead of waiting for a rollback that will not come.
+ */
+async function selfRestoreRefused(r: Rollout): Promise<string | null> {
+  if (typeof r.from_schema !== 'number') return null;
+  if (process.uptime() < SELF_SETTLE_MAX_SEC) return null;
+  const host = await selfSettled(r);
+  if (host.settled !== 'waiting' || host.backup !== 'stopped') return null;
+  const current = await getCurrentVersion().catch(() => null);
+  if (current === null || current <= r.from_schema) return null;
+  const previous = r.from ? r.from.slice(0, 7) : 'the previous build';
+  return `the database is now at schema version ${current} and ${previous} only supports ${r.from_schema}, so the previous image was not restored. This node stays on ${r.target.slice(0, 7)}. To go back, restore a database export taken before the update together with the old image.`;
+}
+
+/** Close this node's own step as failed, once, and report it in the bell. */
+async function failSelfStep(r: Rollout, step: PlanStep, message: string, note: string): Promise<SelfFinishOutcome> {
+  const key = rolloutFinishKey(r);
+  if (finishedRollouts.has(key)) return 'failed';
+  finishedRollouts.add(key);
+  try {
+    step.status = 'failed'; step.message = message;
+    r.status = 'failed'; r.finished_at = new Date().toISOString();
+    await saveRollout(r);
+    await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} ${note}`, audience: 'admin', link: '/settings/updates' });
+  } catch (err) {
+    finishedRollouts.delete(key);
+    throw err;
+  }
+  return 'failed';
+}
+
 async function finishOnce(r: Rollout): Promise<void> {
   const key = rolloutFinishKey(r);
   if (finishedRollouts.has(key)) return;
@@ -601,19 +683,11 @@ export async function finishRolloutOnStart(
   }
   if (!sameCommit(bosunVersion().commit, r.target)) {
     // The host script put the old container back because the new one did not become healthy.
-    const key = rolloutFinishKey(r);
-    if (finishedRollouts.has(key)) return 'failed';
-    finishedRollouts.add(key);
-    try {
-      step.status = 'failed'; step.message = 'did not start on the new version; the previous image was restored';
-      r.status = 'failed'; r.finished_at = new Date().toISOString();
-      await saveRollout(r);
-      await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} did not start on ${r.target.slice(0, 7)}; it was rolled back to the previous image. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
-    } catch (err) {
-      finishedRollouts.delete(key);
-      throw err;
-    }
-    return 'failed';
+    return failSelfStep(
+      r, step,
+      'did not start on the new version; the previous image was restored',
+      `did not start on ${r.target.slice(0, 7)}; it was rolled back to the previous image. Database backup: ${r.backup}`,
+    );
   }
   if (opts.requireHealthy !== false) {
     const state = await selfFinishState(r).catch((): SelfFinishState => ({
@@ -623,7 +697,11 @@ export async function finishRolloutOnStart(
     const leftBehind = !ready && selfFinishBaseReady(state, r.target)
       && state.settled === 'waiting' && state.backup === 'stopped'
       && process.uptime() >= SELF_SETTLE_MAX_SEC;
-    if (!ready && !leftBehind) return 'waiting';
+    if (!ready && !leftBehind) {
+      const refused = await selfRestoreRefused(r).catch(() => null);
+      if (refused) return failSelfStep(r, step, refused, `${refused} Database backup: ${r.backup}`);
+      return 'waiting';
+    }
     if (leftBehind) warnLeftBehindBackup(r, state);
   }
   step.status = 'done';
