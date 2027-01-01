@@ -15,7 +15,6 @@ nows() { n=$(date +%s 2>/dev/null); case $n in ''|*[!0-9]*) echo 0 ;; *) echo "$
 
 # The script runs with passwordless sudo, so its temporary folder must be private and unpredictable: there is no fallback
 # name another local user could prepare, and nothing from that folder is ever sourced or evaluated.
-umask 077
 work=$(mktemp -d 2>/dev/null)
 [ -n "$work" ] && [ -d "$work" ] && [ -w "$work" ] || { echo "ERROR: Cannot write to a temporary folder"; exit 0; }
 trap 'rm -rf "$work"' EXIT

@@ -4,7 +4,6 @@
 # updates" button does; the background collection of the widget runs it with the default "off", so it stays read-only).
 # Package names and versions never contain quotes or backslashes; any that did would have them removed.
 have() { command -v "$1" >/dev/null 2>&1; }
-umask 077
 refresh=${BOSUN_PARAM_refresh:-false}
 reboot=false
 [ -f /var/run/reboot-required ] && reboot=true

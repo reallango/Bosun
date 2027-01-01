@@ -643,7 +643,8 @@ exec '${real}' "$@"
     // the script runs with passwordless sudo: a fixed /tmp name could be prepared by another local user
     expect(read('install.sh')).not.toMatch(/bosun-updates-\$\$|\/tmp\/bosun/);
     expect(read('install.sh')).not.toMatch(/\.\s+"\$work\/status"/);
-    expect(read('install.sh')).toMatch(/umask 077/);
+    // sudo passes a stricter umask on: files that package installers create would become unreadable for other users
+    for (const f of ['install.sh', 'check.sh']) expect(read(f)).not.toMatch(/^\s*umask /m);
     expect(read('install.sh')).toMatch(/read -r rc locks warns shown kept < "\$work\/status"/);
   });
 
