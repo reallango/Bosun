@@ -17679,7 +17679,8 @@
                 "field": "data.state",
                 "in": [
                   "disconnected",
-                  "startup"
+                  "startup",
+                  "unknown"
                 ]
               }
             },
@@ -17692,6 +17693,13 @@
                   {
                     "field": "data.flags.filamentOut",
                     "equals": 1
+                  },
+                  {
+                    "field": "data.state",
+                    "in": [
+                      "printing",
+                      "paused"
+                    ]
                   },
                   {
                     "field": "config.look",
@@ -17709,16 +17717,21 @@
                   "sub": "{data.filename}",
                   "tone": {
                     "danger": {
-                      "field": "data.flags.failed",
-                      "equals": 1
+                      "field": "data.state",
+                      "equals": "error"
                     },
                     "warning": {
-                      "field": "data.flags.paused",
-                      "equals": 1
+                      "field": "data.state",
+                      "in": [
+                        "paused",
+                        "unknown",
+                        "disconnected",
+                        "startup"
+                      ]
                     },
                     "success": {
-                      "field": "data.flags.printing",
-                      "equals": 1
+                      "field": "data.state",
+                      "equals": "printing"
                     }
                   }
                 },
@@ -17963,16 +17976,21 @@
                   "value": "{data.stateLabel}",
                   "tone": {
                     "danger": {
-                      "field": "data.flags.failed",
-                      "equals": 1
+                      "field": "data.state",
+                      "equals": "error"
                     },
                     "warning": {
-                      "field": "data.flags.paused",
-                      "equals": 1
+                      "field": "data.state",
+                      "in": [
+                        "paused",
+                        "unknown",
+                        "disconnected",
+                        "startup"
+                      ]
                     },
                     "success": {
-                      "field": "data.flags.printing",
-                      "equals": 1
+                      "field": "data.state",
+                      "equals": "printing"
                     }
                   }
                 },

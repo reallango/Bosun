@@ -29,7 +29,7 @@ MAX_ANSWER_BYTES = 1024 * 1024
 MAX_TEXT = 300
 MAX_LABEL = 60
 
-ALWAYS_OBJECTS = ("webhooks", "print_stats", "virtual_sdcard", "display_status", "system_stats")
+ALWAYS_OBJECTS = ("webhooks", "print_stats", "virtual_sdcard", "display_status", "system_stats", "heater_bed")
 EXTRUDER_RE = re.compile(r"^extruder([0-9]*)$")
 HEATER_PREFIXES = ("heater_generic ", "temperature_fan ")
 SENSOR_PREFIXES = ("temperature_sensor ", "temperature_host ")
@@ -65,12 +65,16 @@ NOTICE_STOPPED = (
     "Klipper stopped with an error. Clear it in Mainsail or Fluidd (FIRMWARE_RESTART) and the widget shows the printer "
     "again.")
 NOTICE_PRINT_ERROR = "The print stopped with an error. Clear it in Mainsail or Fluidd and start the print again."
+NOTICE_UNKNOWN = (
+    "The print state could not be read from Klipper, so this widget does not know whether the printer is idle or "
+    "printing. It tries again on the next refresh.")
 NOTICE_FAILED = (
     "The Klipper widget could not read Moonraker. Check the Moonraker address on this widget and Moonraker's log on "
     "the printer.")
 
 STATE_LABELS = {
     "standby": "Idle",
+    "unknown": "State unknown",
     "printing": "Printing",
     "paused": "Paused",
     "complete": "Complete",
@@ -176,7 +180,8 @@ def disconnected(moonraker_version="", state_message=""):
         "heaters": [],
         "sensors": [],
         "filament": [],
-        "flags": {"printing": 0, "paused": 0, "failed": 0, "ready": 0, "filamentOut": 0},
+        # Klipper is not connected, so whether a print is running is unknown: only `ready` is known here.
+        "flags": {"ready": 0},
     }
     if moonraker_version:
         out["moonrakerVersion"] = moonraker_version
@@ -325,10 +330,10 @@ def collect():
         if err.kind != "http":
             return failure(err)
     state_message = clean_text(printer.get("state_message"))
-    klipper_version = clean_text(printer.get("klippy_version"), 60)
+    klipper_version = clean_text(printer.get("software_version"), 60) or clean_text(printer.get("klippy_version"), 60)
 
     # 3. Only the objects this printer has, so the query asks for nothing else.
-    notes = []
+    reason = ""
     objects = []
     try:
         listing = result_of(get_json(opener, url, "/printer/objects/list", deadline))
@@ -340,44 +345,51 @@ def collect():
             return disconnected(moonraker_version, state_message)
         if err.kind != "http":
             return failure(err)
-        notes.append(NOTICE_HTTP.format(err.detail))
+        reason = NOTICE_HTTP.format(err.detail)
 
     # 4. One query for all of them.
-    status = {}
+    answered = None
     if objects:
         query = "/printer/objects/query?" + "&".join(urllib.parse.quote(name, safe="") for name in objects)
         try:
-            status = result_of(get_json(opener, url, query, deadline)).get("status")
-            if not isinstance(status, dict):
-                status = {}
+            asked = result_of(get_json(opener, url, query, deadline)).get("status")
+            if isinstance(asked, dict):
+                answered = asked
         except FetchError as err:
             if err.kind == "unavailable":
                 return disconnected(moonraker_version, state_message)
             if err.kind != "http":
                 return failure(err)
-            notes.append(NOTICE_HTTP.format(err.detail))
+            reason = NOTICE_HTTP.format(err.detail)
+    queried = answered is not None
+    status = answered or {}
 
     stats = dict_of(status.get("print_stats"))
     print_state = clean_text(stats.get("state"), 20).lower()
     filename = clean_text(stats.get("filename"))
     elapsed = num(stats.get("print_duration"))
     progress = progress_of(status)
+    # Without the answer to the object query there is no print state. That is not "idle": the printer may be printing,
+    # and another feature may use this to decide whether a restart is safe.
+    state_known = queried and bool(print_state)
 
-    # 5. One more small request: the file's metadata while a print runs (time left, layers), else the disk usage.
-    # This one is a bonus: when it is refused or slow, the print is still shown without it.
+    # 5. The file's metadata while a print runs: the slicer's estimate and layer count. A bonus request, so a refusal
+    # or a slow answer only costs those two numbers.
     metadata = None
-    disk = None
-    if filename and print_state in ("printing", "paused", "complete"):
+    if state_known and filename and print_state in ("printing", "paused", "complete"):
         try:
             metadata = result_of(get_json(
                 opener, url, "/server/files/metadata?filename=" + urllib.parse.quote(filename, safe=""), deadline))
         except FetchError:
             metadata = None
-    else:
-        try:
-            disk = disk_of(get_json(opener, url, "/server/files/directory?path=gcodes", deadline))
-        except FetchError:
-            disk = None
+
+    # 6. The gcodes disk, in every state where Klipper answers: a disk fills up over many prints, so its history should
+    # not have holes. `extended=false` keeps the answer small (no per-file metadata).
+    disk = None
+    try:
+        disk = disk_of(result_of(get_json(opener, url, "/server/files/directory?path=gcodes&extended=false", deadline)))
+    except FetchError:
+        disk = None
 
     klippy_state = clean_text(printer.get("state"), 20).lower() or server_state
     if not klippy_state:
@@ -396,9 +408,15 @@ def collect():
         tone = "warning"
         notice = NOTICE_STARTUP
         message = state_message
+    elif not state_known:
+        state = "unknown"
+        label = STATE_LABELS["unknown"]
+        tone = "warning"
+        notice = (reason + " " + NOTICE_UNKNOWN) if reason else NOTICE_UNKNOWN
+        message = state_message
     else:
-        state = print_state or "standby"
-        label = STATE_LABELS.get(state) or clean_text(print_state, 20).title() or "Unknown"
+        state = print_state
+        label = STATE_LABELS.get(state) or clean_text(print_state, 20).title() or STATE_LABELS["unknown"]
         tone = STATE_TONES.get(state, "")
         notice = NOTICE_PRINT_ERROR if state == "error" else ""
         message = clean_text(stats.get("message")) if state in ("error", "cancelled") else ""
@@ -442,7 +460,8 @@ def collect():
         add_temp(entry, obj)
         extruders.append(entry)
 
-    heaters = []
+    # Every heater in one list, the nozzles first: the Temperatures look shows it as one table.
+    heaters = list(extruders)
     bed = None
     if isinstance(status.get("heater_bed"), dict):
         bed = {"name": "bed", "label": "Bed"}
@@ -456,16 +475,23 @@ def collect():
         add_temp(entry, obj)
         heaters.append(entry)
 
+    # One entry per sensor name: Klipper lists the same sensor as both `temperature_host X` and
+    # `temperature_sensor X`, and the first prefix here is the explicit definition.
     sensors = []
-    for short, full in objects_with_prefix(objects, SENSOR_PREFIXES):
-        obj = dict_of(status.get(full))
-        if not obj:
-            continue
-        entry = {"name": short, "label": label_of(short)}
-        temp = num(obj.get("temperature"))
-        if temp is not None:
-            entry["temp"] = round(temp, 1)
-        sensors.append(entry)
+    seen_sensors = set()
+    for prefix in SENSOR_PREFIXES:
+        for short, full in sorted(objects_with_prefix(objects, (prefix,)), key=lambda pair: pair[1]):
+            if short in seen_sensors:
+                continue
+            obj = dict_of(status.get(full))
+            if not obj:
+                continue
+            seen_sensors.add(short)
+            entry = {"name": short, "label": label_of(short)}
+            temp = num(obj.get("temperature"))
+            if temp is not None:
+                entry["temp"] = round(temp, 1)
+            sensors.append(entry)
 
     filament = []
     for short, full in objects_with_prefix(objects, FILAMENT_PREFIXES):
@@ -491,6 +517,14 @@ def collect():
     mem_avail_mb = round(mem_avail / 1024) if mem_avail is not None else None
     load = num(system.get("sysload"))
 
+    flags = {"ready": 1 if klippy_state == "ready" else 0}
+    if state_known or state == "error":
+        flags["printing"] = 1 if state == "printing" else 0
+        flags["paused"] = 1 if state == "paused" else 0
+        flags["failed"] = 1 if state == "error" else 0
+    if queried:
+        flags["filamentOut"] = filament_out
+
     payload = {
         "available": True,
         "notice": notice,
@@ -503,14 +537,9 @@ def collect():
         "heaters": heaters,
         "sensors": sensors,
         "filament": filament,
-        # 0/1 so the history metrics can read them; 1 while Klipper is connected and not shut down.
-        "flags": {
-            "printing": 1 if state == "printing" else 0,
-            "paused": 1 if state == "paused" else 0,
-            "failed": 1 if state == "error" else 0,
-            "ready": 1 if klippy_state == "ready" else 0,
-            "filamentOut": filament_out,
-        },
+        # 0/1 so the history metrics can read them. A print state that was not read is left out instead of guessed:
+        # another feature may use it to decide whether a restart is safe.
+        "flags": flags,
     }
     if filename:
         payload["filename"] = filename
@@ -543,8 +572,6 @@ def collect():
             payload["diskFreeBytes"] = disk["free"]
         if "usedPct" in disk:
             payload["diskUsedPct"] = disk["usedPct"]
-    if notes and not notice:
-        payload["notice"] = " ".join(notes)
     return payload
 
 
