@@ -1,0 +1,601 @@
+# Shared reader of the Klipper widget scripts, prepended by the runtime ("include"). It only defines functions: it
+# prints nothing, runs nothing and writes nothing on the host. The reader itself is a Python program (standard library
+# only, Python 3.9 or newer, which every Klipper host has); it lives in a heredoc so it travels with the script text and
+# needs no file on the host.
+
+moonraker_python() {
+  cat <<'BOSUN_MOONRAKER_PY'
+# Klipper printer status through Moonraker (https://moonraker.readthedocs.io), standard library only.
+# Read-only: every request is a GET of a fixed path below the address it is given. It never follows a redirect, keeps
+# the proxy settings of the environment out of the request, reads at most 1 MB per answer, and prints one JSON object
+# it shaped itself: no raw answer, no configuration content and no URL reaches the output.
+import json
+import math
+import os
+import re
+import socket
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_URL = "http://127.0.0.1:7125"
+# http or https, a host or an IPv4 address, an optional port, and nothing else (no path, no query, no user, no slash).
+URL_RE = re.compile(r"^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$")
+REQUEST_TIMEOUT = 4.0
+TOTAL_BUDGET = 10.0
+MAX_ANSWER_BYTES = 1024 * 1024
+MAX_TEXT = 300
+MAX_LABEL = 60
+
+ALWAYS_OBJECTS = ("webhooks", "print_stats", "virtual_sdcard", "display_status", "system_stats")
+EXTRUDER_RE = re.compile(r"^extruder([0-9]*)$")
+HEATER_PREFIXES = ("heater_generic ", "temperature_fan ")
+SENSOR_PREFIXES = ("temperature_sensor ", "temperature_host ")
+FILAMENT_PREFIXES = ("filament_switch_sensor ", "filament_motion_sensor ")
+
+NOTICE_BAD_URL = (
+    "The Moonraker address set on this widget is not valid. Use the printer's address in the form http://host or "
+    "http://192.168.1.50:7125, with no path and no trailing slash.")
+NOTICE_UNREACHABLE = (
+    "Moonraker is not reachable. Check that the printer is on and that Moonraker is running, and that the Moonraker "
+    "address and port on this widget are right (the default is http://127.0.0.1:7125).")
+NOTICE_TIMEOUT = (
+    "Moonraker did not answer within 4 seconds. The printer may be busy; the widget tries again on the next refresh.")
+NOTICE_SLOW = (
+    "Moonraker took more than 10 seconds to answer this run. The printer may be busy; the widget tries again on the "
+    "next refresh.")
+NOTICE_LOGIN = (
+    "Moonraker wants a login (HTTP 401). This widget reads without a password: allow unauthenticated access to its "
+    "read-only endpoints (Moonraker's [authorization] trusted_clients) or turn the forced login off.")
+NOTICE_REDIRECT = (
+    "The address answered with a redirect. This widget never follows a redirect: set the Moonraker address to the "
+    "address the redirect points at.")
+NOTICE_TOO_BIG = "Moonraker sent more than 1 MB for one request, which this widget does not read."
+NOTICE_BAD_ANSWER = (
+    "Moonraker answered with something that is not JSON. Check that the address points at Moonraker (port 7125 by "
+    "default) and not at another web server.")
+NOTICE_HTTP = "Moonraker answered with an error (HTTP {}). Check Moonraker's log on the printer."
+NOTICE_DISCONNECTED = (
+    "Moonraker is running, but Klipper is not connected. Start Klipper on the printer (or check klippy.log) and the "
+    "widget picks it up on the next refresh.")
+NOTICE_STARTUP = "Klipper is starting. The widget shows the printer once Klipper is ready."
+NOTICE_STOPPED = (
+    "Klipper stopped with an error. Clear it in Mainsail or Fluidd (FIRMWARE_RESTART) and the widget shows the printer "
+    "again.")
+NOTICE_PRINT_ERROR = "The print stopped with an error. Clear it in Mainsail or Fluidd and start the print again."
+NOTICE_FAILED = (
+    "The Klipper widget could not read Moonraker. Check the Moonraker address on this widget and Moonraker's log on "
+    "the printer.")
+
+STATE_LABELS = {
+    "standby": "Idle",
+    "printing": "Printing",
+    "paused": "Paused",
+    "complete": "Complete",
+    "cancelled": "Cancelled",
+    "error": "Error",
+}
+STATE_TONES = {"printing": "success", "paused": "warning", "complete": "success", "error": "danger"}
+
+
+class FetchError(Exception):
+    """A request that did not give a JSON answer. `kind` says why, so the caller can pick a plain message."""
+
+    def __init__(self, kind, detail=""):
+        Exception.__init__(self, kind)
+        self.kind = kind
+        self.detail = detail
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect: the widget only reads the address it was configured with."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def make_opener():
+    # ProxyHandler({}) keeps http_proxy, https_proxy and their uppercase forms out of the request.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
+def get_json(opener, base, path, deadline):
+    """GET one fixed path below the configured address and read it as JSON."""
+    left = deadline - time.monotonic()
+    if left <= 0.05:
+        raise FetchError("budget")
+    request = urllib.request.Request(base + path, method="GET", headers={
+        "Accept": "application/json",
+        "User-Agent": "Bosun-Klipper-Widget/1.0",
+        "Connection": "close",
+    })
+    try:
+        with opener.open(request, timeout=min(REQUEST_TIMEOUT, left)) as answer:
+            raw = answer.read(MAX_ANSWER_BYTES + 1)
+    except urllib.error.HTTPError as err:
+        code = err.code
+        try:
+            err.close()
+        except Exception:
+            pass
+        if 300 <= code < 400:
+            raise FetchError("redirect")
+        if code == 401:
+            raise FetchError("login")
+        if code == 503:
+            raise FetchError("unavailable")
+        raise FetchError("http", str(code))
+    except urllib.error.URLError as err:
+        if isinstance(getattr(err, "reason", None), (socket.timeout, TimeoutError)):
+            raise FetchError("time")
+        raise FetchError("unreachable")
+    except (socket.timeout, TimeoutError):
+        raise FetchError("time")
+    except OSError:
+        raise FetchError("unreachable")
+    if len(raw) > MAX_ANSWER_BYTES:
+        raise FetchError("toobig")
+    try:
+        return json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        raise FetchError("badjson")
+
+
+def failure(err):
+    """The answer for a request that gave nothing to show."""
+    if err.kind == "login":
+        return {"available": False, "notice": NOTICE_LOGIN}
+    if err.kind == "time":
+        return {"available": False, "notice": NOTICE_TIMEOUT}
+    if err.kind == "budget":
+        return {"available": False, "notice": NOTICE_SLOW}
+    if err.kind == "redirect":
+        return {"available": False, "notice": NOTICE_REDIRECT}
+    if err.kind == "toobig":
+        return {"available": False, "notice": NOTICE_TOO_BIG}
+    if err.kind == "badjson":
+        return {"available": False, "notice": NOTICE_BAD_ANSWER}
+    if err.kind == "http":
+        return {"available": False, "notice": NOTICE_HTTP.format(err.detail)}
+    return {"available": False, "notice": NOTICE_UNREACHABLE}
+
+
+def disconnected(moonraker_version="", state_message=""):
+    """Moonraker is up and answers, Klipper is not: nothing to print, but the widget itself is available."""
+    out = {
+        "available": True,
+        "notice": NOTICE_DISCONNECTED,
+        "state": "disconnected",
+        "stateLabel": "Klipper not connected",
+        "tone": "warning",
+        "klipperState": "disconnected",
+        "message": state_message,
+        "extruders": [],
+        "heaters": [],
+        "sensors": [],
+        "filament": [],
+        "flags": {"printing": 0, "paused": 0, "failed": 0, "ready": 0, "filamentOut": 0},
+    }
+    if moonraker_version:
+        out["moonrakerVersion"] = moonraker_version
+    return out
+
+
+def result_of(document):
+    """Moonraker wraps its answers as {"result": ...}; anything else is taken as it came."""
+    if isinstance(document, dict) and isinstance(document.get("result"), dict):
+        return document["result"]
+    return document if isinstance(document, dict) else {}
+
+
+def dict_of(value):
+    return value if isinstance(value, dict) else {}
+
+
+def num(value):
+    """A finite number from an answer. Booleans and strings are not numbers here."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def clean_text(value, limit=MAX_TEXT):
+    """A string from an answer: trimmed, without control characters (newlines and tabs stay), at most `limit` long."""
+    if not isinstance(value, str):
+        return ""
+    kept = "".join(ch for ch in value if ch in "\n\t" or (ord(ch) >= 0x20 and ord(ch) != 0x7F))
+    return kept.strip()[:limit]
+
+
+def label_of(name):
+    """A readable label from a Klipper object name ("chamber_temp" -> "Chamber temp")."""
+    words = re.sub(r"[_.\-]+", " ", name).strip()
+    return (words[:1].upper() + words[1:])[:MAX_LABEL] if words else ""
+
+
+def objects_with_prefix(names, prefixes):
+    """The (name without its prefix, full object name) pairs of the objects that start with one of `prefixes`."""
+    out = []
+    for name in names:
+        for prefix in prefixes:
+            if name.startswith(prefix) and len(name) > len(prefix):
+                out.append((name[len(prefix):], name))
+                break
+    return out
+
+
+def pick_objects(names):
+    """The objects to ask for: the ones this printer has, in a stable order, and nothing else."""
+    chosen = [name for name in ALWAYS_OBJECTS if name in names]
+    if "fan" in names:
+        chosen.append("fan")
+    extruders = [name for name in names if EXTRUDER_RE.match(name)]
+    extruders.sort(key=lambda name: int(EXTRUDER_RE.match(name).group(1) or -1))
+    chosen.extend(extruders)
+    for prefixes in (HEATER_PREFIXES, SENSOR_PREFIXES, FILAMENT_PREFIXES):
+        chosen.extend(full for _short, full in sorted(objects_with_prefix(names, prefixes), key=lambda pair: pair[1]))
+    return chosen
+
+
+def extruder_label(name):
+    match = EXTRUDER_RE.match(name)
+    number = match.group(1) if match else ""
+    if number in ("", "0"):
+        return "Nozzle"
+    return "Nozzle " + number
+
+
+def add_temp(entry, obj):
+    temp = num(obj.get("temperature"))
+    target = num(obj.get("target"))
+    if temp is not None:
+        entry["temp"] = round(temp, 1)
+    if target is not None:
+        entry["target"] = round(target, 1)
+
+
+def progress_of(status):
+    """The print progress as a fraction: virtual_sdcard first, display_status second."""
+    for name in ("virtual_sdcard", "display_status"):
+        value = num(dict_of(status.get(name)).get("progress"))
+        if value is not None:
+            return max(0.0, min(1.0, value))
+    return None
+
+
+def remaining_seconds(metadata, elapsed, progress, state):
+    """What is left of the print: the slicer's estimate minus the time printed so far, else from the progress.
+    None while that cannot be said (no file, not printing, or too early to extrapolate)."""
+    if state not in ("printing", "paused"):
+        return None
+    estimated = num(dict_of(metadata).get("estimated_time"))
+    if estimated is not None and estimated > 0 and elapsed is not None and elapsed >= 0:
+        left = estimated - elapsed
+        if left > 0:
+            return int(round(left))
+    if progress is not None and progress >= 0.05 and elapsed is not None and elapsed >= 30:
+        left = elapsed * (1.0 - progress) / progress
+        if 0 < left <= 7 * 86400:
+            return int(round(left))
+    return None
+
+
+def disk_of(document):
+    """Free space and used percentage from a directory answer, when Moonraker reports them."""
+    usage = dict_of(document).get("disk_usage")
+    if not isinstance(usage, dict):
+        return None
+    free = num(usage.get("free"))
+    used = num(usage.get("used"))
+    total = num(usage.get("total"))
+    out = {}
+    if free is not None:
+        out["free"] = int(free)
+    if used is not None and total is not None and total > 0:
+        out["usedPct"] = round(used * 100.0 / total, 1)
+    return out or None
+
+
+def collect():
+    url = (os.environ.get("BOSUN_PARAM_moonraker_url") or "").strip() or DEFAULT_URL
+    if not URL_RE.match(url):
+        return {"available": False, "notice": NOTICE_BAD_URL}
+    deadline = time.monotonic() + TOTAL_BUDGET
+    opener = make_opener()
+
+    # 1. Moonraker itself: is it there, and does it have Klipper?
+    try:
+        server = result_of(get_json(opener, url, "/server/info", deadline))
+    except FetchError as err:
+        return failure(err)
+    moonraker_version = clean_text(server.get("moonraker_version"), 60)
+    server_state = clean_text(server.get("klippy_state"), 20).lower()
+    if server.get("klippy_connected") is False:
+        return disconnected(moonraker_version)
+
+    # 2. Klipper's own state and message. A 503 here is the "Klipper not connected" answer.
+    printer = {}
+    try:
+        printer = result_of(get_json(opener, url, "/printer/info", deadline))
+    except FetchError as err:
+        if err.kind == "unavailable":
+            return disconnected(moonraker_version)
+        if err.kind != "http":
+            return failure(err)
+    state_message = clean_text(printer.get("state_message"))
+    klipper_version = clean_text(printer.get("klippy_version"), 60)
+
+    # 3. Only the objects this printer has, so the query asks for nothing else.
+    notes = []
+    objects = []
+    try:
+        listing = result_of(get_json(opener, url, "/printer/objects/list", deadline))
+        names = listing.get("objects")
+        if isinstance(names, list):
+            objects = pick_objects([name for name in names if isinstance(name, str)])
+    except FetchError as err:
+        if err.kind == "unavailable":
+            return disconnected(moonraker_version, state_message)
+        if err.kind != "http":
+            return failure(err)
+        notes.append(NOTICE_HTTP.format(err.detail))
+
+    # 4. One query for all of them.
+    status = {}
+    if objects:
+        query = "/printer/objects/query?" + "&".join(urllib.parse.quote(name, safe="") for name in objects)
+        try:
+            status = result_of(get_json(opener, url, query, deadline)).get("status")
+            if not isinstance(status, dict):
+                status = {}
+        except FetchError as err:
+            if err.kind == "unavailable":
+                return disconnected(moonraker_version, state_message)
+            if err.kind != "http":
+                return failure(err)
+            notes.append(NOTICE_HTTP.format(err.detail))
+
+    stats = dict_of(status.get("print_stats"))
+    print_state = clean_text(stats.get("state"), 20).lower()
+    filename = clean_text(stats.get("filename"))
+    elapsed = num(stats.get("print_duration"))
+    progress = progress_of(status)
+
+    # 5. One more small request: the file's metadata while a print runs (time left, layers), else the disk usage.
+    # This one is a bonus: when it is refused or slow, the print is still shown without it.
+    metadata = None
+    disk = None
+    if filename and print_state in ("printing", "paused", "complete"):
+        try:
+            metadata = result_of(get_json(
+                opener, url, "/server/files/metadata?filename=" + urllib.parse.quote(filename, safe=""), deadline))
+        except FetchError:
+            metadata = None
+    else:
+        try:
+            disk = disk_of(get_json(opener, url, "/server/files/directory?path=gcodes", deadline))
+        except FetchError:
+            disk = None
+
+    klippy_state = clean_text(printer.get("state"), 20).lower() or server_state
+    if not klippy_state:
+        klippy_state = clean_text(dict_of(status.get("webhooks")).get("state"), 20).lower()
+
+    # Klipper's own trouble comes first: a shut-down printer has nothing else worth showing.
+    if klippy_state in ("shutdown", "error"):
+        state = "error"
+        label = "Klipper shutdown" if klippy_state == "shutdown" else "Klipper error"
+        tone = "danger"
+        notice = NOTICE_STOPPED
+        message = state_message or clean_text(stats.get("message"))
+    elif klippy_state == "startup":
+        state = "startup"
+        label = "Klipper starting"
+        tone = "warning"
+        notice = NOTICE_STARTUP
+        message = state_message
+    else:
+        state = print_state or "standby"
+        label = STATE_LABELS.get(state) or clean_text(print_state, 20).title() or "Unknown"
+        tone = STATE_TONES.get(state, "")
+        notice = NOTICE_PRINT_ERROR if state == "error" else ""
+        message = clean_text(stats.get("message")) if state in ("error", "cancelled") else ""
+        if state == "error" and not message:
+            message = state_message
+
+    progress_pct = None
+    if state in ("printing", "paused") and progress is not None:
+        progress_pct = round(progress * 100.0, 1)
+    elif state == "complete":
+        progress_pct = 100.0
+    elapsed_sec = int(round(elapsed)) if elapsed is not None and elapsed > 0 and state in (
+        "printing", "paused", "complete") else None
+    remaining = remaining_seconds(metadata, elapsed, progress, state)
+
+    # Layers: Klipper's own count first, else the slicer's layer count for this file. The current layer is only shown
+    # when Klipper reports it: the Z position is not a reliable layer number.
+    layer = None
+    layers = None
+    info = dict_of(stats.get("info"))
+    total_layer = num(info.get("total_layer"))
+    current_layer = num(info.get("current_layer"))
+    if total_layer is not None and total_layer > 0:
+        layers = int(total_layer)
+    else:
+        layer_count = num(dict_of(metadata).get("layer_count"))
+        if layer_count is not None and layer_count > 0:
+            layers = int(layer_count)
+    if current_layer is not None and current_layer >= 0:
+        layer = int(current_layer)
+    if state not in ("printing", "paused", "complete"):
+        layer = None
+        layers = None
+
+    extruders = []
+    for name in [name for name in objects if EXTRUDER_RE.match(name)]:
+        obj = dict_of(status.get(name))
+        if not obj:
+            continue
+        entry = {"name": name, "label": extruder_label(name)}
+        add_temp(entry, obj)
+        extruders.append(entry)
+
+    heaters = []
+    bed = None
+    if isinstance(status.get("heater_bed"), dict):
+        bed = {"name": "bed", "label": "Bed"}
+        add_temp(bed, status["heater_bed"])
+        heaters.append(bed)
+    for short, full in objects_with_prefix(objects, HEATER_PREFIXES):
+        obj = dict_of(status.get(full))
+        if not obj:
+            continue
+        entry = {"name": short, "label": label_of(short)}
+        add_temp(entry, obj)
+        heaters.append(entry)
+
+    sensors = []
+    for short, full in objects_with_prefix(objects, SENSOR_PREFIXES):
+        obj = dict_of(status.get(full))
+        if not obj:
+            continue
+        entry = {"name": short, "label": label_of(short)}
+        temp = num(obj.get("temperature"))
+        if temp is not None:
+            entry["temp"] = round(temp, 1)
+        sensors.append(entry)
+
+    filament = []
+    for short, full in objects_with_prefix(objects, FILAMENT_PREFIXES):
+        obj = dict_of(status.get(full))
+        if not obj:
+            continue
+        entry = {"name": short, "label": label_of(short)}
+        if isinstance(obj.get("filament_detected"), bool):
+            entry["detected"] = obj["filament_detected"]
+        if isinstance(obj.get("enabled"), bool):
+            entry["enabled"] = obj["enabled"]
+        filament.append(entry)
+
+    filament_out = 0
+    for sensor in filament:
+        if sensor.get("detected") is False and sensor.get("enabled") is not False:
+            filament_out = 1
+
+    fan_speed = num(dict_of(status.get("fan")).get("speed"))
+    fan_pct = round(max(0.0, min(1.0, fan_speed)) * 100) if fan_speed is not None else None
+    system = dict_of(status.get("system_stats"))
+    mem_avail = num(system.get("memavail"))
+    mem_avail_mb = round(mem_avail / 1024) if mem_avail is not None else None
+    load = num(system.get("sysload"))
+
+    payload = {
+        "available": True,
+        "notice": notice,
+        "state": state,
+        "stateLabel": label,
+        "tone": tone,
+        "klipperState": klippy_state or "unknown",
+        "message": message,
+        "extruders": extruders,
+        "heaters": heaters,
+        "sensors": sensors,
+        "filament": filament,
+        # 0/1 so the history metrics can read them; 1 while Klipper is connected and not shut down.
+        "flags": {
+            "printing": 1 if state == "printing" else 0,
+            "paused": 1 if state == "paused" else 0,
+            "failed": 1 if state == "error" else 0,
+            "ready": 1 if klippy_state == "ready" else 0,
+            "filamentOut": filament_out,
+        },
+    }
+    if filename:
+        payload["filename"] = filename
+    if progress_pct is not None:
+        payload["progressPct"] = progress_pct
+    if elapsed_sec is not None:
+        payload["elapsedSec"] = elapsed_sec
+    if remaining is not None:
+        payload["remainingSec"] = remaining
+    if layer is not None:
+        payload["layer"] = layer
+    if layers is not None:
+        payload["layers"] = layers
+    if bed is not None:
+        payload["bed"] = bed
+    if extruders:
+        payload["nozzle"] = extruders[0]
+    if fan_pct is not None:
+        payload["fanPct"] = fan_pct
+    if klipper_version:
+        payload["klipperVersion"] = klipper_version
+    if moonraker_version:
+        payload["moonrakerVersion"] = moonraker_version
+    if mem_avail_mb is not None:
+        payload["memAvailMb"] = mem_avail_mb
+    if load is not None:
+        payload["load"] = round(load, 2)
+    if disk:
+        if "free" in disk:
+            payload["diskFreeBytes"] = disk["free"]
+        if "usedPct" in disk:
+            payload["diskUsedPct"] = disk["usedPct"]
+    if notes and not notice:
+        payload["notice"] = " ".join(notes)
+    return payload
+
+
+def summarise(full):
+    """The small answer of the `summary` dataset: the state and the numbers an MCP caller asks for, nothing else."""
+    out = {}
+    for key in ("available", "notice", "state", "stateLabel", "tone", "klipperState", "message", "filename",
+                "progressPct", "elapsedSec", "remainingSec", "layer", "layers", "klipperVersion", "moonrakerVersion"):
+        if key in full:
+            out[key] = full[key]
+    if full.get("nozzle"):
+        out["nozzle"] = full["nozzle"]
+    if full.get("bed"):
+        out["bed"] = full["bed"]
+    if full.get("flags"):
+        out["flags"] = full["flags"]
+    return out
+
+
+def emit(document):
+    text = json.dumps(document, separators=(",", ":"), ensure_ascii=False)
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError:
+        # A name that is not valid Unicode (a surrogate) is escaped instead of written raw.
+        data = json.dumps(document, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    sys.stdout.buffer.write(data + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else "status"
+    try:
+        full = collect()
+    except Exception:
+        # Nothing of the failure text reaches the output: it can hold the address or an answer's content.
+        import traceback
+        traceback.print_exc()
+        emit({"available": False, "notice": NOTICE_FAILED})
+        return 0
+    emit(summarise(full) if mode == "summary" else full)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+BOSUN_MOONRAKER_PY
+}
+
+# Read the printer: $1 is the mode ("status" or "summary"). The address arrives in BOSUN_PARAM_moonraker_url, which the
+# runtime fills from the widget's settings, so it is never part of this text.
+moonraker_read() {
+  moonraker_python | python3 - "$1"
+}

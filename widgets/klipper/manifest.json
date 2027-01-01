@@ -1,0 +1,604 @@
+{
+  "schema": 1,
+  "id": "klipper",
+  "name": "Klipper printer",
+  "version": "1.0.0",
+  "description": "The state of a Klipper 3D printer through Moonraker: print state, progress, time left, layers, temperatures, filament sensors and disk space. Read-only: it never writes, never sends G-code and never touches a service.",
+  "author": "Bosun",
+  "requires": {
+    "api": 29
+  },
+  "permissions": [
+    {
+      "id": "klipper.view",
+      "label": "See Klipper printers",
+      "description": "See the Klipper widget and its summary dataset: print state, progress, temperatures and the printer's disk space, read through Moonraker. It only reads: nothing is written and no G-code is sent.",
+      "group": "Klipper",
+      "defaultLevel": "viewer",
+      "risk": "low",
+      "scope": "server"
+    }
+  ],
+  "widgets": [
+    {
+      "type": "klipper",
+      "display_name": "Klipper printer",
+      "description": "Print state, progress, time left, layers and temperatures of a Klipper printer, read through Moonraker",
+      "icon": "cpu",
+      "category": "system",
+      "default_size": {
+        "w": 4,
+        "h": 4
+      },
+      "min_size": {
+        "w": 3,
+        "h": 3
+      },
+      "max_size": {
+        "w": 12,
+        "h": 8
+      },
+      "phone_height": 4,
+      "refresh_interval": 15,
+      "supports": [
+        "linux"
+      ],
+      "config_schema": [
+        {
+          "key": "moonraker_url",
+          "label": "Moonraker address",
+          "type": "string",
+          "default": "http://127.0.0.1:7125",
+          "placeholder": "http://192.168.1.50:7125",
+          "description": "The address of the printer's Moonraker API: http or https, a host name or an IPv4 address, and an optional port. No path and no trailing slash. A printer on another machine is fine."
+        },
+        {
+          "key": "title",
+          "label": "Printer name (optional)",
+          "type": "string",
+          "default": "",
+          "description": "A name for this printer, shown in the widget. Leave it empty for no name."
+        }
+      ],
+      "spec": {
+        "version": 2,
+        "scripts": {
+          "status": {
+            "as": "shell",
+            "timeoutSec": 20,
+            "files": {
+              "linux": "scripts/status.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "maxLength": 280,
+                "default": "http://127.0.0.1:7125",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125."
+              }
+            }
+          },
+          "summary": {
+            "as": "shell",
+            "timeoutSec": 20,
+            "files": {
+              "linux": "scripts/summary.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "maxLength": 280,
+                "default": "http://127.0.0.1:7125",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125."
+              }
+            }
+          }
+        },
+        "data": {
+          "source": "command",
+          "as": "shell",
+          "command": "",
+          "script": "status",
+          "args": {
+            "moonraker_url": "config.moonraker_url"
+          },
+          "parse": "json",
+          "cacheSec": 15,
+          "timeoutSec": 20,
+          "permission": "klipper.view",
+          "unavailable": {
+            "when": {
+              "field": "available",
+              "equals": false
+            },
+            "message": "{notice}"
+          }
+        },
+        "datasets": {
+          "summary": {
+            "script": "summary",
+            "cacheSec": 15,
+            "permission": "klipper.view",
+            "args": {
+              "moonraker_url": "config.moonraker_url"
+            }
+          }
+        },
+        "metrics": [
+          {
+            "name": "klipper.extruder_temp",
+            "label": "Nozzle temperature",
+            "unit": "°C",
+            "from": {
+              "agg": "first",
+              "path": "extruders",
+              "field": "temp"
+            }
+          },
+          {
+            "name": "klipper.bed_temp",
+            "label": "Bed temperature",
+            "unit": "°C",
+            "from": {
+              "agg": "first",
+              "path": "heaters",
+              "field": "temp",
+              "where": {
+                "field": "name",
+                "equals": "bed"
+              }
+            }
+          },
+          {
+            "name": "klipper.progress",
+            "label": "Print progress",
+            "unit": "%",
+            "from": {
+              "agg": "first",
+              "field": "progressPct"
+            }
+          },
+          {
+            "name": "klipper.printing",
+            "label": "Printing",
+            "from": {
+              "agg": "first",
+              "path": "flags",
+              "field": "printing"
+            }
+          },
+          {
+            "name": "klipper.paused",
+            "label": "Print paused",
+            "from": {
+              "agg": "first",
+              "path": "flags",
+              "field": "paused"
+            }
+          },
+          {
+            "name": "klipper.failed",
+            "label": "Klipper failed",
+            "from": {
+              "agg": "first",
+              "path": "flags",
+              "field": "failed"
+            }
+          },
+          {
+            "name": "klipper.ready",
+            "label": "Klipper ready",
+            "from": {
+              "agg": "first",
+              "path": "flags",
+              "field": "ready"
+            }
+          },
+          {
+            "name": "klipper.disk_used_pct",
+            "label": "G-code disk used",
+            "unit": "%",
+            "from": {
+              "agg": "first",
+              "field": "diskUsedPct"
+            }
+          }
+        ],
+        "looks": {
+          "default": "print",
+          "options": [
+            {
+              "id": "print",
+              "label": "Print",
+              "min_sizes": [
+                {
+                  "w": 4,
+                  "h": 3
+                },
+                {
+                  "w": 3,
+                  "h": 5
+                }
+              ]
+            },
+            {
+              "id": "temperatures",
+              "label": "Temperatures",
+              "min_sizes": [
+                {
+                  "w": 5,
+                  "h": 4
+                },
+                {
+                  "w": 3,
+                  "h": 6
+                }
+              ]
+            },
+            {
+              "id": "compact",
+              "label": "Compact",
+              "min_size": {
+                "w": 2,
+                "h": 2
+              }
+            }
+          ]
+        },
+        "view": {
+          "type": "layout",
+          "blocks": [
+            {
+              "type": "notice",
+              "level": "error",
+              "text": "{data.notice} {data.message}",
+              "when": {
+                "field": "data.state",
+                "equals": "error"
+              }
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "{data.notice}",
+              "when": {
+                "field": "data.state",
+                "in": [
+                  "disconnected",
+                  "startup"
+                ]
+              }
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "A filament sensor reports no filament. Load filament and resume the print in Mainsail or Fluidd.",
+              "when": {
+                "all": [
+                  {
+                    "field": "data.flags.filamentOut",
+                    "equals": 1
+                  },
+                  {
+                    "field": "config.look",
+                    "notEquals": "temperatures"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "stat",
+              "when": {
+                "field": "config.look",
+                "equals": "print"
+              },
+              "items": [
+                {
+                  "label": "State",
+                  "value": "{data.stateLabel}",
+                  "sub": "{data.filename}",
+                  "tone": {
+                    "danger": {
+                      "field": "data.flags.failed",
+                      "equals": 1
+                    },
+                    "warning": {
+                      "field": "data.flags.paused",
+                      "equals": 1
+                    },
+                    "success": {
+                      "field": "data.flags.printing",
+                      "equals": 1
+                    }
+                  }
+                },
+                {
+                  "label": "Progress",
+                  "value": "{data.progressPct}",
+                  "unit": "%",
+                  "bar": "{data.progressPct}",
+                  "when": {
+                    "field": "data.progressPct",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Time left",
+                  "value": "{data.remainingSec}",
+                  "format": "duration",
+                  "when": {
+                    "field": "data.remainingSec",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Layer",
+                  "value": "{data.layer}",
+                  "sub": "of {data.layers}",
+                  "when": {
+                    "field": "data.layer",
+                    "exists": true
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Layers",
+                      "value": "{data.layers}",
+                      "when": {
+                        "field": "data.layers",
+                        "exists": true
+                      }
+                    }
+                  ]
+                },
+                {
+                  "label": "Nozzle",
+                  "value": "{data.nozzle.temp}",
+                  "format": "temp",
+                  "sub": "of {data.nozzle.target}°C",
+                  "hideBelowHeight": "md",
+                  "when": {
+                    "field": "data.nozzle.temp",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Bed",
+                  "value": "{data.bed.temp}",
+                  "format": "temp",
+                  "sub": "of {data.bed.target}°C",
+                  "hideBelowHeight": "md",
+                  "when": {
+                    "field": "data.bed.temp",
+                    "exists": true
+                  }
+                }
+              ]
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "print"
+              },
+              "hideBelowHeight": "sm",
+              "items": [
+                {
+                  "label": "Elapsed",
+                  "value": "{data.elapsedSec}",
+                  "format": "duration",
+                  "when": {
+                    "field": "data.elapsedSec",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Fan",
+                  "value": "{data.fanPct}",
+                  "format": "percent",
+                  "when": {
+                    "field": "data.fanPct",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Printer",
+                  "value": "{config.title}",
+                  "when": {
+                    "field": "config.title",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Klipper",
+                  "value": "{data.klipperVersion}",
+                  "when": {
+                    "field": "data.klipperVersion",
+                    "exists": true
+                  }
+                }
+              ]
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "temperatures"
+              },
+              "path": "heaters",
+              "view": {
+                "type": "table",
+                "empty": "This printer reports no heater.",
+                "columns": [
+                  {
+                    "title": "Heater",
+                    "value": "{label}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Temp",
+                    "value": "{temp}",
+                    "format": "temp"
+                  },
+                  {
+                    "title": "Target",
+                    "value": "{target}",
+                    "format": "temp"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "temperatures"
+              },
+              "path": "sensors",
+              "view": {
+                "type": "table",
+                "empty": "No extra temperature sensors.",
+                "columns": [
+                  {
+                    "title": "Sensor",
+                    "value": "{label}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Temp",
+                    "value": "{temp}",
+                    "format": "temp"
+                  }
+                ]
+              },
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "temperatures"
+              },
+              "path": "filament",
+              "view": {
+                "type": "table",
+                "empty": "No filament sensors.",
+                "columns": [
+                  {
+                    "title": "Sensor",
+                    "value": "{label}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Filament",
+                    "value": "{detected}",
+                    "format": "yesno"
+                  },
+                  {
+                    "title": "Enabled",
+                    "value": "{enabled}",
+                    "format": "yesno",
+                    "hideBelow": "md"
+                  }
+                ]
+              },
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "temperatures"
+              },
+              "hideBelowHeight": "md",
+              "items": [
+                {
+                  "label": "State",
+                  "value": "{data.stateLabel}",
+                  "when": {
+                    "field": "data.stateLabel",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Fan",
+                  "value": "{data.fanPct}",
+                  "format": "percent",
+                  "when": {
+                    "field": "data.fanPct",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Printer",
+                  "value": "{config.title}",
+                  "when": {
+                    "field": "config.title",
+                    "exists": true
+                  }
+                }
+              ]
+            },
+            {
+              "type": "stat",
+              "when": {
+                "field": "config.look",
+                "equals": "compact"
+              },
+              "items": [
+                {
+                  "label": "State",
+                  "value": "{data.stateLabel}",
+                  "tone": {
+                    "danger": {
+                      "field": "data.flags.failed",
+                      "equals": 1
+                    },
+                    "warning": {
+                      "field": "data.flags.paused",
+                      "equals": 1
+                    },
+                    "success": {
+                      "field": "data.flags.printing",
+                      "equals": 1
+                    }
+                  }
+                },
+                {
+                  "label": "Progress",
+                  "value": "{data.progressPct}",
+                  "unit": "%",
+                  "bar": "{data.progressPct}",
+                  "when": {
+                    "field": "data.progressPct",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Left",
+                  "value": "{data.remainingSec}",
+                  "format": "duration",
+                  "when": {
+                    "field": "data.remainingSec",
+                    "exists": true
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
