@@ -58,7 +58,17 @@ export function datasetInputSchema(params: Record<string, ParamSpec>, opts: { re
   } : {};
   return {
     type: 'object',
-    properties: { server_id: SERVER_ID, ...(properties as Record<string, JsonSchema>), ...reveal },
+    properties: {
+      server_id: SERVER_ID,
+      ...(properties as Record<string, JsonSchema>),
+      ...reveal,
+      // Level 36: which widget instance's stored settings fill the arguments this call leaves out. Without it the first
+      // widget of the type on the server is used, which is not necessarily the one a person is looking at.
+      widget_id: {
+        type: 'string', maxLength: 64,
+        description: 'Optional: the id of the widget instance whose stored settings fill the arguments this call leaves out. Use servers and widgets_list to find it; without it Bosun uses the first widget of this type on the server.',
+      },
+    },
     required: ['server_id', ...required],
     additionalProperties: false,
   };

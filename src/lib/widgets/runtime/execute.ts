@@ -243,11 +243,15 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
 
 /**
  * The stored settings of every widget of a type on a server, oldest first (then by id, so the order is deterministic).
- * A dataset argument declared as `config.<path>` reads the first instance that has a value for that path.
+ * A dataset argument declared as `config.<path>` reads the first instance that has a value for that path, unless the
+ * caller names the instance it is looking at (`instanceId`).
  */
-async function storedWidgetConfigs(serverId: string, widgetType: string): Promise<Record<string, unknown>[]> {
+async function storedWidgetConfigs(serverId: string, widgetType: string, instanceId?: string | null): Promise<Record<string, unknown>[]> {
   const rows = rowsToObjects(await rqlite.query(
-    'SELECT config FROM widgets WHERE server_id = ? AND widget_type = ? ORDER BY created_at, id', [serverId, widgetType], { level: 'none' }));
+    instanceId
+      ? 'SELECT config FROM widgets WHERE server_id = ? AND widget_type = ? AND id = ?'
+      : 'SELECT config FROM widgets WHERE server_id = ? AND widget_type = ? ORDER BY created_at, id',
+    instanceId ? [serverId, widgetType, instanceId] : [serverId, widgetType], { level: 'none' }));
   const out: Record<string, unknown>[] = [];
   for (const r of rows) {
     try {
@@ -263,8 +267,15 @@ async function storedWidgetConfigs(serverId: string, widgetType: string): Promis
  * dataset's `args` map names in the stored settings of this widget type on the server (the same `config.<path>` lookup
  * the collectors use). A stored value is validated like a caller's; one that fails validation is ignored (the script's
  * default applies), never an error. A value the caller supplied always wins. Only the widget's own settings are read.
+ *
+ * `opts.instanceId` names the widget instance the caller is looking at (level 36). Two widgets of one type on one server
+ * may point at different things — a screen opened from the second camera must read the second camera's settings, not the
+ * first widget's — so with an instance scope only that widget's settings are read, and one that is not there at all is a
+ * 404 rather than a quiet answer from somebody else's widget.
  */
-export async function resolveDatasetArgs(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown): Promise<Record<string, unknown>> {
+export async function resolveDatasetArgs(
+  serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown, opts: { instanceId?: string | null } = {},
+): Promise<Record<string, unknown>> {
   const ds = loaded.spec.datasets?.[datasetId];
   const script = ds ? loaded.spec.scripts?.[ds.script] : undefined;
   if (!ds || !script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
@@ -272,8 +283,11 @@ export async function resolveDatasetArgs(serverId: string, loaded: LoadedSpec, d
   const given = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
   const declared = ds.args ?? {};
   const missing = Object.keys(declared).filter(name => given[name] === undefined || given[name] === null);
+  const instanceId = opts.instanceId?.trim() || null;
   if (missing.length) {
-    const configs = await storedWidgetConfigs(serverId, loaded.type);
+    const configs = await storedWidgetConfigs(serverId, loaded.type, instanceId);
+    // No such widget for this server and type: answering from another instance would be the bug this scope exists for.
+    if (instanceId && !configs.length) throw new RuntimeError('That widget is not on this server', 404, 'NOT_FOUND');
     for (const name of missing) {
       if (!(name in script.params)) continue;
       let value: unknown;
@@ -295,11 +309,14 @@ export async function resolveDatasetArgs(serverId: string, loaded: LoadedSpec, d
  * leaves out may come from the widget's stored settings (`resolveDatasetArgs`). The run goes through the shared connection
  * of the host, like an action; it is started by a person with a screen open, never in the background.
  */
-export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown, opts: { fresh?: boolean } = {}): Promise<{ data: unknown; collectedAt: string }> {
+export async function loadDataset(
+  serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown,
+  opts: { fresh?: boolean; instanceId?: string | null } = {},
+): Promise<{ data: unknown; collectedAt: string }> {
   const ds = loaded.spec.datasets?.[datasetId];
   const script = ds ? loaded.spec.scripts?.[ds.script] : undefined;
   if (!ds || !script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
-  const values = await resolveDatasetArgs(serverId, loaded, datasetId, rawArgs);
+  const values = await resolveDatasetArgs(serverId, loaded, datasetId, rawArgs, { instanceId: opts.instanceId });
   // A core ownership report: read Bosun's own rows for this server, no host script runs (level 34).
   if (ds.runtime === 'ownership') {
     const { loadOwnedObjects } = await import('@/lib/widgets/ownership/report');

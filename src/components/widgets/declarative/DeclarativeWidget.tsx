@@ -609,7 +609,9 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const loadDataset = useCallback(async (dataset: string, args: Record<string, string>, opts?: { fresh?: boolean }): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args, ...(opts?.fresh ? { fresh: true } : {}) }),
+        // The instance scope: a `config.*` dataset argument reads THIS widget's settings, not the first one of its type.
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ args, widget_id: widgetId, ...(opts?.fresh ? { fresh: true } : {}) }),
       });
       const json = await readJson<{ data?: { data: unknown }; error?: { message?: string } }>(res);
       if (!res.ok || !json.data) return { ok: false, error: json.error?.message || `HTTP ${res.status}` };
@@ -617,7 +619,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-  }, [serverId, widgetType]);
+  }, [serverId, widgetType, widgetId]);
 
   if (specError) return <WidgetError error={specError} onRetry={retrySpec} serverId={serverId} />;
   if (!spec || !view) return <WidgetLoading />;

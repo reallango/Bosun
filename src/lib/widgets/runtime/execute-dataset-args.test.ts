@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  configs: [] as Record<string, unknown>[],
+  /** Every widget of the type on the server, oldest first: the instance scope filters this list by id. */
+  widgets: [] as { id: string; config: Record<string, unknown> }[],
   commands: [] as string[],
   run: vi.fn(async (_serverId: string, command: string) => {
     h.commands.push(command);
@@ -12,9 +13,13 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/db/rqlite-client', () => {
   class FakeClient {
-    async query(sql: string) {
+    async query(sql: string, params: unknown[] = []) {
       if (/FROM servers/.test(sql)) return { values: [['s1', 'linux']] };
-      if (/FROM widgets/.test(sql)) return { columns: ['config'], values: h.configs.map(c => [JSON.stringify(c)]) };
+      if (/FROM widgets/.test(sql)) {
+        const only = /AND id = \?/.test(sql) ? String(params[2] ?? '') : null;
+        const rows = h.widgets.filter(w => only === null || w.id === only);
+        return { columns: ['config'], values: rows.map(w => [JSON.stringify(w.config)]) };
+      }
       return { values: [] };
     }
     async execute() { return { rows_affected: 1 }; }
@@ -58,50 +63,81 @@ const loaded = {
 
 describe('loadDataset fills a declared argument from the stored widget settings', () => {
   beforeEach(async () => {
-    h.configs = [];
+    h.widgets = [];
     h.commands = [];
     h.run.mockClear();
     await invalidateDatasets('vm_args', null);
   });
 
   it('passes the stored values to the script when the caller gives no arguments', async () => {
-    h.configs = [{ vm: { usable_csv: 'libvirt,incus', access: 'sudo' } }];
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt,incus', access: 'sudo' } } }];
     const r = await loadDataset('s1', loaded, 'vms', {});
     expect(r.data).toEqual({ backends: 'libvirt,incus', access: 'sudo' });
   });
 
   it('lets an explicit argument win over the stored value', async () => {
-    h.configs = [{ vm: { usable_csv: 'libvirt', access: 'direct' } }];
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } }];
     const r = await loadDataset('s1', loaded, 'vms', { backends: 'incus' });
     expect(r.data).toEqual({ backends: 'incus', access: 'direct' });
   });
 
   it('behaves as before without a stored instance or a stored key', async () => {
-    h.configs = [];
+    h.widgets = [];
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'none', access: 'direct' });
     await invalidateDatasets('vm_args', null);
-    h.configs = [{ vm: {} }, { other: true }];
+    h.widgets = [{ id: 'w1', config: { vm: {} } }, { id: 'w2', config: { other: true } }];
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'none', access: 'direct' });
   });
 
   it('ignores a stored value that fails the parameter validation', async () => {
-    h.configs = [{ vm: { usable_csv: 'LIBVIRT!', access: 'root' } }];
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'LIBVIRT!', access: 'root' } } }];
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'none', access: 'direct' });
   });
 
   it('uses the first instance by creation that has the key', async () => {
-    h.configs = [{ vm: { access: 'sudo' } }, { vm: { usable_csv: 'incus', access: 'direct' } }];
+    h.widgets = [{ id: 'w1', config: { vm: { access: 'sudo' } } }, { id: 'w2', config: { vm: { usable_csv: 'incus', access: 'direct' } } }];
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'incus', access: 'sudo' });
   });
 
   it('keys the cache by the resolved values, so a rescan is not served the old rows', async () => {
-    h.configs = [{ vm: { usable_csv: 'libvirt', access: 'direct' } }];
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } }];
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'libvirt', access: 'direct' });
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'libvirt', access: 'direct' });
     expect(h.run).toHaveBeenCalledOnce();
-    h.configs = [{ vm: { usable_csv: 'incus', access: 'direct' } }];
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'incus', access: 'direct' } } }];
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'incus', access: 'direct' });
     expect(h.run).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the settings of the instance the caller names, not the first one of the type', async () => {
+    h.widgets = [
+      { id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } },
+      { id: 'w2', config: { vm: { usable_csv: 'incus', access: 'sudo' } } },
+    ];
+    // Without a scope the first instance that has the key wins; with one, only that instance is read.
+    expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'libvirt', access: 'direct' });
+    expect((await loadDataset('s1', loaded, 'vms', {}, { instanceId: 'w2' })).data).toEqual({ backends: 'incus', access: 'sudo' });
+  });
+
+  it('falls back to the defaults of the named instance when it has no value for a key', async () => {
+    h.widgets = [
+      { id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'sudo' } } },
+      { id: 'w2', config: { vm: { usable_csv: 'incus' } } },
+    ];
+    // The second instance says nothing about `access`: it gets the script's default, never the first instance's value.
+    expect((await loadDataset('s1', loaded, 'vms', {}, { instanceId: 'w2' })).data).toEqual({ backends: 'incus', access: 'direct' });
+  });
+
+  it('refuses an instance that is not on this server instead of answering from another one', async () => {
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } }];
+    await expect(loadDataset('s1', loaded, 'vms', {}, { instanceId: 'gone' })).rejects.toThrow('not on this server');
+  });
+
+  it('still answers a caller that gave every argument, even for an instance that is gone', async () => {
+    h.widgets = [];
+    // Nothing has to be read, so nothing can be missing: the arguments the caller gave are the whole answer.
+    expect((await loadDataset('s1', loaded, 'vms', { backends: 'libvirt', access: 'direct' }, { instanceId: 'gone' })).data)
+      .toEqual({ backends: 'libvirt', access: 'direct' });
   });
 
   it('does not read the widget settings for a dataset that declares no args', async () => {

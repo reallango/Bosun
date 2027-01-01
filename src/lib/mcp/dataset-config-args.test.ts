@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  configs: [] as Record<string, unknown>[],
+  /** Every widget of the type on the server: `{ id, config }`, oldest first. */
+  widgets: [] as { id: string; config: Record<string, unknown> }[],
   run: vi.fn(async (_serverId: string, command: string) => {
     const m = /BOSUN_PARAMS='([^']*)'/.exec(command);
     return { stdout: JSON.stringify(m ? JSON.parse(m[1]) : {}), stderr: '', exitCode: 0, timedOut: false };
@@ -10,9 +11,14 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/db/rqlite-client', () => {
   class FakeClient {
-    async query(sql: string) {
+    async query(sql: string, params: unknown[] = []) {
       if (/FROM servers/.test(sql)) return { values: [['s1', 'linux']] };
-      if (/FROM widgets/.test(sql)) return { columns: ['config'], values: h.configs.map(c => [JSON.stringify(c)]) };
+      if (/FROM widgets/.test(sql)) {
+        // The instance scope adds `AND id = ?`: the fake honours it, exactly as the row query would.
+        const only = /AND id = \?/.test(sql) ? String(params[2] ?? '') : null;
+        const rows = h.widgets.filter(w => only === null || w.id === only);
+        return { columns: ['config'], values: rows.map(w => [JSON.stringify(w.config)]) };
+      }
       return { values: [] };
     }
     async execute() { return { rows_affected: 1 }; }
@@ -75,7 +81,7 @@ function deps(): WidgetDeps {
 
 describe('MCP dataset tools read the stored scan arguments', () => {
   beforeEach(async () => {
-    h.configs = [{ vm: { usable_csv: 'libvirt', access: 'direct' } }];
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } }];
     h.run.mockClear();
     await invalidateDatasets('vm', null);
   });
@@ -88,5 +94,36 @@ describe('MCP dataset tools read the stored scan arguments', () => {
     expect(plain.structuredContent?.data).toEqual({ backends: 'libvirt', access: 'direct' });
     expect(plain.structuredContent?.data).toEqual(explicit.structuredContent?.data);
     expect(plain.content[0].text).toBe(explicit.content[0].text);
+  });
+
+  it('fills the arguments from the widget instance the caller names, not the first one of the type', async () => {
+    h.widgets = [
+      { id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } },
+      { id: 'w2', config: { vm: { usable_csv: 'vbox', access: 'sudo' } } },
+    ];
+    await invalidateDatasets('vm', null);
+    h.run.mockClear();
+    const first = await callWidgetDataset(ctx, tool, { server_id: 's1' }, deps());
+    const second = await callWidgetDataset(ctx, tool, { server_id: 's1', widget_id: 'w2' }, deps());
+    expect(first.structuredContent?.data).toEqual({ backends: 'libvirt', access: 'direct' });
+    // The second widget's screen must read the second widget's settings, even though the first one comes first.
+    expect(second.structuredContent?.data).toEqual({ backends: 'vbox', access: 'sudo' });
+  });
+
+  it('never sends widget_id to the script as a parameter', async () => {
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } }];
+    await invalidateDatasets('vm', null);
+    h.run.mockClear();
+    await callWidgetDataset(ctx, tool, { server_id: 's1', widget_id: 'w1' }, deps());
+    const command = h.run.mock.calls[0][1] as string;
+    expect(command).not.toContain('widget_id');
+  });
+
+  it('refuses a widget that is not on this server instead of answering from another one', async () => {
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } }];
+    await invalidateDatasets('vm', null);
+    // The MCP server turns a thrown runtime error into an error result; the caller must not get another widget's data.
+    await expect(callWidgetDataset(ctx, tool, { server_id: 's1', widget_id: 'other-server-widget' }, deps()))
+      .rejects.toThrow('not on this server');
   });
 });
