@@ -1,0 +1,2 @@
+export function dataSectionFor(type: string, ds: { source?: string; script?: unknown; cacheSecFrom?: unknown; args?: Record<string, unknown>; when?: unknown } | null | undefined, instanceId?: string): string;
+export function widgetDataSection(type: string, spec: { data?: { source?: string; section?: string; script?: unknown; cacheSecFrom?: unknown; args?: Record<string, unknown>; when?: unknown } } | null | undefined, instanceId?: string | null): string;
