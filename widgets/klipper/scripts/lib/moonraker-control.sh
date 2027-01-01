@@ -15,6 +15,11 @@ moonraker_control_py() {
 ACTION_BUDGET = 45.0
 POLL_BUDGET = 20.0
 POLL_INTERVAL = 0.8
+# While Klipper waits on a heater for the print (M109/M190) it queues every command behind that step, so a pause or a
+# cancel sent then is only carried out when the step ends. Such a write is given a short timeout, and its answer says
+# what really happened instead of waiting out the whole budget.
+HEAT_QUEUE_C = 3.0
+SEND_SHORT = 3.0
 MAX_PRINTER_MESSAGE = 200
 # A heater name as it may appear in the one G-code line this package sends: a Klipper section name, never a separator.
 HEATER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\- ]{0,39}$")
@@ -44,6 +49,9 @@ ACTIONS = ("start", "pause", "resume", "cancel", "emergency_stop", "firmware_res
            "set_temperature", "preheat", "heaters_off", "delete_file")
 
 COMMAND_STATES = {"pause": "paused", "resume": "printing", "cancel": "cancelled"}
+
+COMMAND_QUEUED = ("%s was sent. Klipper is still heating up and carries it out when that step ends. To stop at once, "
+                  "use the emergency stop.")
 
 
 class SendError(Exception):
@@ -84,7 +92,7 @@ def printer_message(err):
     return clean_text(dict_of(parsed.get("error")).get("message"), MAX_PRINTER_MESSAGE)
 
 
-def request(opener, base, path, method, deadline, cap=MAX_ANSWER_BYTES):
+def request(opener, base, path, method, deadline, cap=MAX_ANSWER_BYTES, timeout=REQUEST_TIMEOUT):
     """One request of a fixed path below the configured address. The method is decided by the caller, never by an
     answer, and a redirect, a proxy or an oversized answer is refused exactly as in the reader."""
     left = deadline - time.monotonic()
@@ -96,7 +104,7 @@ def request(opener, base, path, method, deadline, cap=MAX_ANSWER_BYTES):
         "Connection": "close",
     })
     try:
-        with opener.open(req, timeout=min(REQUEST_TIMEOUT, left)) as response:
+        with opener.open(req, timeout=min(timeout, left)) as response:
             raw = response.read(cap + 1)
     except urllib.error.HTTPError as err:
         message = printer_message(err)
@@ -125,9 +133,9 @@ def request(opener, base, path, method, deadline, cap=MAX_ANSWER_BYTES):
         raise FetchError("badjson")
 
 
-def send(opener, base, path, method, deadline):
+def send(opener, base, path, method, deadline, timeout=REQUEST_TIMEOUT):
     """A write, with Moonraker's own answer. A write is sent once, from here, and never retried."""
-    return result_of(request(opener, base, path, method, deadline))
+    return result_of(request(opener, base, path, method, deadline, timeout=timeout))
 
 
 def no(params, name):
@@ -140,10 +148,10 @@ def gate():
     "control" is refused: this fails closed."""
     params = {key[len("BOSUN_PARAM_"):]: value for key, value in os.environ.items()
               if key.startswith("BOSUN_PARAM_")}
-    url = (params["moonraker_url"] or "").strip()
+    url = (params.get("moonraker_url") or "").strip()
     # Exact, without trimming: anything but the one value the setting may hold refuses, so a hand-written or mangled
     # setting can never be read as permission.
-    control = params["control"] or ""
+    control = params.get("control") or ""
     if not url:
         return params, "", "", CONTROL_NOTICES["no_widget"]
     if not URL_RE.match(url):
@@ -313,6 +321,18 @@ def printing_now(reader):
     return reader["printState"] in ("printing", "paused")
 
 
+def heating_for_print(reader):
+    """Is the print waiting on a heater right now? Klipper runs M109/M190 as one long step, and every command sent
+    during it is queued: a pause, a cancel or a temperature change would take effect at a random later moment."""
+    if reader.get("printState") != "printing":
+        return False
+    for heater in reader.get("heaters") or []:
+        target, temp = heater.get("target"), heater.get("temp")
+        if target and target > 0 and (temp is None or target - temp > HEAT_QUEUE_C):
+            return True
+    return False
+
+
 def wait_for_state(opener, url, deadline, wanted):
     """Poll the print state (and Klipper's own) until it is one of `wanted`, or about 20 seconds pass. It only reads: a
     command is never sent twice."""
@@ -359,10 +379,12 @@ def listing_of(opener, url, deadline):
     or deleted, so a name can never point outside the printer's own folder."""
     document = None
     reason = ""
-    for path in ("/server/files/list?root=gcodes&extended=false",
-                 "/server/files/directory?path=gcodes&extended=false"):
+    prefix = None
+    for path in ("/server/files/list?root=gcodes", "/server/files/directory?path=gcodes&extended=false"):
         try:
             document = get_json(opener, url, path, deadline, MAX_LIST_BYTES)
+            # A directory answer names a file without its folder, so the root folder is its prefix.
+            prefix = None if path.startswith("/server/files/list") else ""
             break
         except FetchError as err:
             reason = say_fetch_error(err)
@@ -373,7 +395,7 @@ def listing_of(opener, url, deadline):
         return None, reason or CONTROL_NOTICES["unknown_state"]
     out = {}
     for item in items:
-        entry = file_entry(item)
+        entry = file_entry(item, prefix)
         if entry is not None:
             out[entry["path"]] = entry
     return out, ""
@@ -422,7 +444,8 @@ def do_start(opener, url, params, deadline):
     if reader["macro"]:
         return answer("The printer is running commands (a macro, a calibration or a manual move), so nothing was sent.",
                       ok=False)
-    if reader["printState"] not in ("standby", "complete", "cancelled"):
+    # `error` is a print that failed: Klipper is ready (the reader refused otherwise) and a new print starts from it.
+    if reader["printState"] not in ("standby", "complete", "cancelled", "error"):
         return answer("The printer reports the state \"%s\", which this action does not start a print from, so nothing "
                       "was sent." % reader["printState"], ok=False)
     wanted = no(params, "file")
@@ -475,23 +498,37 @@ def do_command(opener, url, params, deadline):
         return answer("The printer is not paused (%s), so nothing was resumed." % state_words(reader), ok=False)
     if command == "cancel" and state not in ("printing", "paused"):
         return answer("Nothing is printing (%s), so nothing was cancelled." % state_words(reader), ok=False)
+    # Klipper queues a pause and a cancel behind a heater step, so the write is not waited out for the whole budget.
+    queued = command in ("pause", "cancel") and heating_for_print(reader)
     path = "/printer/print/" + command
     try:
-        send(opener, url, path, "POST", deadline)
+        send(opener, url, path, "POST", deadline, SEND_SHORT if queued else REQUEST_TIMEOUT)
     except SendError as err:
         return answer("Moonraker refused to %s the print%s" % (command, (": " + err.message) if err.message else "."),
                       ok=False)
-    except FetchError:
-        reached, seen, _klippy = wait_for_state(opener, url, deadline, (COMMAND_STATES[command],))
+    except FetchError as err:
+        # A queued command may still be carried out in a moment, so a short poll can see it; anything else is a timeout
+        # Bosun cannot explain, and it says so instead of guessing.
+        reached, seen, _klippy = wait_for_state(opener, url, queued_until(deadline, queued), (COMMAND_STATES[command],))
         if reached:
-            return answer("%s done." % COMMAND_WORDS[command])
+            return answer(COMMAND_DONE[command].format(file=reader["filename"] or "the print"))
+        if queued:
+            return answer(COMMAND_QUEUED % COMMAND_WORDS[command], ok=True, confirmed=False)
         return answer(CONTROL_NOTICES["sending_timeout"] + " Check the printer before trying again; Bosun did not send "
                       "it a second time.", ok=False)
-    reached, seen, _klippy = wait_for_state(opener, url, deadline, (COMMAND_STATES[command],))
+    reached, seen, _klippy = wait_for_state(opener, url, queued_until(deadline, queued), (COMMAND_STATES[command],))
     if reached:
         return answer(COMMAND_DONE[command].format(file=reader["filename"] or "the print"))
+    if queued:
+        return answer(COMMAND_QUEUED % COMMAND_WORDS[command], ok=True, confirmed=False)
     return answer(CONTROL_NOTICES["not_confirmed"] % (COMMAND_WORDS[command], seen or "another state"),
                   ok=True, confirmed=False)
+
+
+def queued_until(deadline, queued):
+    """How long to wait for a state after a write: the whole budget, or a short look when Klipper has queued the command
+    behind a heater step and will not carry it out for a while."""
+    return min(deadline, time.monotonic() + 6) if queued else deadline
 
 
 COMMAND_WORDS = {"pause": "The pause", "resume": "The resume", "cancel": "The cancel"}
@@ -618,8 +655,11 @@ def do_temperature(opener, url, params, deadline):
 
 
 def check_target(reader, heater, target):
-    """The rule for one heater: never above its own `max_temp`, and never off or below the current target during a
-    print. Returns the refusal, or "" when it may be set."""
+    """The rule for one heater: never above its own `max_temp`, never off or below the current target during a print,
+    and nothing at all while the print waits on a heater (Klipper would run it at a random later moment). Returns the
+    refusal, or "" when it may be set."""
+    if heating_for_print(reader):
+        return ("The printer is heating up for the print; try again when it prints.")
     limit = max_temp_of(reader, heater)
     if limit is None:
         return ("The maximum temperature of %s could not be read from Klipper's own configuration, so nothing was "

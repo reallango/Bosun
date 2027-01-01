@@ -13,6 +13,7 @@ moonraker_core_py() {
 # Read-only: every request is a GET of a fixed path below the address it is given. It never follows a redirect, keeps
 # the proxy settings of the environment out of the request, reads at most 1 MB per answer, and prints one JSON object
 # it shaped itself: no raw answer, no configuration content and no URL reaches the output.
+import datetime
 import json
 import math
 import os
@@ -347,6 +348,9 @@ def heater_name(name):
 # small answers above. It is still a cap: a printer that sends more is refused, never half-read.
 MAX_LIST_BYTES = 4 * 1024 * 1024
 MAX_FILES = 2000
+# The directory endpoint answers one folder, so the file list is a walk: at most this many folders, this many levels.
+FILE_FOLDERS_MAX = 60
+FILE_DEPTH_MAX = 5
 PRINT_FILE_EXTENSIONS = (".gcode", ".g", ".gco", ".ufp")
 DEFAULT_OUTPUT_CAP = 256 * 1024
 
@@ -364,7 +368,7 @@ def items_of(document):
 
 def item_path_of(item):
     """A file path from a Moonraker answer, or "" when it is not a name this package would ever act on: no absolute
-    path, no parent segment, no backslash and no control character."""
+    path, no parent segment, no hidden segment, no backslash and no control character."""
     if not isinstance(item, dict):
         return ""
     path = item.get("path")
@@ -373,9 +377,14 @@ def item_path_of(item):
     path = path.strip()
     if not path or len(path) > 300:
         return ""
-    if path.startswith("/") or ".." in path.split("/") or "\\" in path:
+    parts = path.split("/")
+    if path.startswith("/") or ".." in parts or "\\" in path:
         return ""
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        return ""
+    # A hidden file or folder (`.thumbs`, `.git`) is the printer's own business: it is not a print file, and Bosun does
+    # not list it, walk into it or offer it to an agent.
+    if any(part.startswith(".") for part in parts):
         return ""
     return path
 
@@ -389,32 +398,82 @@ def meta_field(item, key):
     return item.get(key)
 
 
-def file_entry(item):
-    """One print file as this package shows it: only the fields it reads, nothing of the raw answer. None for anything
-    that is not a file (a directory, a link, a name this package would not act on)."""
-    path = item_path_of(item)
-    if not path:
+def iso_time(seconds):
+    """An epoch time as the ISO 8601 string a table writes as "3h ago" (`ago` reads a date string as well as a number
+    of milliseconds). None when it is not a time a printer could have reported."""
+    value = num(seconds)
+    if value is None or value <= 0:
         return None
-    if item.get("type") == "dir" or item.get("is_dir") is True or path.endswith("/"):
+    try:
+        return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def duration_label(seconds):
+    """A length of time as a person reads it: "45 s", "12 min", "2h 10m". Never "0m"."""
+    value = num(seconds)
+    if value is None or value < 0:
+        return ""
+    total = int(round(value))
+    if total < 60:
+        return "%d s" % total
+    minutes = total // 60
+    if minutes < 60:
+        return "%d min" % minutes
+    hours, rest = minutes // 60, minutes % 60
+    return "%dh %dm" % (hours, rest) if rest else "%dh" % hours
+
+
+def single_name(raw):
+    """One file or folder name inside a folder, or "" when it is not one this package would act on: no separator, no
+    parent segment, no control character."""
+    name = clean_text(raw, MAX_TEXT)
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+        return ""
+    return name
+
+
+def file_entry(item, prefix=None):
+    """One print file as this package shows it: only the fields it reads, nothing of the raw answer. None for anything
+    that is not a file (a directory, a link, a name this package would not act on).
+
+    Moonraker's directory endpoint names a file without its folder, so `prefix` is the folder it was listed in; None
+    reads a `path` from the item itself, which is what the plain file list carries."""
+    if not isinstance(item, dict):
+        return None
+    if item.get("type") == "dir" or item.get("is_dir") is True:
+        return None
+    if prefix is None:
+        path = item_path_of(item)
+    else:
+        name = single_name(item.get("filename")) or single_name(item.get("path"))
+        path = (prefix + name) if name else ""
+    if not path or path.endswith("/"):
         return None
     entry = {"path": path, "name": path.split("/")[-1], "printable": path.lower().endswith(PRINT_FILE_EXTENSIONS)}
     size = num(item.get("size"))
     if size is not None and size >= 0:
         entry["sizeBytes"] = int(size)
-    modified = num(item.get("modified"))
-    if modified is not None and modified > 0:
-        entry["modifiedMs"] = int(modified * 1000)
+    modified = iso_time(item.get("modified"))
+    if modified:
+        entry["modified"] = modified
+        entry["modifiedMs"] = int(num(item.get("modified")) * 1000)
     estimated = num(meta_field(item, "estimated_time"))
     if estimated is not None and estimated > 0:
         entry["estimatedSec"] = int(round(estimated))
+        entry["estimatedLabel"] = duration_label(estimated)
+    material = clean_text(meta_field(item, "filament_type"), 20).upper()
     weight = num(meta_field(item, "filament_weight_total"))
     length = num(meta_field(item, "filament_total"))
     if weight is not None and weight > 0:
         entry["filamentG"] = round(weight, 1)
-        entry["filamentLabel"] = "%.1f g" % weight
+        entry["filamentLabel"] = "%.1f g%s" % (weight, (" " + material) if material else "")
     elif length is not None and length > 0:
         entry["filamentMm"] = round(length)
-        entry["filamentLabel"] = "%d mm" % round(length)
+        entry["filamentLabel"] = "%d mm%s" % (round(length), (" " + material) if material else "")
     slicer = clean_text(meta_field(item, "slicer"), 40)
     version = clean_text(meta_field(item, "slicer_version"), 20)
     if slicer:
@@ -423,9 +482,11 @@ def file_entry(item):
     if layer is not None and layer > 0:
         entry["layerHeight"] = round(layer, 3)
         entry["layerLabel"] = "%g mm" % round(layer, 3)
-    printed = num(meta_field(item, "last_printed"))
-    if printed is not None and printed > 0:
-        entry["lastPrintedMs"] = int(printed * 1000)
+    # `print_start_time` is when this file was last printed; there is no `last_printed` field in Moonraker.
+    printed = iso_time(meta_field(item, "print_start_time"))
+    if printed:
+        entry["lastPrinted"] = printed
+        entry["lastPrintedMs"] = int(num(meta_field(item, "print_start_time")) * 1000)
     return entry
 
 
@@ -940,39 +1001,74 @@ def printer_url():
     return url if URL_RE.match(url) else ""
 
 
+def walk_files(opener, url, deadline):
+    """Every print file below gcodes with its slicer metadata, one request per folder.
+
+    `/server/files/list` carries no metadata at all (it ignores `extended`), so the metadata comes from
+    `/server/files/directory?extended=true`, which answers one folder: the walk reads the folders it finds below gcodes,
+    skipping the hidden ones, at most FILE_FOLDERS_MAX folders and FILE_DEPTH_MAX levels deep and never past the budget.
+    Returns (rows by path, the disk usage, whether every folder was read, the plain sentence when nothing was read)."""
+    rows = {}
+    disk = None
+    queue = [("gcodes", "", 0)]
+    folders = 0
+    while queue:
+        folder, prefix, depth = queue.pop(0)
+        if folders >= FILE_FOLDERS_MAX or time.monotonic() > deadline - 1.0:
+            return rows, disk, False, ""
+        path = "/server/files/directory?path=" + urllib.parse.quote(folder, safe="/") + "&extended=true"
+        try:
+            answer = result_of(get_json(opener, url, path, deadline, MAX_LIST_BYTES))
+        except FetchError as err:
+            if not rows:
+                return rows, disk, False, failure(err)["notice"]
+            return rows, disk, False, ""
+        folders += 1
+        if disk is None:
+            disk = disk_of(answer)
+        files = answer.get("files")
+        for item in files if isinstance(files, list) else []:
+            entry = file_entry(item, prefix)
+            if entry is not None:
+                rows[entry["path"]] = entry
+        dirs = answer.get("dirs")
+        for item in dirs if isinstance(dirs, list) else []:
+            name = single_name(dict_of(item).get("dirname"))
+            if not name or name.startswith(".") or depth + 1 > FILE_DEPTH_MAX:
+                continue
+            queue.append((folder + "/" + name, prefix + name + "/", depth + 1))
+    return rows, disk, True, ""
+
+
 def files_payload():
-    """The print files under gcodes, with the slicer's metadata, in one read of the printer's own listing."""
+    """The print files under gcodes, with the slicer's metadata, from the printer's own directory listing."""
     url = printer_url()
     if not url:
         return {"available": False, "notice": NOTICE_BAD_URL}
     deadline = time.monotonic() + TOTAL_BUDGET
     opener = make_opener()
-    document = None
-    notice = ""
-    for path in ("/server/files/list?root=gcodes&extended=true",
-                 "/server/files/directory?path=gcodes&extended=true"):
+    rows, disk, complete, reason = walk_files(opener, url, deadline)
+    if not rows and reason:
+        return {"available": False, "notice": reason}
+    incomplete = ""
+    if not complete:
+        # The folders the walk did not reach: the plain list names them all, without their metadata.
+        incomplete = ("This printer has more folders than Bosun reads in one look, so some files are listed without "
+                      "their slicer's details.")
         try:
-            document = get_json(opener, url, path, deadline, MAX_LIST_BYTES)
-            break
+            listing = get_json(opener, url, "/server/files/list?root=gcodes", deadline, MAX_LIST_BYTES)
         except FetchError as err:
-            notice = failure(err)["notice"]
-            if err.kind != "http":
-                return {"available": False, "notice": notice}
-    items = items_of(document)
-    if items is None:
-        return {"available": False, "notice": notice or NOTICE_UNKNOWN}
-    rows = []
-    for item in items:
-        entry = file_entry(item)
-        if entry is None:
-            continue
-        rows.append(entry)
-    rows.sort(key=lambda row: row["path"].lower())
-    disk = None
-    try:
-        disk = disk_of(result_of(get_json(opener, url, "/server/files/directory?path=gcodes&extended=false", deadline)))
-    except FetchError:
-        disk = None
+            if not rows:
+                return {"available": False, "notice": failure(err)["notice"]}
+            listing = None
+        items = listing.get("result") if isinstance(listing, dict) else None
+        for item in items if isinstance(items, list) else []:
+            entry = file_entry(item)
+            if entry is not None and entry["path"] not in rows:
+                rows[entry["path"]] = entry
+    if not rows:
+        return {"available": False, "notice": reason or NOTICE_UNKNOWN}
+    rows = sorted(rows.values(), key=lambda row: row["path"].lower())
     payload = {"available": True, "notice": "", "count": len(rows), "files": rows[:MAX_FILES]}
     if len(rows) > MAX_FILES:
         payload["truncated"] = 1
@@ -989,6 +1085,8 @@ def files_payload():
     payload["shown"] = len(keep)
     if payload["shown"] < payload["count"]:
         payload["notice"] = ("This printer has %d print files; %d are shown." % (payload["count"], payload["shown"]))
+    elif incomplete:
+        payload["notice"] = incomplete
     if disk:
         if "free" in disk:
             payload["diskFreeBytes"] = disk["free"]
@@ -1026,9 +1124,11 @@ def history_payload():
             duration = num(job.get("total_duration"))
         if duration is not None and duration >= 0:
             row["durationSec"] = int(round(duration))
-        started = num(job.get("start_time"))
-        if started is not None and started > 0:
-            row["startedMs"] = int(started * 1000)
+            row["durationLabel"] = duration_label(duration)
+        started = iso_time(job.get("start_time"))
+        if started:
+            row["started"] = started
+            row["startedMs"] = int(num(job.get("start_time")) * 1000)
         filament = num(job.get("filament_used"))
         if filament is not None and filament >= 0:
             row["filamentLabel"] = "%d mm" % round(filament)
