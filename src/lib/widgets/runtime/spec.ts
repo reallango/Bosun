@@ -441,6 +441,11 @@ export interface StreamSpec {
   disposition?: 'attachment' | 'inline';
   /** A Content-Security-Policy for an inline preview (for example a sandboxed image/PDF). */
   csp?: string;
+  /**
+   * Level 36: script parameter -> a path into the stored settings of the widget instance the request names
+   * (`config.base_url`). The caller can never send these values, and a request that names no widget is refused.
+   */
+  args?: Record<string, string>;
 }
 
 function fieldMap(raw: unknown, where: string): Validated<Record<string, string> | undefined> {
@@ -1047,8 +1052,19 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     for (const [n, p] of Object.entries(sparams.value)) {
       if (p.type === 'text') return fail(`${where}: a stream action cannot have a multi-line text parameter "${n}": stdin carries the file`);
     }
+    let streamArgs: Record<string, string> | undefined;
+    if (raw.stream.args !== undefined) {
+      if (!isObj(raw.stream.args) || Object.keys(raw.stream.args).length > 16) return fail(`${where}: "stream.args" must map up to 16 script parameters to settings`);
+      streamArgs = {};
+      for (const [n, path] of Object.entries(raw.stream.args)) {
+        if (!(n in script.params)) return fail(`${where}: stream.args: the script "${raw.stream.script}" has no parameter "${n}"`);
+        if (n in sparams.value) return fail(`${where}: "${n}" is in both "params" and "stream.args": a value from the settings cannot also come from the caller`);
+        if (typeof path !== 'string' || !path.startsWith('config.') || !FIELD_RE.test(path)) return fail(`${where}: stream.args.${n} must be a setting such as "config.base_url"`);
+        streamArgs[n] = path;
+      }
+    }
     for (const [n, p] of Object.entries(script.params)) {
-      if (!(n in sparams.value) && p.default === undefined) {
+      if (!(n in sparams.value) && !(streamArgs && n in streamArgs) && p.default === undefined) {
         return fail(`${where}: the stream script "${raw.stream.script}" needs the parameter "${n}": declare an action parameter with that name`);
       }
     }
@@ -1081,7 +1097,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       ok: true,
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
-        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(conflictExitCode !== undefined ? { conflictExitCode } : {}), ...(contentType ? { type: contentType } : {}), ...(raw.stream.disposition ? { disposition: raw.stream.disposition } : {}), ...(streamCsp ? { csp: streamCsp } : {}) },
+        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(conflictExitCode !== undefined ? { conflictExitCode } : {}), ...(contentType ? { type: contentType } : {}), ...(raw.stream.disposition ? { disposition: raw.stream.disposition } : {}), ...(streamCsp ? { csp: streamCsp } : {}), ...(streamArgs && Object.keys(streamArgs).length ? { args: streamArgs } : {}) },
         as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
         ...stail.value, result: 'none', after: 'none',
         ...(post ? { post } : {}),

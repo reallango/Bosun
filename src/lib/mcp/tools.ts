@@ -111,7 +111,7 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
           'Use servers_list to find server ids.',
           access.held ? undefined : accessNote(ds.permission, label),
         ].filter(Boolean).join(' '),
-        inputSchema: datasetInputSchema(script.params, { reveal: revealAllowed(ds.permission) }),
+        inputSchema: datasetInputSchema(Object.fromEntries(Object.entries(script.params).filter(([n]) => !ds.lockedArgs?.includes(n))), { reveal: revealAllowed(ds.permission) }),
         annotations: { readOnlyHint: true, openWorldHint: false },
         ...(access.held ? {} : { _meta: { bosun: { permission: ds.permission, held: false } } }),
         widgetType: w.type,

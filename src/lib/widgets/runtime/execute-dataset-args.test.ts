@@ -99,6 +99,16 @@ describe('loadDataset fills a declared argument from the stored widget settings'
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'incus', access: 'sudo' });
   });
 
+  it('refuses a locked argument from the caller, and an invalid stored value instead of using the default', async () => {
+    const locked = { ...loaded, spec: { ...loaded.spec, datasets: { vms: { ...loaded.spec.datasets!.vms, lockedArgs: ['backends'] } } } } as LoadedSpec;
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } }];
+    await expect(loadDataset('s1', locked, 'vms', { backends: 'incus' })).rejects.toMatchObject({ status: 400, code: 'ARG_LOCKED' });
+    expect(h.run).not.toHaveBeenCalled();
+    expect((await loadDataset('s1', locked, 'vms', { access: 'sudo' })).data).toEqual({ backends: 'libvirt', access: 'sudo' });
+    h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'LIBVIRT!' } } }];
+    await expect(loadDataset('s1', locked, 'vms', {})).rejects.toMatchObject({ status: 400, code: 'INVALID_SETTING' });
+  });
+
   it('keys the cache by the resolved values, so a rescan is not served the old rows', async () => {
     h.widgets = [{ id: 'w1', config: { vm: { usable_csv: 'libvirt', access: 'direct' } } }];
     expect((await loadDataset('s1', loaded, 'vms', {})).data).toEqual({ backends: 'libvirt', access: 'direct' });

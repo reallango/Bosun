@@ -171,7 +171,8 @@ class CameraRecorder {
     }
     state.starting = false;
     // The stream may have ended while it was being opened, or its camera may be gone (a widget deleted in between).
-    if (ended || this.wanted.get(key) !== target) {
+    // The list is read again every poller cycle, so the target object may be a new one for the very same camera.
+    if (ended || !this.wanted.has(key)) {
       try { handle.stop(); } catch { /* already gone */ }
       return;
     }

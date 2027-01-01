@@ -282,6 +282,9 @@ export async function resolveDatasetArgs(
   const platform = await loadServer(serverId).then((s) => s.platform).catch(() => undefined);
   const given = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
   const declared = ds.args ?? {};
+  const locked = ds.lockedArgs ?? [];
+  const sent = locked.find(name => given[name] !== undefined && given[name] !== null);
+  if (sent) throw new RuntimeError(`"${sent}" comes from the widget's settings and cannot be sent`, 400, 'ARG_LOCKED');
   const missing = Object.keys(declared).filter(name => given[name] === undefined || given[name] === null);
   const instanceId = opts.instanceId?.trim() || null;
   if (missing.length) {
@@ -297,7 +300,10 @@ export async function resolveDatasetArgs(
       }
       if (value === undefined) continue;
       const text = typeof value === 'number' || typeof value === 'boolean' ? String(value) : value;
-      try { given[name] = validateParamValue(script.params, name, text, platform); } catch { /* an invalid setting falls back to the default */ }
+      try { given[name] = validateParamValue(script.params, name, text, platform); } catch (e) {
+        // An invalid setting falls back to the default, except a locked one: the default could be another device.
+        if (locked.includes(name)) throw new RuntimeError(e instanceof Error ? e.message : `The setting for "${name}" is not valid`, 400, 'INVALID_SETTING');
+      }
     }
   }
   return validateParamValues(script.params, given, platform) as Record<string, unknown>;

@@ -440,6 +440,10 @@ permission may override one refusal by sending `override_busy: true` with `overr
 an API key, an MCP call, a schedule and an approved access request cannot, and an API key that sends the field gets
 `403 OVERRIDE_NOT_ALLOWED`. Every refusal and every override is audited.
 
+The check runs immediately before the command or job starts, so it protects what is already running: work that begins
+after the check is not covered. Raw commands are not covered either: a terminal, `server_command` through MCP, or a
+shell session started by a person runs without a guard.
+
 ### Camera (level 36)
 
 A package may offer a camera that lives on the host or on its network (a webcam, an IP camera, a printer's bed). Bosun
@@ -555,11 +559,6 @@ ever used — an external URL is not accepted. The URL Bosun builds carries the 
 plus `widget_id` (the widget instance the picture belongs to), which never reaches the script: it is a scope, and it is
 what the audit entry names. An `upload` and a `download` accept it in the query string for the same reason.
 
-
-The check runs immediately before the command or job starts, so it protects what is already running: work that begins
-after the check is not covered. Raw commands are not covered either: a terminal, `server_command` through MCP, or a
-shell session started by a person runs without a guard.
-
 Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its old Windows alias. Level 26 adds
 `commands: { "<platformId>": "..." }`; the two old fields are aliases of `commands.linux` / `commands.windows` and may
 not be combined with the same platform in the map. Bosun picks the command for the host's platform id.
@@ -659,7 +658,7 @@ zip import and in the available list), and in a cluster defers a version until e
 | 33 | Windows stream actions and per-platform parameter patterns. A stream action's script may ship a `.ps1` file (or both `.sh` and `.ps1`); on Windows the script travels on stdin before the body (`$in` / `$out` are handle-backed streams, `$env:BOSUN_STREAM_SIZE` is the declared upload size, and an abort looks like EOF so the script must check the size). A string parameter's `pattern` may be a map keyed by a platform id, `posix` / `powershell` or `default` (looked up by exact id, then family, then `default`). The view context exposes `platform.id` and `platform.family` (`posix` / `powershell`) for `when`. A package that uses any of these sets `requires.api` to 33. |
 | 34 | `own` on a script action (`{ "permission": "<your own permission>" }`) runs it for a caller who holds only that own permission, with `BOSUN_OWN_PRINCIPAL` set to the caller's id, and `stamp` passes the caller's id and the instance label to a script that does not run in own mode; `dismiss` clears one row of the ownership suggestion; `ownership` on the widget (`{ "scan": "<script>" }`) is a read-only scan the poller runs so core can report which objects the package owns (see [Ownership](docker-own-resources.md)). A package that uses any of these sets `requires.api` to 34. |
 | 35 | The busy guard: `guard` on a widget and `disruptive: true` on a script or command action (section 6, "Busy guard"). A package that uses either sets `requires.api` to 35. |
-| 36 | The camera: `camera` on a widget (one long-running frame script, its settings, its permission, when Bosun records and the optional `status` dataset), the `camera` layout block (`mode: "live"` or `"latest"`, `history`), and a small lazy-loaded `image` on a list `row` or a table column, taken from one of the package's `download` actions whose `stream.type` is an image type (section 6, "Camera"). A package that uses any of these sets `requires.api` to 36. |
+| 36 | The camera: `camera` on a widget (one long-running frame script, its settings, its permission, when Bosun records and the optional `status` dataset), the `camera` layout block (`mode: "live"` or `"latest"`, `history`), and a small lazy-loaded `image` on a list `row` or a table column, taken from one of the package's `download` actions whose `stream.type` is an image type (section 6, "Camera"). Also `stream.args` on an `upload` or `download` action (`"stream": { "script": "put", "args": { "base_url": "config.base_url" } }`): script parameters filled from the stored settings of the widget named by `widget_id`, which the caller cannot send and without which the request is refused; and `lockedArgs` on a dataset (`"lockedArgs": ["base_url"]`, names of its `args`), which a caller may no longer send. A package that uses any of these sets `requires.api` to 36. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for

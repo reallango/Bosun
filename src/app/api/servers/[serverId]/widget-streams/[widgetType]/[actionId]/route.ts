@@ -88,7 +88,7 @@ async function loadStreamAction(
 
 /**
  * The widget instance a stream belongs to (level 36), if the caller says. It is a scope, never a script argument: it
- * names whose settings a post step reloads, and it is recorded in the audit entry. `widget_id` is the name level 36 uses
+ * names whose settings fill `stream.args` and a post step, and it is recorded in the audit entry. `widget_id` is the name level 36 uses
  * everywhere; `widgetId` is what an older upload URL sent, and is still read so a running page keeps working.
  */
 function instanceOf(request: NextRequest): string | null {
@@ -130,7 +130,7 @@ export async function GET(request: NextRequest, props: { params: Promise<RoutePa
   try {
     const found = await loadStreamAction(request, auth, p, 'download');
     if (found instanceof NextResponse) return found;
-    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params);
+    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params, { instanceId: instanceOf(request) });
     const session = await openStreamSession(p.serverId, prepared.action.as, prepared.command, {
       platform: prepared.platform, idleTimeoutMs: prepared.idleTimeoutMs, jobId: prepared.jobId, signal: request.signal,
       stdinPrefix: prepared.stdinPrefix, endStdinAfterPrefix: Boolean(prepared.stdinPrefix),
@@ -282,7 +282,7 @@ export async function PUT(request: NextRequest, props: { params: Promise<RoutePa
     if ('expected_bytes' in found.action.params && declaredLength !== null && /^\d{1,20}$/.test(declaredLength)) {
       found.params.expected_bytes = declaredLength;
     }
-    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params, { declaredSize });
+    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params, { declaredSize, instanceId: instanceOf(request) });
     const declared = declaredSize ?? 0;
     if (Number.isFinite(declared) && declared > prepared.maxBytes) {
       return fail(`The upload is larger than the ${prepared.maxBytes} byte limit of this action`, 413, 'STREAM_TOO_LARGE');
