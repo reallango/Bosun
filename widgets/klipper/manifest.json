@@ -674,7 +674,6 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/moonraker.sh",
                 "scripts/lib/moonraker-camera.sh"
               ]
             },
@@ -726,7 +725,6 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/moonraker.sh",
                 "scripts/lib/moonraker-files.sh"
               ]
             },
@@ -780,7 +778,6 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/moonraker.sh",
                 "scripts/lib/moonraker-files.sh"
               ]
             },
@@ -808,7 +805,6 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/moonraker.sh",
                 "scripts/lib/moonraker-files.sh"
               ]
             },

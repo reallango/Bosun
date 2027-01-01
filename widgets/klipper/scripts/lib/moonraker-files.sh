@@ -1,28 +1,44 @@
 # The printer's files (widget API level 36): upload one G-code file, download one the printer lists, and the slicer's
-# thumbnail of one. Prepended by the runtime ("include") after scripts/lib/moonraker.sh, whose request layer it uses. It
-# only defines functions: it prints nothing and runs nothing on its own.
+# thumbnail of one. Prepended by the runtime ("include") to the three file scripts that use it. It is one self-contained
+# python3 program on purpose: an upload's body is the request body, so on a POSIX host the program travels on the command
+# line and has to stay small (60 KB), which the printer's shared reader does not.
 #
 # The rules it keeps:
 #  - only Moonraker's own fixed endpoints below the address taken from the widget's settings are used, never a redirect;
 #  - an upload is streamed straight from stdin into Moonraker's multipart upload in 64 KB blocks, with the exact
-#    Content-Length of the bytes it was told to expect: 300 MB files on a 1 GB board cost nothing but a block at a time,
-#    and a body that is short or long is aborted before its last byte, so Moonraker keeps no partial file;
+#    Content-Length of the bytes it was told to expect: a 300 MB file on a 1 GB board costs one block at a time, and a
+#    body that is short or long is aborted before its last byte, so Moonraker keeps no partial file;
 #  - only a name Moonraker itself lists is downloaded or shown, and only the paths this package would act on.
 
 moonraker_files_py() {
   cat <<'BOSUN_MOONRAKER_FILES_PY'
 import http.client
+import json
+import os
+import re
+import socket
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
+DEFAULT_URL = "http://127.0.0.1:7125"
+# The address a widget may hold: http or https, a host, an optional port, no path and no credentials.
+URL_RE = re.compile(r"^https?://[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$")
+REQUEST_TIMEOUT = 6.0
+TOTAL_BUDGET = 20.0
+MAX_LIST_BYTES = 1024 * 1024
 UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024
 UPLOAD_EXTENSIONS = (".gcode", ".g", ".gco")
 UPLOAD_FREE_MARGIN = 500 * 1024 * 1024
 UPLOAD_BLOCK = 65536
 UPLOAD_CONFLICT_EXIT = 17
 UPLOAD_FOLDER_DEPTH = 5
-THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
-THUMBNAIL_TARGET_PX = 64
 DOWNLOAD_BLOCK = 65536
 FILE_MAX_LENGTH = 300
+THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
+THUMBNAIL_TARGET_PX = 64
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 JPEG_MAGIC = b"\xff\xd8\xff"
 
@@ -32,10 +48,11 @@ FILE_NOTICES = {
     "status_only": "This Klipper widget is set to \"Status only\", so Bosun does not put files on this printer. "
                    "Someone with the \"Allow or forbid control of a printer\" permission can change that in the "
                    "widget's settings.",
-    "unreachable": "Moonraker is not reachable, so nothing was uploaded. Check that the printer is on and that its "
+    "unreachable": "Moonraker is not reachable, so nothing was sent. Check that the printer is on and that its "
                    "Moonraker address is right.",
-    "login": "Moonraker wants a login (HTTP 401). This widget uploads without a password: allow unauthenticated access "
-             "to Moonraker's file endpoints (Moonraker's [authorization] trusted_clients) or turn the forced login off.",
+    "login": "Moonraker wants a login (HTTP 401). This widget transfers files without a password: allow "
+             "unauthenticated access to Moonraker's file endpoints (Moonraker's [authorization] trusted_clients) or "
+             "turn the forced login off.",
     "no_folder": "That folder is not on the printer.",
     "no_file": "That file is not on the printer. Only a file Moonraker itself lists can be downloaded.",
     "no_state": "Bosun cannot read the state of the printer, so it will not upload: a print may be running.",
@@ -46,7 +63,7 @@ FILE_NOTICES = {
             "uploaded.",
     "short": "The upload stopped after %d of %d bytes, so the printer kept no file. Check the connection and try again.",
     "long": "The upload sent more than the %d bytes it announced, so the printer kept no file.",
-    "refused": "Moonraker refused the upload (HTTP %d). Check Moonraker's log on the printer.",
+    "refused": "Moonraker refused the request (HTTP %d). Check Moonraker's log on the printer.",
     "broken": "The connection to Moonraker broke during the upload, so the printer kept no file. Check the printer and "
               "try again.",
     "unconfirmed": "The printer did not confirm the upload, so Bosun cannot say whether the file is there. Check the "
@@ -64,6 +81,20 @@ FILE_NOTICES = {
 }
 
 
+class FetchError(Exception):
+    """A read from Moonraker that did not answer with a JSON object: `kind` is what went wrong, `detail` the status."""
+
+    def __init__(self, kind, detail=""):
+        Exception.__init__(self, kind)
+        self.kind = kind
+        self.detail = detail
+
+
+def emit(value):
+    sys.stdout.write(json.dumps(value, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
 def files_param(name, default=""):
     value = os.environ.get("BOSUN_PARAM_" + name)
     if value is None:
@@ -77,11 +108,108 @@ def refuse(message, code=1):
     return code
 
 
+def num(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def has_control(text):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
+def clean_text(value, limit):
+    """One line of text from a printer's answer, control characters turned into spaces, never longer than `limit`."""
+    if value is None:
+        return ""
+    text = "".join(" " if ord(ch) < 0x20 or ord(ch) == 0x7F else ch for ch in str(value))
+    return " ".join(text.split())[:limit]
+
+
+def dict_of(value):
+    return value if isinstance(value, dict) else {}
+
+
+def result_of(document):
+    """Moonraker wraps its answers as {"result": ...}; anything else is taken as it came."""
+    if isinstance(document, dict) and isinstance(document.get("result"), dict):
+        return document["result"]
+    return document if isinstance(document, dict) else {}
+
+
+def items_of(document):
+    """The list of files an answer carries: Moonraker's `result` (a list) or `result.files`."""
+    if isinstance(document, dict):
+        if isinstance(document.get("result"), list):
+            return document["result"]
+        files = result_of(document).get("files")
+        if isinstance(files, list):
+            return files
+    return None
+
+
+def disk_of(document):
+    """Free space from a directory answer, when Moonraker reports it (inside `result`)."""
+    usage = dict_of(document).get("disk_usage")
+    if not isinstance(usage, dict):
+        usage = result_of(document).get("disk_usage")
+    if not isinstance(usage, dict):
+        return None
+    free = num(usage.get("free"))
+    return {"free": int(free)} if free is not None else None
+
+
+def make_opener():
+    """An opener that ignores proxy variables and never follows a redirect: a printer answers, it does not forward."""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
+def get_json(opener, base, path, deadline, limit=MAX_LIST_BYTES):
+    """One read below the printer's address, as JSON. Never follows a redirect, never trusts a proxy variable."""
+    left = min(REQUEST_TIMEOUT, max(1.0, deadline - time.monotonic()))
+    request = urllib.request.Request(base + path, method="GET", headers={
+        "Accept": "application/json",
+        "User-Agent": "Bosun-Klipper-Widget/1.0",
+        "Connection": "close",
+    })
+    try:
+        with opener.open(request, timeout=left) as answer:
+            raw = answer.read(limit + 1)
+    except urllib.error.HTTPError as err:
+        code = err.code
+        try:
+            err.close()
+        except OSError:
+            pass
+        raise FetchError("login" if code == 401 else "http", str(code))
+    except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError):
+        raise FetchError("network")
+    if len(raw) > limit:
+        raise FetchError("big")
+    try:
+        parsed = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        raise FetchError("json")
+    if not isinstance(parsed, dict):
+        raise FetchError("json")
+    return parsed
+
+
 def files_failure(err):
     if err.kind == "login":
         return FILE_NOTICES["login"]
-    if err.kind == "http":
-        return FILE_NOTICES["refused"] % int(err.detail or 0) if (err.detail or "").isdigit() else FILE_NOTICES["unreachable"]
+    if err.kind == "http" and (err.detail or "").isdigit():
+        return FILE_NOTICES["refused"] % int(err.detail)
     return FILE_NOTICES["unreachable"]
 
 
@@ -101,9 +229,7 @@ def printable_name(raw):
     """A print file's name, or "" when this package would not act on it: no folder, no control character, no leading
     dot, and a G-code extension."""
     name = clean_text(raw, 200)
-    if not name or name in (".", "..") or "/" in name or "\\" in name:
-        return ""
-    if name.startswith("."):
+    if not name or name in (".", "..") or "/" in name or "\\" in name or name.startswith(".") or has_control(name):
         return ""
     if not name.lower().endswith(UPLOAD_EXTENSIONS):
         return ""
@@ -119,9 +245,7 @@ def upload_folder(raw):
     if len(parts) > UPLOAD_FOLDER_DEPTH:
         return None
     for part in parts:
-        if not part or part in (".", "..") or part.startswith(".") or "\\" in part:
-            return None
-        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in part):
+        if not part or part in (".", "..") or part.startswith(".") or "\\" in part or has_control(part):
             return None
     return "/".join(parts)
 
@@ -129,14 +253,35 @@ def upload_folder(raw):
 def file_path(raw):
     """A print file's path as Moonraker lists it, or "" when it is not one this package would act on."""
     path = clean_text(raw, FILE_MAX_LENGTH)
-    if not path or path.startswith("/") or "\\" in path:
+    if not path or path.startswith("/") or "\\" in path or has_control(path):
         return ""
     parts = path.split("/")
     if any(not part or part in (".", "..") or part.startswith(".") for part in parts):
         return ""
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
-        return ""
     return path
+
+
+def file_entry(item, prefix=None):
+    """One print file as this package shows it: its path and size, and nothing of the raw answer. None for anything that
+    is not a file. `prefix` is the folder a directory answer listed it in; None reads the path from the item."""
+    if not isinstance(item, dict):
+        return None
+    if item.get("type") == "dir" or item.get("is_dir") is True:
+        return None
+    if prefix is None:
+        path = clean_text(item.get("path"), FILE_MAX_LENGTH).lstrip("/")
+    else:
+        name = clean_text(item.get("filename") or item.get("path"), 200)
+        if "/" in name or "\\" in name or name.startswith("."):
+            return None
+        path = (prefix + name) if name else ""
+    if not path or path.endswith("/") or path.startswith(".") or "/./" in path or path.startswith("./"):
+        return None
+    entry = {"path": path, "name": path.split("/")[-1]}
+    size = num(item.get("size"))
+    if size is not None and size >= 0:
+        entry["sizeBytes"] = int(size)
+    return entry
 
 
 def directory_path(folder):
@@ -150,10 +295,10 @@ def quoted_path(path):
 
 
 def listed_files(opener, base, folder, deadline):
-    """The files of one folder under gcodes (`{name: entry}`), and the disk answer's own free space."""
+    """The files of one folder under gcodes (`{name: entry}`), and the free space the same answer carries."""
     try:
-        document = get_json(opener, base, "/server/files/directory?path=" + urllib.parse.quote(directory_path(folder), safe="/")
-                            + "&extended=false", deadline, MAX_LIST_BYTES)
+        document = get_json(opener, base, "/server/files/directory?path="
+                            + urllib.parse.quote(directory_path(folder), safe="/") + "&extended=false", deadline)
     except FetchError as err:
         return None, None, err
     entries = {}
@@ -167,7 +312,7 @@ def listed_files(opener, base, folder, deadline):
 def all_files(opener, base, deadline):
     """Every print file Moonraker lists under gcodes, `{path: entry}`; a file it does not list is never served."""
     try:
-        document = get_json(opener, base, "/server/files/list?root=gcodes", deadline, MAX_LIST_BYTES)
+        document = get_json(opener, base, "/server/files/list?root=gcodes", deadline)
     except FetchError as err:
         return None, err
     entries = {}
@@ -196,8 +341,7 @@ def printing_file(opener, base, deadline):
 def multipart_head(boundary, folder, name):
     """The fields Moonraker's upload takes, then the head of the file part: `root`, `path`, `print=false`."""
     head = b""
-    fields = [("root", "gcodes"), ("path", folder), ("print", "false")]
-    for field, value in fields:
+    for field, value in (("root", "gcodes"), ("path", folder), ("print", "false")):
         if field == "path" and not value:
             continue
         head += b"--" + boundary + b"\r\nContent-Disposition: form-data; name=\"" + field.encode() + b"\"\r\n\r\n"
@@ -254,6 +398,8 @@ def post_upload(base, folder, name, expected):
                 connection.close()
             except (OSError, http.client.HTTPException):
                 pass
+    if status == 401:
+        return None, FILE_NOTICES["login"]
     if status < 200 or status >= 300:
         return None, FILE_NOTICES["refused"] % status
     try:
@@ -276,7 +422,7 @@ def upload():
     if len(name) > 200:
         return refuse(FILE_NOTICES["bad_name"])
     if not printable_name(name):
-        if "/" in name or "\\" in name or name.startswith(".") or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+        if "/" in name or "\\" in name or name.startswith(".") or has_control(name):
             return refuse(FILE_NOTICES["bad_name"])
         return refuse(FILE_NOTICES["not_gcode"])
     folder = upload_folder(files_param("folder"))
@@ -400,7 +546,7 @@ def download():
 
 def thumbnail_path(relative, folder):
     """The slicer picture's path under gcodes: `relative_path` is relative to the folder of the G-code file. A path
-    that would leave gcodes is refused, and a hidden folder (`.thumbs`) is fine here: it is the slicer's own."""
+    that would leave gcodes is refused; a hidden folder (`.thumbs`) is fine here, it is the slicer's own."""
     raw = clean_text(relative, FILE_MAX_LENGTH)
     if not raw or raw.startswith("/") or "\\" in raw:
         return ""
@@ -408,9 +554,7 @@ def thumbnail_path(relative, folder):
     for part in raw.split("/"):
         if not part or part == ".":
             continue
-        if part == "..":
-            return ""
-        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in part):
+        if part == ".." or has_control(part):
             return ""
         parts.append(part)
     return "/".join(parts)
@@ -423,10 +567,8 @@ def pick_thumbnail(thumbs):
         if not isinstance(thumb, dict):
             continue
         relative = clean_text(thumb.get("relative_path"), FILE_MAX_LENGTH)
-        if not relative:
-            continue
-        width = num(thumb.get("width")) or 0
-        usable.append((width, relative))
+        if relative:
+            usable.append((num(thumb.get("width")) or 0, relative))
     if not usable:
         return ""
     bigger = [item for item in usable if item[0] >= THUMBNAIL_TARGET_PX]
@@ -458,11 +600,12 @@ def thumbnail():
     picture_path = thumbnail_path(pick_thumbnail(meta.get("thumbnails")), folder)
     if not picture_path:
         return refuse(FILE_NOTICES["no_thumbnail"])
-    request = urllib.request.Request(base + "/server/files/gcodes/" + quoted_path(picture_path), method="GET", headers={
-        "Accept": "image/png,image/jpeg",
-        "User-Agent": "Bosun-Klipper-Widget/1.0",
-        "Connection": "close",
-    })
+    request = urllib.request.Request(base + "/server/files/gcodes/" + quoted_path(picture_path), method="GET",
+                                     headers={
+                                         "Accept": "image/png,image/jpeg",
+                                         "User-Agent": "Bosun-Klipper-Widget/1.0",
+                                         "Connection": "close",
+                                     })
     try:
         with opener.open(request, timeout=REQUEST_TIMEOUT) as answer:
             picture = answer.read(THUMBNAIL_MAX_BYTES + 1)
@@ -508,16 +651,16 @@ BOSUN_MOONRAKER_FILES_PY
 
 # Receive one upload on stdin. The bytes are the body, so the program cannot come from stdin: it is one argument.
 moonraker_upload() {
-  code=$({ moonraker_core_py; moonraker_files_py; })
+  code=$(moonraker_files_py)
   python3 -c "$code" upload
 }
 
 # One file the printer lists, to stdout.
 moonraker_download() {
-  { moonraker_core_py; moonraker_files_py; } | python3 - download
+  moonraker_files_py | python3 - download
 }
 
 # The slicer's picture of one file, to stdout.
 moonraker_thumbnail() {
-  { moonraker_core_py; moonraker_files_py; } | python3 - thumbnail
+  moonraker_files_py | python3 - thumbnail
 }

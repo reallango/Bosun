@@ -1,6 +1,7 @@
 # The camera of the printer (widget API level 36), shared by the widget's camera script and its summary dataset.
-# Prepended by the runtime ("include") after scripts/lib/moonraker.sh, whose request layer it uses. It only defines
-# functions: it prints nothing and runs nothing on its own.
+# Prepended by the runtime ("include") to the scripts that use it. It only defines functions: it prints nothing and runs
+# nothing on its own. It brings its own small helpers and its own imports rather than the printer's shared reader,
+# because a camera stream's program travels on the command line on a POSIX host and has to stay under 60 KB.
 #
 # The rules it keeps:
 #  - the camera is the printer's own webcam, as Moonraker reports it: the picture comes from the printer's web server
@@ -14,11 +15,24 @@
 
 moonraker_camera_common_py() {
   cat <<'BOSUN_MOONRAKER_CAMERA_COMMON_PY'
+import json
+import os
+import re
 import signal
+import socket
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
+CAMERA_DEFAULT_URL = "http://127.0.0.1:7125"
+# The address a widget may hold: http or https, a host, an optional port, no path and no credentials.
+CAMERA_URL_RE = re.compile(r"^https?://[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$")
+CAMERA_TIMEOUT = 5.0
+CAMERA_BUDGET = 20.0
 CAMERA_LIST_PATH = "/server/webcams/list"
 CAMERA_LIST_BYTES = 256 * 1024
-SNAPSHOT_TIMEOUT = 5.0
 MAX_PICTURE_BYTES = 3 * 1024 * 1024
 DEFAULT_INTERVAL_MS = 5000
 MAX_FAILURE_WAIT = 30.0
@@ -29,6 +43,15 @@ BOUNDARY_RE = re.compile(b"\r?\n--")
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1")
 
 
+class CamFetchError(Exception):
+    """A read from Moonraker that did not answer with a JSON object: `kind` is what went wrong."""
+
+    def __init__(self, kind, detail=""):
+        Exception.__init__(self, kind)
+        self.kind = kind
+        self.detail = detail
+
+
 class CameraError(Exception):
     """The camera cannot be watched at all: `key` names one plain sentence, `detail` fills it."""
 
@@ -36,6 +59,75 @@ class CameraError(Exception):
         Exception.__init__(self, key)
         self.key = key
         self.detail = detail
+
+
+def cam_num(value):
+    """A number from a printer's answer, or None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def cam_text(value, limit):
+    """One line of text from a printer's answer, control characters turned into spaces, never longer than `limit`."""
+    if value is None:
+        return ""
+    text = "".join(" " if ord(ch) < 0x20 or ord(ch) == 0x7F else ch for ch in str(value))
+    return " ".join(text.split())[:limit]
+
+
+def cam_result(document):
+    """Moonraker wraps its answers as {"result": ...}; anything else is taken as it came."""
+    if isinstance(document, dict) and isinstance(document.get("result"), dict):
+        return document["result"]
+    return document if isinstance(document, dict) else {}
+
+
+def cam_opener():
+    """An opener that ignores proxy variables and never follows a redirect: a printer answers, it does not forward."""
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
+def cam_get_json(opener, base, path, deadline, limit=CAMERA_LIST_BYTES):
+    """One read below the printer's address, as JSON. Never follows a redirect, never trusts a proxy variable."""
+    left = min(CAMERA_TIMEOUT, max(1.0, deadline - time.monotonic()))
+    request = urllib.request.Request(base + path, method="GET", headers={
+        "Accept": "application/json",
+        "User-Agent": "Bosun-Klipper-Widget/1.0",
+        "Connection": "close",
+    })
+    try:
+        with opener.open(request, timeout=left) as answer:
+            raw = answer.read(limit + 1)
+    except urllib.error.HTTPError as err:
+        code = err.code
+        try:
+            err.close()
+        except OSError:
+            pass
+        raise CamFetchError("http", str(code))
+    except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError):
+        raise CamFetchError("network")
+    if len(raw) > limit:
+        raise CamFetchError("big")
+    try:
+        parsed = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        raise CamFetchError("json")
+    if not isinstance(parsed, dict):
+        raise CamFetchError("json")
+    return parsed
 
 
 def camera_param(name, default=""):
@@ -66,7 +158,7 @@ def printer_host(base):
 
 def webcams_of(document):
     """The webcams Moonraker lists: `/server/webcams/list` answers {"result": {"webcams": [...]}}."""
-    cams = result_of(document).get("webcams")
+    cams = cam_result(document).get("webcams")
     if not isinstance(cams, list):
         return []
     return [cam for cam in cams if isinstance(cam, dict)]
@@ -76,7 +168,7 @@ def webcam_named(cams, name):
     """The webcam to use: the one the widget names, or the first enabled one. None when there is none."""
     if name:
         for cam in cams:
-            if clean_text(cam.get("name"), 80) == name:
+            if cam_text(cam.get("name"), 80) == name:
                 if cam.get("enabled") is False:
                     raise CameraError("webcam_off", name)
                 return cam
@@ -126,7 +218,8 @@ def camera_web_url(raw, base, allow_any_host):
     query = ("?" + parts.query) if parts.query else ""
     scheme = (parts.scheme or "").lower()
     if not scheme:
-        if not text.startswith("/"):
+        # A relative address is a path on the printer's own web server; anything with a host but no scheme is refused.
+        if not text.startswith("/") or parts.netloc:
             return ""
         host = printer_host(base)
         if not host:
@@ -173,9 +266,12 @@ def read_picture(answer, streaming):
 
     Nothing after the last end marker of the picture is kept (streamers pad), and at most MAX_PICTURE_BYTES is read."""
     buffer = b""
+    # `read1` answers with what has arrived, not with a full block: a stream that never ends would otherwise block until
+    # the socket times out, and the part that did arrive would be lost with it.
+    reader = getattr(answer, "read1", answer.read)
     while len(buffer) <= MAX_PICTURE_BYTES:
         try:
-            chunk = answer.read(32768)
+            chunk = reader(32768)
         except (socket.timeout, TimeoutError, OSError):
             break
         if not chunk:
@@ -211,7 +307,7 @@ def take_picture(opener, snapshot, stream):
             "Connection": "close",
         })
         try:
-            with opener.open(request, timeout=SNAPSHOT_TIMEOUT) as answer:
+            with opener.open(request, timeout=CAMERA_TIMEOUT) as answer:
                 picture = read_picture(answer, streaming)
         except (urllib.error.HTTPError, urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError):
             continue
@@ -237,8 +333,8 @@ def camera_frames():
     """Write one picture every `interval_ms`, `count` of them (0 = until stopped)."""
     signal.signal(signal.SIGTERM, camera_stop)
     signal.signal(signal.SIGINT, camera_stop)
-    base = (camera_param("moonraker_url") or DEFAULT_URL).rstrip("/")
-    if not URL_RE.match(base):
+    base = (camera_param("moonraker_url") or CAMERA_DEFAULT_URL).rstrip("/")
+    if not CAMERA_URL_RE.match(base):
         raise CameraError("bad_url")
     name = camera_param("camera_name")
     explicit = camera_param("camera_url")
@@ -247,10 +343,10 @@ def camera_frames():
         count = max(0, int(float(camera_param("count", "") or 0)))
     except ValueError:
         interval, count = DEFAULT_INTERVAL_MS / 1000.0, 0
-    opener = make_opener()
+    opener = cam_opener()
     try:
-        document = get_json(opener, base, CAMERA_LIST_PATH, time.monotonic() + TOTAL_BUDGET, CAMERA_LIST_BYTES)
-    except FetchError:
+        document = cam_get_json(opener, base, CAMERA_LIST_PATH, time.monotonic() + CAMERA_BUDGET, CAMERA_LIST_BYTES)
+    except CamFetchError:
         raise CameraError("not_answering", printer_host(base) or "the printer")
     cam = webcam_named(webcams_of(document), name)
     if cam is None:
@@ -262,7 +358,7 @@ def camera_frames():
         snapshot = camera_web_url(cam.get("snapshot_url"), base, allow_any_host=False)
         stream = camera_web_url(cam.get("stream_url"), base, allow_any_host=False)
     if not snapshot and not stream:
-        raise CameraError("no_picture_url", clean_text(cam.get("name"), 80) or "?")
+        raise CameraError("no_picture_url", cam_text(cam.get("name"), 80) or "?")
     origin = urllib.parse.urlsplit(snapshot or stream).netloc or printer_host(base)
 
     written = 0
@@ -317,13 +413,13 @@ def camera_summary():
     """The camera block's own settings, for the `summary` dataset only: one request when a screen asks for the summary,
     never on a status poll. It says whether this widget has a camera, which webcam it is, and how the picture has to be
     turned and mirrored; the picture itself is never changed."""
-    base = (camera_param("moonraker_url") or DEFAULT_URL).rstrip("/")
-    if not URL_RE.match(base):
+    base = (camera_param("moonraker_url") or CAMERA_DEFAULT_URL).rstrip("/")
+    if not CAMERA_URL_RE.match(base):
         return {"camera": {"configured": False}}
-    opener = make_opener()
+    opener = cam_opener()
     try:
-        document = get_json(opener, base, CAMERA_LIST_PATH, time.monotonic() + TOTAL_BUDGET, CAMERA_LIST_BYTES)
-    except FetchError:
+        document = cam_get_json(opener, base, CAMERA_LIST_PATH, time.monotonic() + CAMERA_BUDGET, CAMERA_LIST_BYTES)
+    except CamFetchError:
         return {"camera": {"configured": False}}
     try:
         cam = webcam_named(webcams_of(document), camera_param("camera_name"))
@@ -331,10 +427,10 @@ def camera_summary():
         return {"camera": {"configured": False}}
     if cam is None:
         return {"camera": {"configured": False}}
-    rotation = int(num(cam.get("rotation")) or 0) % 360
+    rotation = int(cam_num(cam.get("rotation")) or 0) % 360
     return {"camera": {
         "configured": True,
-        "name": clean_text(cam.get("name"), 80),
+        "name": cam_text(cam.get("name"), 80),
         "rotation": rotation if rotation in (0, 90, 180, 270) else 0,
         "flipHorizontal": cam.get("flip_horizontal") is True,
         "flipVertical": cam.get("flip_vertical") is True,
@@ -345,5 +441,5 @@ BOSUN_MOONRAKER_CAMERA_SUMMARY_PY
 # The camera as a frame stream: one python3 process, standard library only. The address and the camera's own settings
 # arrive in BOSUN_PARAM_*, which the runtime fills from the widget's settings, so they are never part of this text.
 moonraker_camera() {
-  { moonraker_core_py; moonraker_camera_common_py; moonraker_camera_frames_py; } | python3 - frames
+  { moonraker_camera_common_py; moonraker_camera_frames_py; } | python3 - frames
 }
