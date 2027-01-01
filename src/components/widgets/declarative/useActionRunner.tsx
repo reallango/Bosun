@@ -19,6 +19,7 @@ import { displayBasePath } from '@/lib/display/endpoint';
 import { confirmTemplateContext, type PublicActionLike } from '@/lib/widgets/runtime/layout';
 import { hasRole } from '@/lib/auth/levels';
 import { IconBtn, type Row } from './parts';
+import { saveStream, streamUrl } from './stream-xhr';
 import { filesServiceAvailable, serviceAccountHint, type ServiceBlockLike } from '@/lib/widgets/runtime/service-hint';
 
 // The terminal (xterm) loads only when a container shell is opened.
@@ -159,6 +160,18 @@ export function useActionRunner(o: Options) {
     let displayTab: Window | null = null;
     let displayTabUsed = false;
     try {
+      // A download action is a stream (level 30/36): the button saves the file through the widget-streams route, with the
+      // row's own parameters, the widget instance and — when the action asks first — `confirm=1` after the person said
+      // yes. It never reaches the action route, which has no implementation for a stream.
+      if (action.kind === 'download') {
+        // `confirm=1` is only sent when the action declares a confirmation: `run` is reached for it after the person
+        // confirmed (the dialog is the only way in), so the server's own confirmation rule is satisfied, never skipped.
+        const query = action.confirm ? { ...body, confirm: '1' } : body;
+        const name = await saveStream(streamUrl(o.serverId, o.widgetType, action.id, query, o.widgetId), action.label, fetchWithAuth);
+        setNotice(`${action.label}: saved ${name}`);
+        if (action.after === 'refresh') o.changed();
+        return {};
+      }
       if (action.kind === 'display') {
         displayTab = window.open('about:blank', '_blank');
         if (displayTab) displayTab.opener = null;

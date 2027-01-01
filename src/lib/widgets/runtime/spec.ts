@@ -1271,7 +1271,7 @@ function validateImageRef(raw: unknown, where: string, imageActions: ReadonlyMap
   return { ok: true, value: { action: action.id, params } };
 }
 
-function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false, imageActions: ReadonlyMap<string, ActionSpec> = new Map()): Validated<ViewSpec> {
+function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false, imageActions: ReadonlyMap<string, ActionSpec> = new Map(), uploadActions: ReadonlyMap<string, ActionSpec> = new Map()): Validated<ViewSpec> {
   if (!isObj(raw)) return fail('"view" is required');
   if (raw.type !== 'list' && raw.type !== 'table' && raw.type !== 'text' && raw.type !== 'fields' && raw.type !== 'chart' && raw.type !== 'layout') {
     return fail('view.type must be "list", "table", "fields", "chart", "layout" or "text"');
@@ -1279,7 +1279,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
   const view: ViewSpec = { type: raw.type };
   if (raw.type === 'layout') {
     if (!v2) return fail('layout views need spec version 2');
-    const blocks = validateLayout(raw.blocks, actionIds, inner => validateView(inner, actionIds, true, rowTargetIds, kinds, allowGates, imageActions), validateFields, kinds, allowGates);
+    const blocks = validateLayout(raw.blocks, actionIds, inner => validateView(inner, actionIds, true, rowTargetIds, kinds, allowGates, imageActions, uploadActions), validateFields, kinds, allowGates, uploadActions);
     if (!blocks.ok) return blocks;
     view.blocks = blocks.value;
     return { ok: true, value: view };
@@ -1691,7 +1691,8 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   const imageActions = new Map(actions
     .filter(a => a.kind === 'download' && /^image\//i.test(String(a.stream?.type ?? '')))
     .map(a => [a.id, a]));
-  const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds, allowGates, imageActions);
+  const uploadActions = new Map(actions.filter(a => a.kind === 'upload').map(a => [a.id, a]));
+  const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds, allowGates, imageActions, uploadActions);
   if (!view.ok) return view;
   const state = v2on ? validateState(raw.state, scripts.value, kinds) : { ok: true as const, value: undefined };
   if (!state.ok) return state;
@@ -1716,7 +1717,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     if (f.followUp) return fail(`action "${a.id}": "followUp" cannot chain (the target has its own followUp)`);
   }
   const screens = v2on
-    ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds, allowGates, imageActions), validateFields, kinds, allowGates)
+    ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds, allowGates, imageActions, uploadActions), validateFields, kinds, allowGates)
     : { ok: true as const, value: {} as Record<string, ScreenSpec> };
   if (!screens.ok) return screens;
   for (const a of actions) if (a.kind === 'screen' && !(a.screen! in screens.value)) return fail(`action "${a.id}": the screen "${a.screen}" is not declared`);

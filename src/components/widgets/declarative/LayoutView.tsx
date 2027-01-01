@@ -34,6 +34,7 @@ import { CredentialsBlock } from './CredentialsBlock';
 import { GatesBlock } from './GatesBlock';
 import { TerminalBlock } from './TerminalBlock';
 import { FilesBlock } from './FilesBlock';
+import { UploadBlock } from './UploadBlock';
 import { CameraBlock } from './CameraBlock';
 import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 import {
@@ -201,8 +202,10 @@ function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext
     case 'credentials': return <CredentialsBlock block={block} ui={ui} />;
     case 'terminal': return <TerminalBlock block={block} ctx={ctx} ui={ui} />;
     case 'files': return <FilesBlock block={block} ctx={ctx} ui={ui} />;
+    case 'upload': return <UploadBlock block={block} ctx={ctx} ui={ui} />;
+    case 'columns': return <ColumnsBlock block={block} ctx={ctx} ui={ui} />;
     case 'camera': return ui.serverId && ui.widgetType
-      ? <CameraBlock block={block} serverId={ui.serverId} widgetType={ui.widgetType} widgetId={ui.widgetId} />
+      ? <CameraBlock block={block} ctx={ctx as unknown as Record<string, unknown>} serverId={ui.serverId} widgetType={ui.widgetType} widgetId={ui.widgetId} />
       : null;
     case 'gates': return ui.serverId && ui.widgetType
       ? <GatesBlock serverId={ui.serverId} widgetType={ui.widgetType} reachability={ui.reachability} empty={block.empty} />
@@ -808,6 +811,33 @@ function Section({ block, ctx, ui }: { block: Extract<Block, { type: 'section' }
       </button>
       {open && <div className="border-t border-border p-2"><LayoutBlocks blocks={block.blocks} ctx={ctx} ui={ui} /></div>}
     </section>
+  );
+}
+
+/** Side by side from this width on; narrower than this (a phone, a small tile) the columns stack in order. */
+export const COLUMNS_MIN_WIDTH = 720;
+
+/**
+ * A `columns` block (level 36): 2 or 3 blocks side by side, each as wide as the share it asks for, while the block itself
+ * is at least 720 px wide. The width is measured on the block, not the window, so a narrow tile or a side sheet stacks
+ * them too. CSS grid does the rest: no fixed pixel widths and no horizontal scrolling.
+ */
+function ColumnsBlock({ block, ctx, ui }: { block: Extract<Block, { type: 'columns' }>; ctx: ViewContext; ui: LayoutUi }) {
+  const { ref, width } = useElementSize<HTMLDivElement>();
+  const wide = width >= COLUMNS_MIN_WIDTH;
+  return (
+    <div
+      ref={ref}
+      data-columns={block.columns.length}
+      className={wide ? 'grid items-start gap-3' : 'flex flex-col gap-2'}
+      style={wide ? { gridTemplateColumns: block.columns.map(c => `minmax(0, ${c.width}fr)`).join(' ') } : undefined}
+    >
+      {block.columns.map((column, i) => (
+        <div key={i} className="min-w-0">
+          <LayoutBlocks blocks={column.blocks} ctx={ctx} ui={ui} />
+        </div>
+      ))}
+    </div>
   );
 }
 

@@ -153,6 +153,7 @@ export function validateScreens(
   const entries = Object.entries(raw);
   if (entries.length > MAX_SCREENS) return fail(`"screens" may define at most ${MAX_SCREENS} screens`);
   const actionIds = new Set(actions.map(a => a.id));
+  const uploadActions = new Map(actions.filter(a => a.kind === 'upload').map(a => [a.id, a]));
   const out: Record<string, ScreenSpec> = {};
   for (const [id, s] of entries) {
     const where = `screen "${id}"`;
@@ -188,7 +189,7 @@ export function validateScreens(
         load[alias] = { dataset: l.dataset, args };
       }
     }
-    const blocks = validateLayout(s.blocks, actionIds, innerView, fields, kinds, allowGates);
+    const blocks = validateLayout(s.blocks, actionIds, innerView, fields, kinds, allowGates, uploadActions);
     if (!blocks.ok) return fail(`${where}: ${blocks.error}`);
     const bad = checkEditors(blocks.value, actions, datasets, scripts);
     if (bad) return fail(`${where}: ${bad}`);
@@ -201,8 +202,8 @@ export function validateScreens(
 function checkEditors(blocks: Block[], actions: ActionSpec[], datasets: Record<string, DatasetSpec> = {}, scripts: Record<string, ScriptSpec> = {}): string | null {
   const byId = new Map(actions.map(a => [a.id, a]));
   for (const b of blocks) {
-    if (b.type === 'section' || b.type === 'tabs') {
-      const inner = b.type === 'section' ? [b.blocks] : b.tabs.map(t => t.blocks);
+    if (b.type === 'section' || b.type === 'tabs' || b.type === 'columns') {
+      const inner = b.type === 'section' ? [b.blocks] : b.type === 'tabs' ? b.tabs.map(t => t.blocks) : b.columns.map(c => c.blocks);
       for (const list of inner) { const e = checkEditors(list, actions, datasets, scripts); if (e) return e; }
     }
     if (b.type !== 'editor') continue;

@@ -11,7 +11,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import { actionUnavailable, type ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatForName, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isFolderRoot, isTypingTarget, jobResultSummary, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, parentPathInRoots, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
+  archiveFormatAvailable, archiveFormatForName, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isFolderRoot, isTypingTarget, jobResultSummary, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, parentPathInRoots, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, unraidPathKind, type AclResult, type ArchiveFormat, type FilesCapabilities, type FileItem, type FileListing, type FileReadResult, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
@@ -37,12 +37,13 @@ import {
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { useWidgetFill } from './fill';
+import { saveStream as saveStreamUrl, startUpload, streamErrorMessage, streamUrl as streamActionUrl } from './stream-xhr';
 import type { LayoutUi } from './LayoutView';
 import { buttonClass, iconButtonClass, inputClass, toolbarButtonClass } from './styles';
 
 type FilesBlockSpec = Extract<Block, { type: 'files' }>;
 
-interface UploadTask { id: string; name: string; size: number; loaded: number; status: 'queued' | 'uploading' | 'done' | 'error' | 'cancelled'; error?: string; conflict?: boolean; file?: File; xhr?: XMLHttpRequest }
+interface UploadTask { id: string; name: string; size: number; loaded: number; status: 'queued' | 'uploading' | 'done' | 'error' | 'cancelled'; error?: string; conflict?: boolean; file?: File; xhr?: { abort(): void } }
 
 const KIND_ICON = { dir: Folder, file: File, link: File, other: File } as const;
 const KIND_LABEL: Record<string, string> = { dir: 'folder', file: 'file', link: 'link', other: 'other' };
@@ -832,36 +833,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     }
   };
 
-  const streamErrorMessage = async (res: Response): Promise<string> => {
-    let message = `HTTP ${res.status}`;
-    try {
-      const body = await res.json() as { error?: string | { message?: string } };
-      message = typeof body.error === 'string' ? body.error : body.error?.message || message;
-    } catch { /* not JSON */ }
-    return message;
-  };
-
-  const downloadName = (res: Response, fallback: string): string => {
-    const header = res.headers.get('Content-Disposition') ?? '';
-    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
-    if (encoded) { try { return decodeURIComponent(encoded[1]); } catch { /* use fallback */ } }
-    const plain = /filename="([^"]*)"/i.exec(header);
-    return plain?.[1] || fallback;
-  };
-
   const saveStream = async (url: string, fallback: string) => {
     try {
-      const res = await fetchWithAuth(url);
-      if (!res.ok) { setNotice(await streamErrorMessage(res)); return; }
-      const objectUrl = URL.createObjectURL(await res.blob());
-      const a = document.createElement('a');
-      a.href = objectUrl;
-      a.download = downloadName(res, fallback);
-      a.rel = 'noopener';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+      await saveStreamUrl(url, fallback, fetchWithAuth);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'The download failed');
     }
@@ -938,49 +912,30 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     return () => clearTimeout(timer);
   }, [pdfBlobUrl, pdfLoaded, pdfMode]);
 
-  const uploadUrl = (action: PublicActionLike, file: File, overwrite: boolean, conflict = ''): string => {
-    const qs = new URLSearchParams();
-    const params = paramsFor(action, null, {
-      path: joinPath(state.path, file.name, state.style), dir: state.path, name: file.name, overwrite, conflict,
-    });
-    for (const [name, value] of Object.entries(params)) {
-      if (value !== undefined && value !== null) qs.set(name, String(value));
-    }
-    // Level 36: which widget instance the upload ran from, so the post step reads its settings and the audit entry says so.
-    if (ui.widgetId) qs.set('widget_id', ui.widgetId);
-    return `/api/servers/${encodeURIComponent(serverId)}/widget-streams/${encodeURIComponent(widgetType)}/${encodeURIComponent(action.id)}?${qs.toString()}`;
-  };
+  const uploadUrl = (action: PublicActionLike, file: File, overwrite: boolean, conflict = ''): string => streamActionUrl(
+    serverId, widgetType, action.id,
+    paramsFor(action, null, { path: joinPath(state.path, file.name, state.style), dir: state.path, name: file.name, overwrite, conflict }),
+    ui.widgetId,
+  );
 
   const putFile = (task: UploadTask, overwrite: boolean, conflict = '') => {
     if (!canUse('upload')) return;
     const action = actionOf(block.upload);
     if (!action || !task.file) return;
     if (elevated && !window.confirm(`Upload ${task.name} through the service account?`)) return;
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', uploadUrl(action, task.file, overwrite, conflict));
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.upload.onprogress = e => {
-      if (e.lengthComputable) setUploads(prev => prev.map(t => t.id === task.id ? { ...t, loaded: e.loaded, status: 'uploading' } : t));
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
+    const handle = startUpload(uploadUrl(action, task.file, overwrite, conflict), task.file, {
+      onProgress: loaded => setUploads(prev => prev.map(t => t.id === task.id ? { ...t, loaded, status: 'uploading' } : t)),
+      onDone: message => {
         setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'done', loaded: task.size, xhr: undefined } : t));
-        try {
-          const body = JSON.parse(xhr.responseText) as { message?: unknown; data?: { message?: unknown } };
-          const message = typeof body.data?.message === 'string' ? body.data.message : body.message;
-          if (typeof message === 'string' && message) setNotice(message);
-        } catch { /* an empty or non-JSON success body is fine */ }
+        if (message) setNotice(message);
         void load(true);
-      } else {
-        const message = uploadFailureMessage(xhr.status, xhr.responseText, action.stream?.maxBytes);
-        const conflict = xhr.status === 409 || /exists/i.test(message);
-        setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'error', error: withServiceAccountHint(message, config.account, serviceVariantsAllowed), conflict, xhr: undefined } : t));
-      }
-    };
-    xhr.onerror = () => setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'error', error: 'The upload failed', xhr: undefined } : t));
-    xhr.onabort = () => setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'cancelled', xhr: undefined } : t));
-    setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'uploading', xhr } : t));
-    xhr.send(task.file);
+      },
+      onError: failure => setUploads(prev => prev.map(t => t.id === task.id
+        ? { ...t, status: 'error', error: withServiceAccountHint(failure.message, config.account, serviceVariantsAllowed), conflict: failure.conflict, xhr: undefined }
+        : t)),
+      onAbort: () => setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'cancelled', xhr: undefined } : t)),
+    });
+    setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'uploading', xhr: handle } : t));
   };
 
   const addFiles = (files: FileList | File[]) => {

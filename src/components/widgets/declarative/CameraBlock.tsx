@@ -5,6 +5,7 @@ import { Camera, CameraOff, RefreshCw } from 'lucide-react';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { FrameReader } from '@/lib/widgets/camera/frame-reader';
+import { fillTemplate } from '@/lib/widgets/runtime/spec';
 
 /**
  * A widget's camera (level 36): `live` shows the stream, `latest` the newest kept or recorded picture, and `history` adds
@@ -75,7 +76,61 @@ function useVisible(): boolean {
   return visible;
 }
 
-function LiveView({ src }: { src: string }) {
+/** The quarter turn and the mirrors a camera block asks for, drawn by the browser; the picture itself never changes. */
+interface Orientation { rotate: number; flipX: boolean; flipY: boolean }
+
+/** `{...}` templates and plain values, as a package may write them: the picture is only ever turned, never resized by data. */
+function orientationOf(block: { rotate?: number | string; flipX?: boolean | string; flipY?: boolean | string }, ctx?: Record<string, unknown>): Orientation {
+  const number = (value: number | string | undefined): number => {
+    const raw = typeof value === 'string' ? Number(fillTemplate(value, ctx ?? {}).trim()) : value;
+    return raw === 0 || raw === 90 || raw === 180 || raw === 270 ? raw : 0;
+  };
+  const flag = (value: boolean | string | undefined): boolean => {
+    if (typeof value === 'string') {
+      const text = fillTemplate(value, ctx ?? {}).trim().toLowerCase();
+      return text === 'true' || text === '1' || text === 'yes';
+    }
+    return value === true;
+  };
+  return { rotate: number(block.rotate), flipX: flag(block.flipX), flipY: flag(block.flipY) };
+}
+
+/**
+ * One picture with its turn and mirrors. A quarter turn swaps the box the picture is drawn in, so nothing is cropped: the
+ * wrapper takes the turned shape once the picture's own shape is known, and the picture is drawn across it and turned
+ * inside it.
+ */
+function OrientedPicture({ src, alt, orientation, className }: {
+  src: string; alt: string; orientation: Orientation; className: string;
+}) {
+  const [shape, setShape] = useState<number | null>(null);
+  const { rotate, flipX, flipY } = orientation;
+  const mirror = `${flipX ? ' scaleX(-1)' : ''}${flipY ? ' scaleY(-1)' : ''}`;
+  const quarter = rotate === 90 || rotate === 270;
+  const remember = (el: HTMLImageElement) => {
+    if (el.naturalWidth > 0 && el.naturalHeight > 0) setShape(el.naturalWidth / el.naturalHeight);
+  };
+  if (!quarter) {
+    return (
+      <img src={src} alt={alt} onLoad={e => remember(e.currentTarget)} className={className}
+        style={rotate || mirror ? { transform: `rotate(${rotate}deg)${mirror}` } : undefined} />
+    );
+  }
+  const ratio = shape ?? 4 / 3;
+  return (
+    <div className="relative w-full overflow-hidden" style={{ aspectRatio: String(1 / ratio) }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt={alt} onLoad={e => remember(e.currentTarget)} className="absolute left-1/2 top-1/2 max-w-none object-contain"
+        style={{
+          width: `calc(100% * ${1 / ratio})`,
+          height: `calc(100% * ${ratio})`,
+          transform: `translate(-50%, -50%) rotate(${rotate}deg)${mirror}`,
+        }} />
+    </div>
+  );
+}
+
+function LiveView({ src, orientation }: { src: string; orientation: Orientation }) {
   const visible = useVisible();
   const [attempt, setAttempt] = useState(0);
   const [picture, setPicture] = useState<string | null>(null);
@@ -149,8 +204,7 @@ function LiveView({ src }: { src: string }) {
     <div className="space-y-1">
       {picture && (
         <div className="relative overflow-hidden rounded border border-border bg-black">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={picture} alt="Live picture of the camera" className="max-h-[420px] w-full object-contain" />
+          <OrientedPicture src={picture} alt="Live picture of the camera" orientation={orientation} className="max-h-[420px] w-full object-contain" />
           {stale && (
             <div className="absolute inset-x-0 bottom-0 bg-black/70 px-2 py-1 text-center text-xs text-white">
               No new picture for a while: the camera may have stopped.
@@ -165,7 +219,7 @@ function LiveView({ src }: { src: string }) {
   );
 }
 
-function LatestView({ url, history }: { url: (suffix: string, extra?: Record<string, string>) => string; history: boolean }) {
+function LatestView({ url, history, orientation }: { url: (suffix: string, extra?: Record<string, string>) => string; history: boolean; orientation: Orientation }) {
   const visible = useVisible();
   const [shot, setShot] = useState<{ url: string; at: number } | null>(null);
   const [none, setNone] = useState(false);
@@ -259,8 +313,7 @@ function LatestView({ url, history }: { url: (suffix: string, extra?: Record<str
     <div className="space-y-2">
       {shownUrl ? (
         <div className="overflow-hidden rounded border border-border bg-black">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={shownUrl} alt="Newest picture of the camera" className="max-h-[420px] w-full object-contain" />
+          <OrientedPicture src={shownUrl} alt="Newest picture of the camera" orientation={orientation} className="max-h-[420px] w-full object-contain" />
         </div>
       ) : none ? (
         <div className="space-y-1">
@@ -306,12 +359,15 @@ function LatestView({ url, history }: { url: (suffix: string, extra?: Record<str
   );
 }
 
-export function CameraBlock({ block, serverId, widgetType, widgetId }: {
-  block: { mode: 'live' | 'latest'; history: boolean };
+export function CameraBlock({ block, ctx, serverId, widgetType, widgetId }: {
+  block: { mode: 'live' | 'latest'; history: boolean; rotate?: number | string; flipX?: boolean | string; flipY?: boolean | string };
+  /** The block's own context: a turn or a mirror may come from the widget's data or settings. */
+  ctx?: Record<string, unknown>;
   serverId?: string;
   widgetType?: string;
   widgetId?: string;
 }) {
+  const orientation = orientationOf(block, ctx);
   const url = useCallback(
     (suffix: string, extra: Record<string, string> = {}) => cameraUrl(serverId ?? '', widgetType ?? '', widgetId, suffix, extra),
     [serverId, widgetType, widgetId],
@@ -320,7 +376,9 @@ export function CameraBlock({ block, serverId, widgetType, widgetId }: {
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-1 text-xs font-medium text-muted-foreground"><Camera className="size-3.5" aria-hidden />{block.mode === 'live' ? 'Live' : 'Camera'}</div>
-      {block.mode === 'live' ? <LiveView src={url('/live')} /> : <LatestView url={url} history={block.history} />}
+      {block.mode === 'live'
+        ? <LiveView src={url('/live')} orientation={orientation} />
+        : <LatestView url={url} history={block.history} orientation={orientation} />}
     </div>
   );
 }

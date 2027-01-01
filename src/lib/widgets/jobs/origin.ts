@@ -32,6 +32,7 @@ export function editorFieldsOf(screen: ScreenSpec | undefined): EditorField[] {
       if (b.type === 'editor') out.push(...b.fields);
       else if (b.type === 'tabs') b.tabs.forEach(t => walk(t.blocks));
       else if (b.type === 'section') walk(b.blocks);
+      else if (b.type === 'columns') b.columns.forEach(c => walk(c.blocks));
     }
   };
   if (screen) walk(screen.blocks);
