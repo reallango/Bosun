@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "klipper",
   "name": "Klipper printer",
-  "version": "1.4.0",
-  "description": "A Klipper 3D printer through Moonraker: print state, progress, time left, layers, temperatures, filament sensors, disk space and the camera of the printer, plus control of it when the widget's own settings allow it: start, pause, resume, cancel, emergency stop, firmware restart, temperatures, and print files that can be uploaded, downloaded and deleted. No G-code is ever taken from a caller and no file byte is proxied through Bosun.",
+  "version": "1.5.0",
+  "description": "A Klipper 3D printer through Moonraker: print state, progress, time left, temperatures, filament sensors, disk space and the printer's camera. When the widget's own settings allow it, also control: start, pause, resume, cancel, emergency stop, temperatures, print files (upload, download, delete), and updates of Klipper and its add-ons after a config backup, with a rollback. No G-code is taken from a caller.",
   "author": "Bosun",
   "requires": {
     "api": 36
@@ -78,7 +78,7 @@
     {
       "id": "klipper.update",
       "label": "Restart Klipper and install its updates",
-      "description": "Restart Klipper's firmware (FIRMWARE_RESTART) after a shutdown or an error, or on an idle printer. Reserved for Klipper's own maintenance: Bosun installs no software on the printer.",
+      "description": "Restart Klipper's firmware (FIRMWARE_RESTART) after a shutdown or an error, or on an idle printer, and install the updates Moonraker's own update manager reports for Klipper and its add-ons: one component at a time, after a config backup on the printer. Nothing else is installed, and operating system packages stay with Bosun's own updates widget.",
       "group": "Klipper",
       "defaultLevel": "admin",
       "risk": "high",
@@ -823,6 +823,142 @@
                 "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
               }
             }
+          },
+          "updates": {
+            "as": "shell",
+            "timeoutSec": 25,
+            "files": {
+              "linux": "scripts/updates.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-update.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "maxLength": 280,
+                "default": "http://127.0.0.1:7125",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125."
+              }
+            }
+          },
+          "check_updates": {
+            "as": "shell",
+            "timeoutSec": 120,
+            "files": {
+              "linux": "scripts/check_updates.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh",
+                "scripts/lib/moonraker-update.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "maxLength": 280,
+                "default": "",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses."
+              },
+              "control": {
+                "type": "string",
+                "pattern": "^[a-z]{0,12}$",
+                "maxLength": 12,
+                "default": "",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses."
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79})?$",
+                "maxLength": 80,
+                "default": "",
+                "description": "One component as the printer's update manager lists it, or empty to check every component. Anything it does not report is refused, and so is system."
+              }
+            }
+          },
+          "update_component": {
+            "as": "shell",
+            "timeoutSec": 1800,
+            "files": {
+              "linux": "scripts/update_component.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh",
+                "scripts/lib/moonraker-update.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "maxLength": 280,
+                "default": "",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses."
+              },
+              "control": {
+                "type": "string",
+                "pattern": "^[a-z]{0,12}$",
+                "maxLength": 12,
+                "default": "",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses."
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "maxLength": 80,
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              },
+              "accept_firmware_risk": {
+                "type": "boolean",
+                "default": false,
+                "description": "Accept that a Klipper update across a release can leave a board on firmware that no longer matches: flashing is manual. Without it that update is refused."
+              }
+            }
+          },
+          "rollback_component": {
+            "as": "shell",
+            "timeoutSec": 1800,
+            "files": {
+              "linux": "scripts/rollback_component.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh",
+                "scripts/lib/moonraker-update.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "maxLength": 280,
+                "default": "",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses."
+              },
+              "control": {
+                "type": "string",
+                "pattern": "^[a-z]{0,12}$",
+                "maxLength": 12,
+                "default": "",
+                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses."
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "maxLength": 80,
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              }
+            }
           }
         },
         "data": {
@@ -872,6 +1008,17 @@
           "history": {
             "script": "history",
             "cacheSec": 30,
+            "permission": "klipper.view",
+            "args": {
+              "moonraker_url": "config.moonraker_url"
+            },
+            "lockedArgs": [
+              "moonraker_url"
+            ]
+          },
+          "updates": {
+            "script": "updates",
+            "cacheSec": 60,
             "permission": "klipper.view",
             "args": {
               "moonraker_url": "config.moonraker_url"
@@ -2313,6 +2460,163 @@
             },
             "result": "none",
             "after": "none"
+          },
+          {
+            "id": "updates_open",
+            "label": "Updates",
+            "description": "Open the Updates page: what is out of date on the printer (Klipper, Moonraker, Mainsail, Fluidd and other add-ons), the boards' firmware, the config backups and the buttons that check, update one component and roll it back.",
+            "icon": "refresh-cw",
+            "permission": "klipper.view",
+            "kind": "screen",
+            "screen": "updates"
+          },
+          {
+            "id": "check_updates",
+            "label": "Check for updates",
+            "description": "Ask Moonraker's update manager to look for updates now, for every component or the one named. Refused while the printer prints or pauses and while Moonraker is already updating: a refresh is CPU heavy. Nothing else changes.",
+            "icon": "refresh-cw",
+            "permission": "klipper.update",
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79})?$",
+                "maxLength": 80,
+                "default": "",
+                "description": "One component as the printer's update manager lists it, or empty to check every component. Anything it does not report is refused, and so is system."
+              }
+            },
+            "variants": [
+              {
+                "script": "check_updates",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control"
+                }
+              }
+            ],
+            "job": true,
+            "disruptive": true,
+            "after": "refresh",
+            "when": {
+              "field": "config.control",
+              "equals": "control"
+            }
+          },
+          {
+            "id": "update_component",
+            "label": "Update",
+            "description": "Update exactly one component the printer's update manager reports. Refused unless the printer is idle, Moonraker is not busy, the component is valid, unmodified, free of warnings and behind; a Klipper release jump needs accept_firmware_risk. A verified config backup comes first.",
+            "icon": "download",
+            "permission": "klipper.update",
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "maxLength": 80,
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              },
+              "accept_firmware_risk": {
+                "type": "boolean",
+                "default": false,
+                "description": "Accept that a Klipper update across a release can leave a board on firmware that no longer matches: flashing is manual. Without it that update is refused."
+              }
+            },
+            "variants": [
+              {
+                "script": "update_component",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control"
+                }
+              }
+            ],
+            "confirm": {
+              "title": "Update {name}?",
+              "text": "Bosun backs the printer's config up to config/bosun-backups, updates {name} once and waits for the printer. If the update crosses a release, a board may need new firmware, and Bosun refuses that unless the firmware risk is accepted (accept_firmware_risk). A print cannot be running."
+            },
+            "job": true,
+            "disruptive": true,
+            "after": "refresh",
+            "when": {
+              "field": "canUpdate",
+              "equals": true
+            }
+          },
+          {
+            "id": "update_firmware_risk",
+            "label": "Update and accept the firmware risk",
+            "description": "Update one component with accept_firmware_risk set to true: the only way past Bosun's refusal of a Klipper update that crosses a release. A board can be left on firmware that no longer matches, and flashing it is manual.",
+            "icon": "download",
+            "permission": "klipper.update",
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "maxLength": 80,
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              }
+            },
+            "variants": [
+              {
+                "script": "update_component",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control",
+                  "accept_firmware_risk": "literal:true"
+                }
+              }
+            ],
+            "confirm": {
+              "title": "Update {name} and accept the firmware risk?",
+              "text": "A release jump can leave a board of this printer on firmware that no longer matches Klipper, and flashing a board is manual. Bosun still backs the config up and still refuses while the printer is not idle."
+            },
+            "job": true,
+            "disruptive": true,
+            "after": "refresh",
+            "when": {
+              "field": "config.control",
+              "equals": "control"
+            }
+          },
+          {
+            "id": "rollback_component",
+            "label": "Roll back",
+            "description": "Roll exactly one component back to the version Moonraker reports before it. Refused when there is no earlier version, while anything prints, and without a verified config backup. It stays possible while Klipper is in error or shutdown.",
+            "icon": "rotate-cw",
+            "permission": "klipper.update",
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "maxLength": 80,
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              }
+            },
+            "variants": [
+              {
+                "script": "rollback_component",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "control": "config.control"
+                }
+              }
+            ],
+            "confirm": {
+              "title": "Roll {name} back?",
+              "text": "The printer's files go back to the version Moonraker reports before this one, and Bosun backs the config up first. Nothing prints while this runs.",
+              "destructive": true
+            },
+            "job": true,
+            "disruptive": true,
+            "after": "refresh",
+            "when": {
+              "field": "canRollback",
+              "equals": true
+            }
           }
         ],
         "screens": {
@@ -3202,6 +3506,343 @@
                 ]
               }
             ]
+          },
+          "updates": {
+            "kind": "page",
+            "title": "Updates {config.title}",
+            "description": "What is out of date on the printer, and the version a rollback would go to.",
+            "size": "lg",
+            "load": {
+              "updates": {
+                "dataset": "updates",
+                "args": {}
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "error",
+                "text": "{datasets.updates.notice}",
+                "when": {
+                  "field": "datasets.updates.available",
+                  "equals": false
+                }
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "when": {
+                  "field": "config.control",
+                  "notEquals": "control"
+                },
+                "text": "This widget is set to \"Status only\": it shows what is out of date and refuses every update. Someone with the \"Allow or forbid control of a printer\" permission can allow control in the widget's settings."
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "{datasets.updates.idleNotice}",
+                "when": {
+                  "field": "datasets.updates.idleNotice",
+                  "exists": true
+                }
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "{datasets.updates.firmwareWarning}",
+                "when": {
+                  "field": "datasets.updates.firmwareWarning",
+                  "exists": true
+                }
+              },
+              {
+                "type": "info",
+                "items": [
+                  {
+                    "label": "Can be updated",
+                    "value": "{datasets.updates.updates}"
+                  },
+                  {
+                    "label": "Components",
+                    "value": "{datasets.updates.count}"
+                  },
+                  {
+                    "label": "Status read",
+                    "value": "{datasets.updates.readAt}",
+                    "format": "ago"
+                  },
+                  {
+                    "label": "Boards",
+                    "value": "{datasets.updates.mcuLabel}",
+                    "format": "text",
+                    "when": {
+                      "field": "datasets.updates.mcuLabel",
+                      "exists": true
+                    }
+                  },
+                  {
+                    "label": "Moonraker API",
+                    "value": "{datasets.updates.apiVersion}",
+                    "format": "text",
+                    "when": {
+                      "field": "datasets.updates.apiVersion",
+                      "exists": true
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "{datasets.updates.systemPackageCount} operating system packages are pending. {datasets.updates.systemHint}",
+                "when": {
+                  "field": "datasets.updates.systemPackageCount",
+                  "exists": true
+                }
+              },
+              {
+                "type": "buttons",
+                "actions": [
+                  "check_updates"
+                ],
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
+                "type": "view",
+                "path": "datasets.updates.components",
+                "view": {
+                  "type": "table",
+                  "empty": "This printer's update manager reports no component.",
+                  "columns": [
+                    {
+                      "title": "Name",
+                      "value": "{name}",
+                      "format": "text",
+                      "sort": "name"
+                    },
+                    {
+                      "title": "Installed",
+                      "value": "{installed}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Available",
+                      "value": "{available}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Behind",
+                      "value": "{behind}",
+                      "format": "text",
+                      "sort": "behind",
+                      "hideBelow": "sm"
+                    },
+                    {
+                      "title": "State",
+                      "value": "{stateLabel}",
+                      "format": "badge",
+                      "sort": "state",
+                      "tones": {
+                        "Up to date": "success",
+                        "Update available": "warning",
+                        "Installed differs from running": "danger"
+                      }
+                    },
+                    {
+                      "title": "Firmware",
+                      "value": "{firmwareLabel}",
+                      "format": "badge",
+                      "tones": {
+                        "new firmware may be needed": "warning"
+                      },
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Roll back to",
+                      "value": "{rollbackVersion}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Note",
+                      "value": "{note}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    }
+                  ],
+                  "defaultSort": {
+                    "column": "Name",
+                    "dir": "asc"
+                  },
+                  "rowActions": [
+                    "update_component",
+                    "rollback_component"
+                  ]
+                },
+                "when": {
+                  "field": "config.control",
+                  "equals": "control"
+                }
+              },
+              {
+                "type": "view",
+                "path": "datasets.updates.components",
+                "view": {
+                  "type": "table",
+                  "empty": "This printer's update manager reports no component.",
+                  "columns": [
+                    {
+                      "title": "Name",
+                      "value": "{name}",
+                      "format": "text",
+                      "sort": "name"
+                    },
+                    {
+                      "title": "Installed",
+                      "value": "{installed}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Available",
+                      "value": "{available}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Behind",
+                      "value": "{behind}",
+                      "format": "text",
+                      "sort": "behind",
+                      "hideBelow": "sm"
+                    },
+                    {
+                      "title": "State",
+                      "value": "{stateLabel}",
+                      "format": "badge",
+                      "sort": "state",
+                      "tones": {
+                        "Up to date": "success",
+                        "Update available": "warning",
+                        "Installed differs from running": "danger"
+                      }
+                    },
+                    {
+                      "title": "Firmware",
+                      "value": "{firmwareLabel}",
+                      "format": "badge",
+                      "tones": {
+                        "new firmware may be needed": "warning"
+                      },
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Roll back to",
+                      "value": "{rollbackVersion}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Note",
+                      "value": "{note}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    }
+                  ],
+                  "defaultSort": {
+                    "column": "Name",
+                    "dir": "asc"
+                  }
+                },
+                "when": {
+                  "field": "config.control",
+                  "notEquals": "control"
+                }
+              },
+              {
+                "type": "editor",
+                "when": {
+                  "all": [
+                    {
+                      "field": "config.control",
+                      "equals": "control"
+                    },
+                    {
+                      "field": "datasets.updates.firmwareWarning",
+                      "exists": true
+                    }
+                  ]
+                },
+                "fields": [
+                  {
+                    "name": "heading",
+                    "label": "Update with the firmware risk accepted",
+                    "input": "heading"
+                  },
+                  {
+                    "name": "name",
+                    "label": "Component",
+                    "input": "text",
+                    "required": true,
+                    "placeholder": "klipper",
+                    "help": "Exactly one component the table above lists. A Klipper update that crosses a release is refused otherwise: a board may then need new firmware, and flashing it is manual."
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "update_firmware_risk",
+                    "label": "Update and accept the firmware risk",
+                    "style": "danger",
+                    "params": {
+                      "name": "values.name"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "view",
+                "path": "datasets.updates.backups",
+                "view": {
+                  "type": "table",
+                  "empty": "Bosun has not backed this printer's config up yet.",
+                  "columns": [
+                    {
+                      "title": "Backup",
+                      "value": "{name}",
+                      "format": "text",
+                      "sort": "name"
+                    },
+                    {
+                      "title": "Size",
+                      "value": "{sizeBytes}",
+                      "format": "bytes",
+                      "sort": "sizeBytes"
+                    },
+                    {
+                      "title": "Written",
+                      "value": "{modified}",
+                      "format": "ago",
+                      "sort": "modifiedMs",
+                      "hideBelow": "sm"
+                    }
+                  ],
+                  "defaultSort": {
+                    "column": "Written",
+                    "dir": "desc"
+                  }
+                }
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "{datasets.updates.backupHint}",
+                "when": {
+                  "field": "datasets.updates.available",
+                  "equals": true
+                }
+              }
+            ]
           }
         },
         "menu": [
@@ -3217,6 +3858,13 @@
             "label": "Control and history",
             "icon": "settings",
             "screen": "control",
+            "permission": "klipper.view"
+          },
+          {
+            "id": "updates",
+            "label": "Updates",
+            "icon": "refresh-cw",
+            "screen": "updates",
             "permission": "klipper.view"
           }
         ],

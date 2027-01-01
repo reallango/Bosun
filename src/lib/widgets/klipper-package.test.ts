@@ -866,7 +866,7 @@ describe('the Klipper package', () => {
     if (!manifest.ok) return;
     expect(manifest.value.id).toBe('klipper');
     expect(manifest.value.name).toBe('Klipper printer');
-    expect(manifest.value.version).toBe('1.4.0');
+    expect(manifest.value.version).toBe('1.5.0');
     expect(manifest.value.requires?.api).toBe(36);
     expect(manifest.value.requires?.api).toBeLessThanOrEqual(WIDGET_API_LEVEL);
     // 36 is the level of the camera (`spec.camera`, the `camera` block), of the `columns` and `upload` blocks and of
@@ -902,11 +902,13 @@ describe('the Klipper package', () => {
     const scripts = validateScriptFiles(manifest.value, files.value);
     expect(scripts.ok, scripts.ok ? '' : scripts.error).toBe(true);
     expect(Object.keys(files.value).sort()).toEqual([
-      'README.md', 'scripts/camera_frames.sh', 'scripts/command.sh', 'scripts/delete_file.sh',
-      'scripts/download_file.sh', 'scripts/files.sh', 'scripts/guard.sh', 'scripts/history.sh',
-      'scripts/lib/moonraker-camera.sh', 'scripts/lib/moonraker-control.sh', 'scripts/lib/moonraker-files.sh',
-      'scripts/lib/moonraker.sh', 'scripts/preheat.sh', 'scripts/start.sh', 'scripts/status.sh', 'scripts/summary.sh',
-      'scripts/temperature.sh', 'scripts/thumbnail.sh', 'scripts/upload_file.sh',
+      'README.md', 'scripts/camera_frames.sh', 'scripts/check_updates.sh', 'scripts/command.sh',
+      'scripts/delete_file.sh', 'scripts/download_file.sh', 'scripts/files.sh', 'scripts/guard.sh',
+      'scripts/history.sh', 'scripts/lib/moonraker-camera.sh', 'scripts/lib/moonraker-control.sh',
+      'scripts/lib/moonraker-files.sh', 'scripts/lib/moonraker-update.sh', 'scripts/lib/moonraker.sh',
+      'scripts/preheat.sh', 'scripts/rollback_component.sh', 'scripts/start.sh', 'scripts/status.sh',
+      'scripts/summary.sh', 'scripts/temperature.sh', 'scripts/thumbnail.sh', 'scripts/update_component.sh',
+      'scripts/updates.sh', 'scripts/upload_file.sh',
     ]);
   });
 
@@ -955,11 +957,15 @@ describe('the Klipper package', () => {
   it('gives every action exactly the permission of what it does', () => {
     const actions = (widget.spec.actions ?? []) as { id: string; permission?: string; kind?: string }[];
     const expected: Record<string, string> = {
-      files_open: 'klipper.view', control_open: 'klipper.view', start: 'klipper.start', pause: 'klipper.pause',
+      files_open: 'klipper.view', control_open: 'klipper.view', updates_open: 'klipper.view',
+      start: 'klipper.start', pause: 'klipper.pause',
       resume: 'klipper.pause', cancel: 'klipper.cancel', emergency_stop: 'klipper.estop',
       firmware_restart: 'klipper.update', set_temperature: 'klipper.temperature', preheat: 'klipper.temperature',
       heaters_off: 'klipper.temperature', delete_file: 'klipper.files', upload_file: 'klipper.files',
       download_file: 'klipper.view', thumbnail: 'klipper.view',
+      check_updates: 'klipper.update',
+      update_component: 'klipper.update', update_firmware_risk: 'klipper.update',
+      rollback_component: 'klipper.update',
     };
     expect(actions.map(a => a.id).sort()).toEqual(Object.keys(expected).sort());
     for (const action of actions) expect(action.permission, action.id).toBe(expected[action.id]);
@@ -976,8 +982,9 @@ describe('the Klipper package', () => {
   it('runs every script as the shell account, with a Linux script only', () => {
     const scripts = widget.spec.scripts as Record<string, { as?: string; files?: Record<string, string>; params?: Obj }>;
     expect(Object.keys(scripts).sort()).toEqual([
-      'camera_frames', 'command', 'delete_file', 'download_file', 'files', 'guard', 'history', 'preheat', 'start',
-      'status', 'summary', 'temperature', 'thumbnail', 'upload_file',
+      'camera_frames', 'check_updates', 'command', 'delete_file', 'download_file', 'files', 'guard', 'history',
+      'preheat', 'rollback_component', 'start', 'status', 'summary', 'temperature', 'thumbnail', 'update_component',
+      'updates', 'upload_file',
     ]);
     for (const [id, script] of Object.entries(scripts)) {
       expect(script.as, id).toBe('shell');
@@ -986,13 +993,18 @@ describe('the Klipper package', () => {
     }
     expect(widget.spec.data.as).toBe('shell');
     // Every script that can change the printer includes the control program after the shared core, and the read-only
-    // ones include the core alone or the fragment of what they read (the camera, the files).
-    const writes = ['command', 'delete_file', 'preheat', 'start', 'temperature'];
+    // ones include the core alone or the fragment of what they read (the camera, the files). The update scripts add
+    // their own fragment: the dataset reads with it, the three actions also gate on the control setting and write with it.
+    const writes = ['command', 'delete_file', 'preheat', 'start', 'temperature', 'check_updates', 'update_component',
+      'rollback_component'];
+    const updaters = ['updates', 'check_updates', 'update_component', 'rollback_component'];
     const camera = ['camera_frames', 'summary'];
     const files = ['download_file', 'thumbnail', 'upload_file'];
     for (const [id, script] of Object.entries(scripts)) {
-      const include = ((script as unknown as { include: Record<string, string[]> }).include).linux;
+      const full = ((script as unknown as { include: Record<string, string[]> }).include).linux;
+      const include = updaters.includes(id) ? full.slice(0, -1) : full;
       expect(include[0], id).toBe('scripts/lib/moonraker.sh');
+      if (updaters.includes(id)) expect(full[full.length - 1], id).toBe('scripts/lib/moonraker-update.sh');
       if (writes.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-control.sh']);
       else if (camera.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-camera.sh']);
       else if (files.includes(id)) expect(include, id).toEqual(['scripts/lib/moonraker.sh', 'scripts/lib/moonraker-files.sh']);
@@ -2117,7 +2129,7 @@ describe('the Klipper controls on the screens', () => {
     const files = spec.screens.files;
     expect(files.kind).toBe('page');
     expect(files.load).toEqual({ files: { dataset: 'files', args: {} } });
-    expect(spec.menu.map(entry => entry.id)).toEqual(['files', 'control']);
+    expect(spec.menu.map(entry => entry.id)).toEqual(['files', 'control', 'updates']);
     const views = files.blocks.filter(block => block.type === 'view') as Extract<Block, { type: 'view' }>[];
     // Two tables, one with the row buttons and one without: a row action is tested against its row alone, so a setting
     // cannot take a single button away (see the test below). Everything else about them is the same.
