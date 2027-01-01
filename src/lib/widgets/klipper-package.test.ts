@@ -15,6 +15,7 @@ import { sizeInPixels, toGridSize } from '@/lib/widgets/min-sizes';
 import { tileMinWidth } from './runtime/arrangement';
 import { extractMetrics } from './runtime/data';
 import { resolveScriptArgs } from './runtime/script-action';
+import { actionApplies } from './runtime/layout';
 import { WIDGET_API_LEVEL } from './api-level';
 import { supportsPlatform } from '@/components/widgets/registry-loader';
 import type { WidgetDefinition } from '@/types/widget';
@@ -1846,6 +1847,198 @@ describe('the Klipper scripts are read-only', () => {
     expect(text).toContain('MAX_ANSWER_BYTES = 1024 * 1024');
     expect(text).toContain('REQUEST_TIMEOUT = 4.0');
     expect(text).toContain('TOTAL_BUDGET = 10.0');
+  });
+});
+
+describe('the Klipper controls on the screens', () => {
+  const manifest = validateManifest(raw);
+  if (!manifest.ok) throw new Error(manifest.error);
+  const widget = manifest.value.widgets[0];
+  const spec = raw.widgets[0].spec as {
+    actions: { id: string; label: string; permission?: string; when?: unknown; params?: Record<string, unknown>;
+      confirm?: { text: string; destructive?: boolean } }[];
+    view: { blocks: Block[] };
+    screens: Record<string, { kind: string; load: Record<string, unknown>; blocks: Block[] }>;
+    menu: { id: string; screen: string; label: string }[];
+  };
+  const actions = new Map(spec.actions.map(a => [a.id, a]));
+  /** The action as the browser sees it: the parameters' defaults go with it, and the variants keep their conditions. */
+  const publicAction = (id: string) => {
+    const a = actions.get(id)!;
+    return { id: a.id, label: a.label, permission: a.permission, when: a.when, params: a.params as never,
+      variants: undefined } as Parameters<typeof actionApplies>[0];
+  };
+
+  /** What a person may run, given the permissions granted to them (the emergency stop comes with four of them). */
+  const granted = (...permissions: string[]) => {
+    const set = new Set(permissions);
+    if (['klipper.start', 'klipper.pause', 'klipper.cancel', 'klipper.temperature'].some(p => set.has(p))) {
+      set.add('klipper.estop');
+    }
+    return set;
+  };
+
+  /** The buttons one person sees on the Print look at one size: what the framework would draw, from the real rules. */
+  const buttonsAt = (size: { w: number; h: number }, data: Reading, control: string, permissions: Set<string>) => {
+    const px = sizeInPixels(toGridSize(size));
+    const body = { w: px.w - 24, h: px.h - 36 - 24 };
+    const ctx = { data, config: { look: 'print', control } };
+    const block = spec.view.blocks.find(b => b.type === 'buttons' && (!b.when || evalCond(b.when, ctx))) as
+      Extract<Block, { type: 'buttons' }> | undefined;
+    if (!block) return [];
+    if (!fitsBox(block, sizeClassFor(body.w), heightClassFor(body.h))) return [];
+    return block.actions
+      .map(id => publicAction(id))
+      .filter(action => permissions.has(String(action.permission)) && actionApplies(action, ctx))
+      .map(action => action.id);
+  };
+
+  const printing = (): Reading => ({
+    available: true, notice: '', state: 'printing', stateLabel: 'Printing', tone: 'success', klipperState: 'ready',
+    message: '', filename: 'benchy.gcode', progressPct: 42, elapsedSec: 600, remainingSec: 3000, remainingLabel: '50 min',
+    layer: 12, layers: 120, nozzle: { name: 'extruder', label: 'Nozzle', temp: 210.4, target: 210, targetLabel: '210 °C' },
+    bed: { name: 'bed', label: 'Bed', temp: 60.2, target: 60, targetLabel: '60 °C' },
+    heaters: [], sensors: [], filament: [], fanPct: 75, diskFreeBytes: 59e9, diskUsedPct: 41,
+    flags: { printing: 1, paused: 0, failed: 0, ready: 1, filamentOut: 0 },
+  });
+  const paused = (): Reading => ({ ...printing(), state: 'paused', stateLabel: 'Paused',
+    flags: { printing: 0, paused: 1, failed: 0, ready: 1, filamentOut: 0 } });
+  const idle = (): Reading => ({ available: true, notice: '', state: 'standby', stateLabel: 'Idle', tone: '',
+    klipperState: 'ready', message: '', heaters: [], sensors: [], filament: [],
+    flags: { printing: 0, paused: 0, failed: 0, ready: 1, filamentOut: 0 } });
+
+  it('offers pause, cancel and the files on a printing printer, and only what fits', () => {
+    const everything = granted('klipper.view', 'klipper.start', 'klipper.pause', 'klipper.cancel');
+    // The default size shows the row; the smallest look hides it, and the menu stays.
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', everything)).toEqual(['pause', 'cancel']);
+    expect(buttonsAt({ w: 4, h: 3 }, printing(), 'control', everything)).toEqual([]);
+    expect(buttonsAt({ w: 6, h: 5 }, paused(), 'control', everything)).toEqual(['resume', 'cancel']);
+    // An idle printer starts a file from the same row.
+    expect(buttonsAt({ w: 6, h: 5 }, idle(), 'control', everything)).toEqual(['files_open']);
+    // "Status only" hides every button of the row, whatever the state.
+    for (const data of [printing(), paused(), idle()]) {
+      expect(buttonsAt({ w: 6, h: 5 }, data, 'status', everything)).toEqual([]);
+      expect(buttonsAt({ w: 6, h: 5 }, data, '', everything)).toEqual([]);
+    }
+    // A person without the permission of an action does not see its button.
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', granted('klipper.view'))).toEqual([]);
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', granted('klipper.view', 'klipper.pause')))
+      .toEqual(['pause']);
+    // Browsing the files needs the viewer permission alone: the screen can print and delete nothing without its own.
+    expect(buttonsAt({ w: 6, h: 5 }, idle(), 'control', granted('klipper.view'))).toEqual(['files_open']);
+  });
+
+  it('never relies on hiding a button: the server refuses the same actions without it', () => {
+    // `when` and the permission of an action only decide what the browser draws: `actionApplies` is the whole rule,
+    // and the package's scripts check the setting and the printer's state again, on the server (see the control tests).
+    expect(actions.get('pause')!.when).toEqual({ all: [{ field: 'config.control', equals: 'control' },
+      { field: 'data.state', equals: 'printing' }] });
+    for (const id of ['start', 'pause', 'resume', 'cancel', 'emergency_stop', 'set_temperature', 'preheat',
+      'heaters_off', 'firmware_restart', 'delete_file']) {
+      const a = actions.get(id)!;
+      expect(JSON.stringify(a.when), id).toContain('config.control');
+    }
+  });
+
+  it('keeps the emergency stop reachable, apart, and always allowed while control is on', () => {
+    const estop = actions.get('emergency_stop')!;
+    expect(estop.confirm).toMatchObject({ destructive: true });
+    expect(estop.confirm!.text).toMatch(/needs a firmware restart/);
+    // It is drawn on every state a printer can be in, and only the control setting takes it away.
+    for (const data of [printing(), paused(), idle()]) {
+      for (const control of ['control', 'status']) {
+        const applies = actionApplies(publicAction('emergency_stop'), { data, config: { look: 'print', control } });
+        expect(applies, `${data.state}/${control}`).toBe(control === 'control');
+      }
+    }
+    // On the Control page it sits in a section of its own, before the history, with a warning and its one button.
+    const control = spec.screens.control;
+    const index = control.blocks.findIndex(block => block.type === 'section');
+    expect(index).toBeGreaterThan(0);
+    const section = control.blocks[index] as Extract<Block, { type: 'section' }>;
+    expect(section.title).toBe('Emergency stop');
+    expect(section.blocks.map(block => block.type)).toEqual(['notice', 'buttons']);
+    const button = (section.blocks[1] as Extract<Block, { type: 'buttons' }>).actions;
+    expect(button).toEqual(['emergency_stop']);
+    expect(control.blocks.findIndex(block => block.type === 'view'
+      && String((block as { path?: string }).path).includes('history'))).toBeGreaterThan(index);
+    // The menu opens that page, so the stop is one tap from the menu.
+    expect(spec.menu.map(entry => entry.screen)).toContain('control');
+  });
+
+  it('confirms every destructive action in the plainest words it has', () => {
+    expect(actions.get('cancel')!.confirm).toMatchObject({ destructive: true });
+    expect(actions.get('cancel')!.confirm!.text).toMatch(/cannot be resumed/);
+    expect(actions.get('start')!.confirm!.text).toMatch(/bed is clear and the right filament is loaded/);
+    for (const id of ['pause', 'resume', 'emergency_stop', 'firmware_restart', 'delete_file']) {
+      expect(actions.get(id)!.confirm, id).toBeDefined();
+    }
+    expect(actions.get('firmware_restart')).toMatchObject({ disruptive: true });
+  });
+
+  it('opens the Files page from the menu and from the idle printer, with the table an agent can read', () => {
+    const files = spec.screens.files;
+    expect(files.kind).toBe('page');
+    expect(files.load).toEqual({ files: { dataset: 'files', args: {} } });
+    expect(spec.menu.map(entry => entry.id)).toEqual(['files', 'control']);
+    const view = files.blocks.find(block => block.type === 'view') as Extract<Block, { type: 'view' }>;
+    expect(view.path).toBe('datasets.files.files');
+    const table = view.view as { type: string; columns: { title: string }[]; rowActions?: string[]; bulk?: string[];
+      filter?: unknown; defaultSort?: unknown };
+    expect(table.type).toBe('table');
+    expect(table.columns.map(column => column.title)).toEqual([
+      'Name', 'Size', 'Changed', 'Print time', 'Filament', 'Slicer', 'Layer', 'Last printed',
+    ]);
+    expect(table.rowActions).toEqual(['start', 'delete_file']);
+    expect(table.bulk).toEqual(['delete_file']);
+    expect(table.filter).toBeDefined();
+    expect(table.defaultSort).toBeDefined();
+    // The free space is at the top, and it is the printer's own number.
+    const info = files.blocks.find(block => block.type === 'info') as Extract<Block, { type: 'info' }>;
+    expect(info.path).toBe('datasets.files');
+    expect(info.items!.map(item => item.label)).toEqual(['Files', 'Free on the G-code disk', 'Disk used']);
+    // No upload and no download action: the package cannot reach the printer during a file transfer (see the README).
+    expect(spec.actions.some(action => (action as { kind?: string }).kind === 'upload'
+      || (action as { kind?: string }).kind === 'download')).toBe(false);
+    expect(table.rowActions).not.toContain('download_file');
+    const text = JSON.stringify(files);
+    expect(text).toContain('a download or an upload action needs the printer');
+  });
+
+  it('shows the Control page: state, temperatures with their controls, the print buttons and the history', () => {
+    const control = spec.screens.control;
+    expect(control.kind).toBe('page');
+    expect(Object.keys(control.load).sort()).toEqual(['history', 'summary']);
+    const types = control.blocks.map(block => block.type);
+    expect(types).toContain('stat');
+    expect(types).toContain('editor');
+    expect(types.indexOf('section')).toBeGreaterThan(types.indexOf('editor'));
+    // The temperature controls are editors that submit the temperature action with the heater they hold.
+    const editors = control.blocks.filter(block => block.type === 'editor') as Extract<Block, { type: 'editor' }>[];
+    expect(editors.length).toBe(2);
+    expect(editors[0].submits.map(submit => submit.action)).toEqual(['set_temperature']);
+    expect(editors[1].submits.map(submit => submit.action)).toEqual(['preheat', 'heaters_off']);
+    const history = control.blocks.find(block => block.type === 'view') as Extract<Block, { type: 'view' }>;
+    expect(history.path).toBe('datasets.summary.heaters');
+    const jobs = control.blocks.filter(block => block.type === 'view')
+      .map(block => (block as { path?: string }).path).filter(p => p === 'datasets.history.jobs');
+    expect(jobs).toHaveLength(1);
+    // The "Status only" notice is on the page, so nobody wonders why nothing can be pressed.
+    const notices = control.blocks.filter(block => block.type === 'notice') as Extract<Block, { type: 'notice' }>[];
+    expect(notices.some(notice => JSON.stringify(notice).includes('Status only'))).toBe(true);
+  });
+
+  it('keeps every control off the Print look, which stays a read-only tile row with its buttons', () => {
+    const printLook = spec.view.blocks.filter(block => {
+      const when = (block as { when?: { all?: unknown }; field?: string; equals?: unknown }).when;
+      return JSON.stringify(when ?? {}).includes('"print"') || !when;
+    });
+    const kinds = new Set(printLook.map(block => block.type));
+    // Only notices, tiles, the bottom line and the one row of buttons: nothing that sets a temperature or a file.
+    expect([...kinds].sort()).toEqual(['buttons', 'info', 'notice', 'stat']);
+    const buttons = printLook.find(block => block.type === 'buttons') as Extract<Block, { type: 'buttons' }>;
+    expect(buttons.actions).toEqual(['pause', 'resume', 'cancel', 'files_open']);
+    expect(buttons.hideBelowHeight).toBe('md');
   });
 });
 

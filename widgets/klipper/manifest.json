@@ -1478,8 +1478,20 @@
             "result": "toast",
             "after": "refresh",
             "when": {
-              "field": "printable",
-              "equals": true
+              "all": [
+                {
+                  "field": "config.control",
+                  "equals": "control"
+                },
+                {
+                  "field": "data.state",
+                  "in": [
+                    "standby",
+                    "complete",
+                    "cancelled"
+                  ]
+                }
+              ]
             }
           },
           {
@@ -1512,6 +1524,10 @@
                   "equals": "printing"
                 }
               ]
+            },
+            "confirm": {
+              "title": "Pause {data.filename}?",
+              "text": "The nozzles stay hot and the print can be resumed from here."
             }
           },
           {
@@ -1544,6 +1560,10 @@
                   "equals": "paused"
                 }
               ]
+            },
+            "confirm": {
+              "title": "Resume {data.filename}?",
+              "text": "Check that the print bed is clear and nothing is in the way first."
             }
           },
           {
@@ -1827,7 +1847,11 @@
               "destructive": true
             },
             "result": "toast",
-            "after": "refresh"
+            "after": "refresh",
+            "when": {
+              "field": "config.control",
+              "equals": "control"
+            }
           }
         ],
         "screens": {
@@ -1967,7 +1991,7 @@
               },
               {
                 "type": "text",
-                "text": "Uploading and downloading go through the printer's own web interface (Mainsail or Fluidd): a package cannot read this widget's address during a file upload, so Bosun never proxies a print file. Deleting a file here removes it from the printer's disk."
+                "text": "Bosun moves no print file: a download or an upload action needs the printer's address before the first byte, and a package cannot read a widget setting during a file transfer, so neither is offered here. Upload and download from the printer's own web interface (Mainsail or Fluidd); deleting a file here removes it from the printer's disk."
               }
             ]
           },
