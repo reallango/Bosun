@@ -29,9 +29,6 @@ CONTROL_NOTICES = {
     "no_widget": (
         "This action needs the settings of a Klipper widget, so Bosun knows which printer to command. Run it from a "
         "Klipper widget on a dashboard (or name its widget id), never without one."),
-    "status_only": (
-        "This Klipper widget is set to \"Status only\", so Bosun does not command this printer. Someone with the "
-        "\"Allow or forbid control of a printer\" permission can change that in the widget's settings."),
     "not_ready": (
         "Klipper is not ready on this printer (state: %s), so nothing was sent."),
     "disconnected": (
@@ -143,22 +140,16 @@ def no(params, name):
 
 
 def gate():
-    """The widget's `control` setting, decided on the server: the address, whether this widget may command its printer,
-    and the plain sentence to print when it may not. A missing widget, an unreadable setting or anything other than
-    "control" is refused: this fails closed."""
+    """The printer this widget is set to, decided on the server: its address, or the plain sentence to print when there
+    is none. Who may act is Bosun's own permission check, made before this script runs."""
     params = {key[len("BOSUN_PARAM_"):]: value for key, value in os.environ.items()
               if key.startswith("BOSUN_PARAM_")}
     url = (params.get("moonraker_url") or "").strip()
-    # Exact, without trimming: anything but the one value the setting may hold refuses, so a hand-written or mangled
-    # setting can never be read as permission.
-    control = params.get("control") or ""
     if not url:
-        return params, "", "", CONTROL_NOTICES["no_widget"]
+        return params, "", CONTROL_NOTICES["no_widget"]
     if not URL_RE.match(url):
-        return params, "", "", NOTICE_BAD_URL
-    if control != "control":
-        return params, "", "", CONTROL_NOTICES["status_only"]
-    return params, url, control, ""
+        return params, "", NOTICE_BAD_URL
+    return params, url, ""
 
 
 def read_printer(opener, url, deadline, want_config=False):
@@ -790,9 +781,8 @@ HANDLERS = {
 
 
 def act(mode):
-    """Run one action: the widget's settings decide the printer and whether this widget may command it, so nothing here
-    ever reads an address from anything else."""
-    params, url, _control, refusal = gate()
+    """Run one action: the widget's settings decide the printer, so nothing here ever reads an address from anything else."""
+    params, url, refusal = gate()
     if refusal:
         emit(answer(refusal, ok=False))
         return 1
@@ -826,8 +816,8 @@ if __name__ == "__main__":
 BOSUN_MOONRAKER_CONTROL_PY
 }
 
-# Run one action: $1 is the action ("start", "command", "temperature", "preheat" or "delete_file"). The address, the
-# widget's control setting and the action's own parameters arrive in BOSUN_PARAM_*, which the runtime fills on the
+# Run one action: $1 is the action ("start", "command", "temperature", "preheat" or "delete_file"). The address and
+# the action's own parameters arrive in BOSUN_PARAM_*, which the runtime fills on the
 # server, so no caller ever names the printer and no caller text reaches G-code.
 moonraker_act() {
   { moonraker_core_py; moonraker_control_py; } | python3 - "act" "$1"

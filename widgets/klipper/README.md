@@ -6,14 +6,14 @@ and the filament sensors, and it lists the print files and the last twenty print
 machine and for one on another machine.
 
 It also **controls** the printer — start, pause, resume, cancel, an emergency stop, a firmware restart, temperatures and
-preheating, deleting a print file — but only once someone with the `klipper.admin` permission sets the widget to
-"Allow control". Out of the box it reads and cannot change anything (see [Status only](#status-only-the-server-says-no)).
+preheating, uploading and deleting print files — for the people and agents who hold the permission for it on that server.
+A viewer sees the printer and cannot change anything (see [Who may do what](#who-may-do-what)).
 
 ```jsonc
 "requires": { "api": 35 }
 ```
 
-## Read-only by default, control only when it is allowed
+## Reading and acting are two programs
 
 The package has two halves, and they are two programs:
 
@@ -23,8 +23,7 @@ The package has two halves, and they are two programs:
   (`start`, `command`, `temperature`, `preheat`, `delete_file`). It reads the printer first, refuses when the state does
   not fit, sends one fixed Moonraker request, and then polls until the printer reports the new state.
 
-Every action is off until someone with the permission turns it on for the widget: the setting `control` is `status`
-("Status only", the default) and only the exact value `control` allows anything.
+Who may act is decided by Bosun's permissions alone, per server: there is no switch in the widget's settings.
 
 - **No free G-code, ever.** There is no `printer/gcode/script` call built from caller text. The only G-code line the
   package ever sends is `SET_HEATER_TEMPERATURE HEATER=<a heater this printer lists> TARGET=<a number>` and the script
@@ -44,9 +43,8 @@ Every action is off until someone with the permission turns it on for the widget
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| `moonraker_url` | `http://127.0.0.1:7125` | **Needs `klipper.admin`** (`requires_permission`): pointing a widget at another printer is the same decision as allowing control of it. The printer's Moonraker address. The pattern is strict: `http` or `https`, a host name or an IPv4 address, an optional port, and **nothing else** — no path, no trailing slash, no user or password. `http://192.168.1.50:7125` is a printer on another machine. |
+| `moonraker_url` | `http://127.0.0.1:7125` | **Needs `klipper.admin`** (`requires_permission`): it decides which printer everybody's buttons command. The printer's Moonraker address. The pattern is strict: `http` or `https`, a host name or an IPv4 address, an optional port, and **nothing else** — no path, no trailing slash, no user or password. `http://192.168.1.50:7125` is a printer on another machine. |
 | `title` | empty | An optional name for this printer, shown in the widget and used as the label of its busy check ("Voron 2.4 is busy: …"). Without it the check is called "Klipper printer". |
-| `control` | `status` | **`status` = "Status only"** (the default) or **`control` = "Allow control"**. Nothing changes the printer unless this is exactly `control`; see [Status only](#status-only-the-server-says-no). Changing it needs the `klipper.admin` permission (`requires_permission` on the setting, so Bosun asks before it saves). |
 | `pla_nozzle`, `pla_bed` | 200, 60 | The PLA preset of `preheat` (°C). **Needs `klipper.admin`**: a preset decides how hot `preheat` takes a printer, so a viewer must not edit it. |
 | `petg_nozzle`, `petg_bed` | 235, 80 | The PETG preset (`klipper.admin`). |
 | `abs_nozzle`, `abs_bed` | 245, 100 | The ABS preset (`klipper.admin`). |
@@ -62,7 +60,7 @@ plainly instead of showing an empty tile.
 ## Actions
 
 Every action is a permission, a label, a description an agent can read over MCP, a confirmation, and a script that
-checks the printer immediately before it acts. **Every one of them is refused while `control` is not `control`.**
+checks the printer immediately before it acts.
 
 | Action | Permission (default: admin) | It sends | It refuses when |
 | --- | --- | --- | --- |
@@ -76,7 +74,11 @@ checks the printer immediately before it acts. **Every one of them is refused wh
 | `preheat` (`preset`) | `klipper.temperature` | two of those lines: the first nozzle and the bed | the preset is not PLA, PETG, ABS or TPU; the widget's own preset is not a number; a target is above `max_temp`; the print is heating up |
 | `heaters_off` | `klipper.temperature` | one line per heater, `TARGET=0` | a print is running or paused: a cold nozzle ends it |
 | `delete_file` (`file`) | `klipper.files` | `DELETE /server/files/gcodes/<the file>` | the name is not exactly one the printer lists; it is the file that is printing or paused |
-| `files_open`, `control_open` | `klipper.view` | nothing (they open a page) | — |
+| `check_updates` (`name`, optional) | `klipper.update` | `POST /machine/update/refresh` with `{"name"}` for one component, `{}` for all | the printer prints or pauses; Moonraker is already updating; the name is not one Moonraker reports (`system` included). Not a print and not an update, so a 503 is quoted |
+| `update_component` (`name`, `accept_firmware_risk`) | `klipper.update` | one `POST /machine/update/upgrade` with `{"name"}` | the printer is not idle with the heaters off; Moonraker is busy; the component is invalid, dirty, corrupt, has warnings or is not behind; Klipper would cross a release and the risk was not accepted; less than 500 MB is free; the config backup is not verified |
+| `update_firmware_risk` (`name`) | `klipper.update` | the same call with `accept_firmware_risk` true | everything above except the release jump: this is the only way past it |
+| `rollback_component` (`name`) | `klipper.update` | one `POST /machine/update/rollback` with `{"name"}` | Moonraker reports no earlier version, or the earlier one is the installed one; a print or a pause runs; a heater is on; Moonraker is busy; less than 500 MB is free; the backup is not verified. Klipper in error or shutdown is allowed: that is when a rollback is needed |
+| `files_open`, `control_open`, `updates_open` | `klipper.view` | nothing (they open a page) | — |
 
 Two actions are **not here**, and the reason is the same for both: a `download` or an `upload` action streams bytes
 through a script, and the spec gives a stream action no `variants`, so its `moonraker_url` parameter would have to come
@@ -85,9 +87,8 @@ do.
 
 ### What an action does, in order
 
-1. **Refuse early on the setting.** `control` must be exactly `control`; an empty or unreadable setting, or a missing
-   address, refuses before the first request goes out. This is the server's own check, not a hidden button: a REST call,
-   an MCP tool call and a call with no widget id all end here.
+1. **Check the permission.** Bosun does this on the server before the script starts, the same for a click, a REST call and
+   an MCP tool call. A call that names no widget, or a widget without an address, is refused before the first request.
 2. **Read the printer.** `/server/info`, `/printer/info`, `/printer/objects/list` and one `/printer/objects/query` — the
    same reads as the widget, plus `configfile` when a heater's `max_temp` is needed. Not ready, starting, disconnected, a
    print state it cannot read: refuse with a plain sentence and send nothing.
@@ -99,33 +100,105 @@ do.
 A refused write keeps Moonraker's own sentence ("Cannot pause. The printer is not printing"). Nothing is retried, so a
 lost answer cannot pause a print twice, and a `400`/`404`/`503` is reported as the printer's own refusal.
 
-### Status only: the server says no
+### Who may do what
 
-`control` is one setting per widget, and it is enforced in the script, not only by hiding a button:
+Each kind of action has its own permission, given per server to a person, a group or an API key (an agent):
 
-- every action's `args` map `control` from `config.control`, and the script refuses anything but the exact value
-  `control`. `Status`, `status`, an empty value, a value with a trailing space, `1` and `allow` all refuse.
-- a widget with no stored settings (a REST call without a widget id, an MCP tool call for a printer that was deleted) has
-  no `control` at all, so it refuses too. **It fails closed**: unknown settings are never read as permission.
-- "Status only" hides the buttons as well — the row under the tiles, the row actions of the Files page and the
-  temperature and preheat controls — but the hiding is cosmetic: the refusal happens on the server whether the button was
-  drawn or not. A table row's action is tested against the row alone (`rowButtons` in `DeclarativeWidget` never sees the
-  screen's context), so the Files page draws **two** tables: the one with Print and Delete while control is allowed, and
-  the same table without them when it is not. The gate is the table block, which the real evaluation does read with the
-  screen's context.
-- An action's `when` is the browser's rule only: Bosun applies it while it draws the button (`actionApplies`) and
-  does **not** test it when it runs the action, so a REST call or an MCP tool can ask for `pause` on an idle printer. The
-  script reads the printer and refuses; nothing in this package treats a drawn button as a permission.
-- **One thing a package cannot see.** "Status only" is a setting of *one widget*. If the same printer is on two
-  widgets of one dashboard, each keeps its own setting, and a package script cannot look at the other widget's settings
-  (a host script runs with the parameters of the widget that ran it and no other). Two widgets for one printer therefore
-  need the setting twice; the value that counts is always the one of the widget (or of the MCP call) that acts, and it is
-  never taken from the caller.
-- Turning it on needs `klipper.admin`, and so do the address (`moonraker_url`) and the eight preset temperatures:
-  pointing a widget at another printer, or changing what "preheat" heats to, is the same kind of decision as allowing
-  control. `klipper.start`, `klipper.pause`, `klipper.cancel`, `klipper.temperature`, `klipper.files`, `klipper.update`
-  and `klipper.estop` are admin permissions too, so an administrator grants each of them to a person or an API key. The
-  emergency stop is implied by start, pause, cancel and temperature: whoever can move the printer can stop it.
+| Permission | Who has it by default | Allows |
+| --- | --- | --- |
+| `klipper.view` | viewer | the printer, its files (and downloading them), its history and what is out of date |
+| `klipper.camera` | viewer | the camera, when it is switched on |
+| `klipper.start` | admin | starting a print |
+| `klipper.pause` | admin | pausing and resuming |
+| `klipper.cancel` | admin | cancelling |
+| `klipper.temperature` | admin | temperatures, preheat, heaters off |
+| `klipper.files` | admin | uploading and deleting print files |
+| `klipper.update` | admin | the firmware restart, updates and rollbacks |
+| `klipper.estop` | admin | the emergency stop; comes with start, pause, cancel and temperature, so whoever can move the printer can stop it |
+| `klipper.admin` | admin | the widget's address, camera address and preset temperatures |
+
+- The server checks the permission for every call, whatever the page drew. Without it the buttons are not drawn either, and
+  a form or the red emergency stop notice disappears as a whole (`can.<action>` in the screen's `when`).
+- An administrator holds all of them on every server. To keep a printer hands-off, do not grant these permissions on it.
+- An action's `when` is the browser's rule only: a REST call can ask for `pause` on an idle printer. The script reads the
+  printer and refuses.
+
+## Updates: Klipper and its add-ons
+
+The widget shows which parts of the printer's own software are out of date and updates **one** of them at a time. It
+reads Moonraker's update manager (`GET /machine/update/status`, never with `refresh`), so what it offers is exactly what
+that printer reports: Klipper, Moonraker, Mainsail, Fluidd and every other add-on registered there. **Operating system
+packages are not updated here** — Moonraker's own `system` component is only counted, and Bosun's updates widget on the
+server installs those under its own busy check.
+
+A check is the one thing that costs the printer CPU, so nothing refreshes by itself: the dataset is a read, and
+`POST /machine/update/refresh` runs only when a person presses **Check for updates**.
+
+Each row carries the installed version, the version available, how many commits it is behind, a state, the version a
+rollback would go to, and a note. The state is one of **Up to date**, **Update available**, **Cannot update: <why>**,
+**Installed differs from running** or **Updating now**. The last one is the half-done state below; the second-to-last is
+its consequence, and it is shown even when it was caused outside Bosun (an update from Mainsail, a service that was
+never restarted).
+
+### An update, in order
+
+1. **The permission first**, `klipper.update`, checked by Bosun on the server like every other action.
+2. **Moonraker's own status** for that component: it must be behind, valid, not dirty, not corrupt and free of
+   warnings, and Moonraker must not be busy. `system` is refused with its own sentence, and a name that Moonraker does
+   not report is refused before anything is sent — the parameter pattern and the component list are two separate checks.
+3. **The printer**: no print, no pause, no macro, heaters off, Klipper ready (a rollback may be in error or shutdown),
+   and at least 500 MB free on the printer's data disk. The free space is read from the config folder's `disk_usage`.
+4. **A config backup**, before anything else happens: the config root is listed, `config/bosun-backups` is created if it
+   is missing, and the zip is written with `POST /server/files/zip` to `config/bosun-backups/<UTC time>.zip` — every
+   file and folder of the config root **except the backup folder itself**, so the older zips never end up inside the new
+   one. Then the folder is listed again: the zip has to be there with a size above zero. **No verified backup, no
+   update.** The newest five zips this package wrote stay; older ones are deleted by name, one at a time, and only a
+   name that matches `^\d{8}T\d{6}Z\.zip$` in exactly that folder is ever deleted.
+5. **The state once more, right before the send** — a print can start while the backup runs — and then exactly one
+   `POST /machine/update/upgrade` with `{"name": "<the component>"}`. The name is always sent: omitting it upgrades
+   everything, so this package never builds that body. On Moonraker older than API 1.5.0 there is no `upgrade`
+   endpoint; Klipper and Moonraker go through their deprecated endpoints, a client through
+   `/machine/update/client?name=`, and a name with no endpoint is refused plainly.
+6. **Follow it**: poll `status` until `busy` is false (15 minutes), then `/server/info` and `/printer/info` until Klipper
+   is `ready` again (2 minutes). Right after an update Klipper can be `startup` for ten to twenty seconds, or the
+   connection can be missing while Moonraker restarts itself; both are waited out, not reported.
+7. **Say what the printer says.** The old and the new version, and the backup that was written.
+
+Moonraker blocks its answer until the update is done, which is seconds here and minutes on a slow board. A closed
+connection or a timeout after the send is **not** an error and **not** a reason to send again: the program reads the
+version, `busy` and `/server/info`, and decides from those. A 5xx keeps Moonraker's own sentence, and one case needs it:
+see below.
+
+### The half-done update: new files, old process
+
+Moonraker may update the files and then fail to restart the services — without a PolicyKit rule it answers **HTTP
+500** (`Interactive authentication required`) although the files *are* installed. The old Klipper process keeps running,
+so `/printer/info` still reports the old `software_version`, and the update status shows the new version as valid.
+
+For Klipper, success therefore means all of this: the status version changed, **the running `software_version` matches
+it**, `state` is `ready`, and the process is new (`process_id` changed; when either id cannot be read, the check is
+skipped rather than guessed). Otherwise the answer is exactly:
+
+> The new files are installed, but the old Klipper is still running: Moonraker is not allowed to restart services.
+> Restart the Klipper service, or roll back.
+
+Versions are compared tolerantly: `v0.13.0-0` in the status against `v0.13.0-0-g61c0c8d2e` from the running process are
+the same version, and a mismatch is never claimed when one of them cannot be read.
+
+### When Klipper is not ready afterwards
+
+If Klipper is not `ready` a moment later, the answer quotes Klipper's own `state_message` in one line, recognises a
+board firmware mismatch (`protocol error`, `Unable to connect`, `Command format mismatch`, `MCU ... must be updated`),
+says which boards run which `mcu_version`, and says that a rollback is available. **Bosun never rolls back by itself.**
+The board versions are also on the page, and a release jump is warned about before it happens:
+
+### Crossing a release
+
+An update of Klipper whose first two version numbers differ (or whose version cannot be read) can need new firmware on
+the printer's boards, and flashing a board is manual — Klipper v0.14 has run on boards still on v0.13 firmware, so a jump
+does not always need it, and this package does not claim that it does. It refuses, names the boards and their
+`mcu_version`, and the way through is the one form on the page ("Update and accept the firmware risk", the action
+`update_firmware_risk`), which sets `accept_firmware_risk`. Every other check and the backup still apply.
 
 ## What it reads, and how much
 
@@ -241,16 +314,16 @@ the dashboard's own rules, measured on the reference grid (a 1200 px container):
 
 Sizes are the manifest's steps (12 columns); the dashboard stores half steps.
 
-**The row of buttons** on the Print look sits under the tiles and shows only what fits the printer, the setting and the
+**The row of buttons** on the Print look sits under the tiles and shows only what fits the printer and the
 person: **Pause** while printing, **Resume** while paused, **Cancel** while printing or paused, and **Print a file** on an
-idle printer that has finished or was cancelled. Every button is an ordinary action, so the permission and the `control`
-setting decide whether it is drawn, and the script refuses it either way if it is not allowed. The row is hidden below
+idle printer that has finished or was cancelled. Every button is an ordinary action, so its permission
+decides whether it is drawn, and the server refuses it either way without it. The row is hidden below
 `md` tall — at the Print look's floor of 4×3 the widget keeps the tiles and the menu, which is the same screen the row
 opens (Files on one entry, Control and history on the other). That is deliberate: a row of three buttons in 114 px of
 body would clip its own text, and the menu is never hidden. The emergency stop is not in the row (a stray click must not
 be needed) but on the Control page, as a red notice with its own button, which the menu opens in one click.
 
-**Emergency stop placement.** It is always drawn on the Control page while control is allowed, whatever the printer is
+**Emergency stop placement.** It is always drawn on the Control page for whoever may use it, whatever the printer is
 doing — including while Klipper is in shutdown, when the firmware restart is the useful button next to it. It is a notice
 of its own rather than a section, so it is on the page without anybody opening anything, and it carries its warning and
 its button on the same line.
@@ -376,12 +449,21 @@ Last printed** — newest first, every column sortable, filterable over the name
 is clipped. A subfolder is a path in the name ("parts/bracket.gcode"). Deleting asks for the name; the file that is
 printing or paused is refused by the script.
 
+**Updates** (menu → "Updates") is a page: the count of components that can be updated, how many there are, when the
+status was last read, the boards and their firmware, then a table with **Name, Installed, Available, Behind, State,
+Firmware, Roll back to, Note** and the row actions **Update** and **Roll back**, the "Check for updates" button, the form
+that accepts a firmware risk, and the config backups this package wrote. A warning block appears when Klipper would cross
+a release, and another when the printer is printing or Moonraker is already updating. The job's progress and its last
+result are the screen's own progress bar. Someone without `klipper.update` sees the same table
+without the row buttons, and one sentence that names the permission. A row action's `when` is evaluated against the row
+alone (`canUpdate`, `canRollback`). Nothing is refreshed by itself.
+
 **Control** (menu → "Control and history") is a page: the tiles (state, progress with its bar, time left, layer, both
 temperatures with their target), the heater table, the print buttons (Pause/Resume, Cancel, Print a file), the
 **emergency stop as a red notice with its own button** — not a section somebody has to open first — a form that sets one
 heater's target, a form with the four presets and "all heaters off", the firmware restart, and the last twenty prints with
-their result as a badge and their duration. While the widget is "Status only" the page says so in one sentence at the top
-and draws none of the controls — only the temperatures and the history, which change nothing.
+their result as a badge and their duration. Someone who may only look sees the same page without the controls: the
+camera, the temperatures, the files and the history.
 
 ## Files
 
@@ -397,8 +479,13 @@ and draws none of the controls — only the temperatures and the history, which 
 | `scripts/temperature.sh` | `set_temperature` and `heaters_off` |
 | `scripts/preheat.sh` | `preheat`: the first nozzle and the bed, from the widget's own presets |
 | `scripts/delete_file.sh` | the `delete_file` action |
+| `scripts/updates.sh` | the dataset behind the Updates page: the update program in `updates` mode |
+| `scripts/check_updates.sh` | the `check_updates` action: one refresh, then what Moonraker found |
+| `scripts/update_component.sh` | the `update_component` and `update_firmware_risk` actions: checks, backup, one send |
+| `scripts/rollback_component.sh` | the `rollback_component` action: the same path back to the earlier version |
 | `scripts/lib/moonraker.sh` | the reader itself, a Python program (standard library only) in a heredoc, prepended to the scripts by `include` |
 | `scripts/lib/moonraker-control.sh` | the gate and the writes: the same reader, then one validated request, then the poll |
+| `scripts/lib/moonraker-update.sh` | the update manager: the status, the boards, the config backup, one send, the follow-up, and the dataset |
 
 The reader is one program in one place so the data script, the datasets and the actions cannot drift apart: the control
 program is prepended *after* the reader and reuses its parsing, its caps and its sentences. Neither needs a file on the
@@ -406,6 +493,21 @@ host: they travel with the script text.
 
 ## What was not tested
 
+- **No real update was run.** Every update path has been exercised against the fake printer in
+  `src/lib/widgets/klipper-updates.test.ts` — a blocking upgrade, a closed connection while Moonraker restarts, `busy`,
+  a 503 during a print, a failed update, Klipper not ready afterwards, a board firmware mismatch and the half-done case
+  where the 500 comes back and the old process keeps running — but **no component has been updated on a real printer**,
+  and no real Klipper has been left half done by this widget. `Live test: pending (not started)`.
+- **The service restart was never seen.** The half-done detection is built from one real observation (Klipper v0.13 to
+  v0.14 on a printer whose Moonraker has no PolicyKit rule); a printer where Moonraker *may* restart the services is
+  covered only by the fake's "update and restart" path.
+- **The backups are never restored here.** The zip is checked for existence and size on the printer; nobody has
+  unpacked one and rolled a printer back with it. `config/bosun-backups` is created when it is missing, but a Moonraker
+  that refuses the folder (permissions on `config/`) was not tried on real hardware.
+- **The 15 + 2 minute waits** are tested with the same program at a shortened budget (`BOSUN_KLIPPER_*` environment
+  variables, which Bosun never sets); a slow board that takes four minutes to update was not part of the tests.
+- **The free-space threshold** (500 MB) is read from the config folder's own `disk_usage`; a printer that reports no
+  disk usage at all refuses, and that path is tested, but a full disk was never produced for real.
 - **No live printer.** The control program has been run against the fake Moonraker in
   `src/lib/widgets/klipper-package.test.ts` for every action, every state and every refusal, and the reader against two
   real printers (Klipper v0.13, Moonraker v0.10) before this version; **no action has been sent to a real printer**.

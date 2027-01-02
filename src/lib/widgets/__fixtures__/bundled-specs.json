@@ -18499,20 +18499,12 @@
             "params": {},
             "timeoutSec": 30,
             "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "in": [
-                    "standby",
-                    "complete",
-                    "cancelled",
-                    "error"
-                  ]
-                }
+              "field": "data.state",
+              "in": [
+                "standby",
+                "complete",
+                "cancelled",
+                "error"
               ]
             },
             "result": "none",
@@ -18556,8 +18548,7 @@
               {
                 "script": "start",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
@@ -18585,22 +18576,13 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:pause"
                 }
               }
             ],
             "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "equals": "printing"
-                }
-              ]
+              "field": "data.state",
+              "equals": "printing"
             },
             "confirm": {
               "title": "Pause {data.filename}?",
@@ -18626,22 +18608,13 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:resume"
                 }
               }
             ],
             "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "equals": "paused"
-                }
-              ]
+              "field": "data.state",
+              "equals": "paused"
             },
             "confirm": {
               "title": "Resume {data.filename}?",
@@ -18667,24 +18640,15 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:cancel"
                 }
               }
             ],
             "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "in": [
-                    "printing",
-                    "paused"
-                  ]
-                }
+              "field": "data.state",
+              "in": [
+                "printing",
+                "paused"
               ]
             },
             "confirm": {
@@ -18711,15 +18675,10 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:emergency_stop"
                 }
               }
             ],
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "confirm": {
               "title": "Emergency stop the printer?",
               "text": "Klipper stops the printer immediately and the print is lost. Klipper is then in shutdown and needs a firmware restart before it can print again.",
@@ -18744,40 +18703,31 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:firmware_restart"
                 }
               }
             ],
             "when": {
-              "all": [
+              "any": [
                 {
-                  "field": "config.control",
-                  "equals": "control"
+                  "field": "data.klipperState",
+                  "in": [
+                    "shutdown",
+                    "error"
+                  ]
                 },
                 {
-                  "any": [
+                  "all": [
                     {
                       "field": "data.klipperState",
-                      "in": [
-                        "shutdown",
-                        "error"
-                      ]
+                      "equals": "ready"
                     },
                     {
-                      "all": [
-                        {
-                          "field": "data.klipperState",
-                          "equals": "ready"
-                        },
-                        {
-                          "field": "data.state",
-                          "in": [
-                            "standby",
-                            "complete",
-                            "cancelled"
-                          ]
-                        }
+                      "field": "data.state",
+                      "in": [
+                        "standby",
+                        "complete",
+                        "cancelled"
                       ]
                     }
                   ]
@@ -18824,15 +18774,10 @@
               {
                 "script": "temperature",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "result": "toast",
             "after": "refresh"
           },
@@ -18864,15 +18809,10 @@
               {
                 "script": "preheat",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "result": "toast",
             "after": "refresh"
           },
@@ -18892,7 +18832,6 @@
                 "script": "temperature",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "heater": "literal:",
                   "target": "literal:0"
                 }
@@ -18901,20 +18840,12 @@
             "when": {
               "all": [
                 {
-                  "field": "config.control",
-                  "equals": "control"
+                  "field": "data.state",
+                  "notEquals": "printing"
                 },
                 {
-                  "all": [
-                    {
-                      "field": "data.state",
-                      "notEquals": "printing"
-                    },
-                    {
-                      "field": "data.state",
-                      "notEquals": "paused"
-                    }
-                  ]
+                  "field": "data.state",
+                  "notEquals": "paused"
                 }
               ]
             },
@@ -18949,8 +18880,7 @@
               {
                 "script": "delete_file",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
@@ -18965,7 +18895,7 @@
           {
             "id": "upload_file",
             "label": "Upload a print file",
-            "description": "Put one G-code file on the printer. It is streamed straight to Moonraker, never kept by Bosun, and refused when the widget is set to status only, when it would replace the file that is printing, when the printer has less than the file plus 500 MB free, or when the file is not G-code.",
+            "description": "Put one G-code file on the printer. It is streamed straight to Moonraker, never kept by Bosun, and refused when it would replace the file that is printing, when the printer has less than the file plus 500 MB free, or when the file is not G-code.",
             "icon": "upload",
             "permission": "klipper.files",
             "kind": "upload",
@@ -18976,8 +18906,7 @@
               "conflictExitCode": 17,
               "type": "application/octet-stream",
               "args": {
-                "moonraker_url": "config.moonraker_url",
-                "control": "config.control"
+                "moonraker_url": "config.moonraker_url"
               }
             },
             "as": "shell",
@@ -19010,10 +18939,6 @@
               }
             },
             "timeoutSec": 3600,
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "result": "none",
             "after": "none"
           },
@@ -19079,6 +19004,175 @@
             "timeoutSec": 60,
             "result": "none",
             "after": "none"
+          },
+          {
+            "id": "updates_open",
+            "label": "Updates",
+            "description": "Open the Updates page: what is out of date on the printer (Klipper, Moonraker, Mainsail, Fluidd and other add-ons), the boards' firmware, the config backups and the buttons that check, update one component and roll it back.",
+            "icon": "refresh-cw",
+            "permission": "klipper.view",
+            "kind": "screen",
+            "screen": "updates",
+            "as": "service",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "check_updates",
+            "label": "Check for updates",
+            "description": "Ask Moonraker's update manager to look for updates now, for every component or the one named. Refused while the printer prints or pauses and while Moonraker is already updating: a refresh is CPU heavy. Nothing else changes.",
+            "icon": "refresh-cw",
+            "permission": "klipper.update",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79})?$",
+                "description": "One component as the printer's update manager lists it, or empty to check every component. Anything it does not report is refused, and so is system.",
+                "default": ""
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "check_updates",
+                "args": {
+                  "moonraker_url": "config.moonraker_url"
+                }
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "refresh",
+            "disruptive": true
+          },
+          {
+            "id": "update_component",
+            "label": "Update",
+            "description": "Update exactly one component the printer's update manager reports. Refused unless the printer is idle, Moonraker is not busy, the component is valid, unmodified, free of warnings and behind; a Klipper release jump needs accept_firmware_risk. A verified config backup comes first.",
+            "icon": "download",
+            "permission": "klipper.update",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              },
+              "accept_firmware_risk": {
+                "type": "boolean",
+                "description": "Accept that a Klipper update across a release can leave a board on firmware that no longer matches: flashing is manual. Without it that update is refused.",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "update_component",
+                "args": {
+                  "moonraker_url": "config.moonraker_url"
+                }
+              }
+            ],
+            "job": true,
+            "when": {
+              "field": "canUpdate",
+              "equals": true
+            },
+            "confirm": {
+              "title": "Update {name}?",
+              "text": "Bosun backs the printer's config up to config/bosun-backups, updates {name} once and waits for the printer. If the update crosses a release, a board may need new firmware, and Bosun refuses that unless the firmware risk is accepted (accept_firmware_risk). A print cannot be running.",
+              "destructive": false
+            },
+            "result": "toast",
+            "after": "refresh",
+            "disruptive": true
+          },
+          {
+            "id": "update_firmware_risk",
+            "label": "Update and accept the firmware risk",
+            "description": "Update one component with accept_firmware_risk set to true: the only way past Bosun's refusal of a Klipper update that crosses a release. A board can be left on firmware that no longer matches, and flashing it is manual.",
+            "icon": "download",
+            "permission": "klipper.update",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "update_component",
+                "args": {
+                  "moonraker_url": "config.moonraker_url",
+                  "accept_firmware_risk": "literal:true"
+                }
+              }
+            ],
+            "job": true,
+            "confirm": {
+              "title": "Update {name} and accept the firmware risk?",
+              "text": "A release jump can leave a board of this printer on firmware that no longer matches Klipper, and flashing a board is manual. Bosun still backs the config up and still refuses while the printer is not idle.",
+              "destructive": false
+            },
+            "result": "toast",
+            "after": "refresh",
+            "disruptive": true
+          },
+          {
+            "id": "rollback_component",
+            "label": "Roll back",
+            "description": "Roll exactly one component back to the version Moonraker reports before it. Refused when there is no earlier version, while anything prints, and without a verified config backup. It stays possible while Klipper is in error or shutdown.",
+            "icon": "rotate-cw",
+            "permission": "klipper.update",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "rollback_component",
+                "args": {
+                  "moonraker_url": "config.moonraker_url"
+                }
+              }
+            ],
+            "job": true,
+            "when": {
+              "field": "canRollback",
+              "equals": true
+            },
+            "confirm": {
+              "title": "Roll {name} back?",
+              "text": "The printer's files go back to the version Moonraker reports before this one, and Bosun backs the config up first. Nothing prints while this runs.",
+              "destructive": true
+            },
+            "result": "toast",
+            "after": "refresh",
+            "disruptive": true
           }
         ],
         "metrics": [
@@ -19320,13 +19414,6 @@
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
                 "default": ""
               },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
-                "default": ""
-              },
               "file": {
                 "type": "string",
                 "maxLength": 200,
@@ -19351,13 +19438,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "command": {
@@ -19390,13 +19470,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "heater": {
@@ -19432,13 +19505,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "preset": {
@@ -19536,13 +19602,6 @@
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
                 "default": ""
               },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
-                "default": ""
-              },
               "file": {
                 "type": "string",
                 "maxLength": 200,
@@ -19615,13 +19674,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "name": {
@@ -19700,6 +19752,113 @@
                 "description": "The print file's path exactly as Moonraker lists it under gcodes, its folder included, for example benchy.gcode or parts/bracket.gcode. Anything the printer does not list is refused."
               }
             }
+          },
+          "updates": {
+            "as": "shell",
+            "timeoutSec": 25,
+            "linux": "scripts/updates.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-update.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$",
+                "description": "The Moonraker address of the printer, for example http://192.168.1.50:7125.",
+                "default": "http://127.0.0.1:7125"
+              }
+            }
+          },
+          "check_updates": {
+            "as": "shell",
+            "timeoutSec": 120,
+            "linux": "scripts/check_updates.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh",
+                "scripts/lib/moonraker-update.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
+                "default": ""
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79})?$",
+                "description": "One component as the printer's update manager lists it, or empty to check every component. Anything it does not report is refused, and so is system.",
+                "default": ""
+              }
+            }
+          },
+          "update_component": {
+            "as": "shell",
+            "timeoutSec": 1800,
+            "linux": "scripts/update_component.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh",
+                "scripts/lib/moonraker-update.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
+                "default": ""
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              },
+              "accept_firmware_risk": {
+                "type": "boolean",
+                "description": "Accept that a Klipper update across a release can leave a board on firmware that no longer matches: flashing is manual. Without it that update is refused.",
+                "default": false
+              }
+            }
+          },
+          "rollback_component": {
+            "as": "shell",
+            "timeoutSec": 1800,
+            "linux": "scripts/rollback_component.sh",
+            "include": {
+              "linux": [
+                "scripts/lib/moonraker.sh",
+                "scripts/lib/moonraker-control.sh",
+                "scripts/lib/moonraker-update.sh"
+              ]
+            },
+            "params": {
+              "moonraker_url": {
+                "type": "string",
+                "maxLength": 280,
+                "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
+                "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
+                "default": ""
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}$",
+                "description": "One component exactly as the printer's update manager lists it (klipper, moonraker, mainsail...). Anything it does not report is refused, and so is system (the OS packages)."
+              }
+            }
           }
         },
         "datasets": {
@@ -19729,6 +19888,17 @@
           "history": {
             "script": "history",
             "cacheSec": 30,
+            "permission": "klipper.view",
+            "args": {
+              "moonraker_url": "config.moonraker_url"
+            },
+            "lockedArgs": [
+              "moonraker_url"
+            ]
+          },
+          "updates": {
+            "script": "updates",
+            "cacheSec": 60,
             "permission": "klipper.view",
             "args": {
               "moonraker_url": "config.moonraker_url"
@@ -19793,11 +19963,7 @@
                 "action": "upload_file",
                 "label": "Upload a print file",
                 "accept": ".gcode,.g,.gco",
-                "overwrite": "overwrite",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
+                "overwrite": "overwrite"
               },
               {
                 "type": "view",
@@ -19892,105 +20058,7 @@
                     "dir": "desc"
                   }
                 },
-                "path": "datasets.files.files",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
-              },
-              {
-                "type": "view",
-                "view": {
-                  "type": "table",
-                  "empty": "This printer has no print file.",
-                  "summary": [
-                    {
-                      "label": "files"
-                    }
-                  ],
-                  "filter": {
-                    "fields": [
-                      "path",
-                      "slicer"
-                    ],
-                    "placeholder": "Filter files"
-                  },
-                  "columns": [
-                    {
-                      "title": "Name",
-                      "value": "{path}",
-                      "format": "text",
-                      "sort": "path",
-                      "image": {
-                        "action": "thumbnail",
-                        "params": {
-                          "file": "{path}"
-                        },
-                        "when": {
-                          "field": "hasThumbnail",
-                          "equals": true
-                        }
-                      }
-                    },
-                    {
-                      "title": "Size",
-                      "value": "{sizeBytes}",
-                      "format": "bytes",
-                      "sort": "sizeBytes"
-                    },
-                    {
-                      "title": "Changed",
-                      "value": "{modified}",
-                      "format": "ago",
-                      "hideBelow": "sm",
-                      "sort": "modifiedMs"
-                    },
-                    {
-                      "title": "Print time",
-                      "value": "{estimatedLabel}",
-                      "format": "text",
-                      "hideBelow": "md",
-                      "sort": "estimatedSec"
-                    },
-                    {
-                      "title": "Filament",
-                      "value": "{filamentLabel}",
-                      "format": "text",
-                      "hideBelow": "md"
-                    },
-                    {
-                      "title": "Slicer",
-                      "value": "{slicer}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Layer",
-                      "value": "{layerLabel}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Last printed",
-                      "value": "{lastPrinted}",
-                      "format": "ago",
-                      "hideBelow": "lg",
-                      "sort": "lastPrintedMs"
-                    }
-                  ],
-                  "rowActions": [
-                    "download_file"
-                  ],
-                  "defaultSort": {
-                    "column": "Changed",
-                    "dir": "desc"
-                  }
-                },
-                "path": "datasets.files.files",
-                "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
-                }
+                "path": "datasets.files.files"
               }
             ],
             "keepOpenAfterSubmit": false
@@ -20031,15 +20099,6 @@
                 "when": {
                   "field": "datasets.summary.available",
                   "equals": false
-                }
-              },
-              {
-                "type": "notice",
-                "level": "info",
-                "text": "This widget is set to \"Status only\": it shows the printer and refuses every action. Someone with the \"Allow or forbid control of a printer\" permission can allow control in the widget's settings.",
-                "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
                 }
               },
               {
@@ -20207,11 +20266,7 @@
                           "pause",
                           "resume",
                           "cancel"
-                        ],
-                        "when": {
-                          "field": "config.control",
-                          "equals": "control"
-                        }
+                        ]
                       },
                       {
                         "type": "view",
@@ -20292,8 +20347,8 @@
                         "when": {
                           "all": [
                             {
-                              "field": "config.control",
-                              "equals": "control"
+                              "field": "can.preheat",
+                              "equals": true
                             },
                             {
                               "field": "datasets.summary.state",
@@ -20313,8 +20368,8 @@
                         "action": "emergency_stop",
                         "actionLabel": "Emergency stop",
                         "when": {
-                          "field": "config.control",
-                          "equals": "control"
+                          "field": "can.emergency_stop",
+                          "equals": true
                         }
                       }
                     ]
@@ -20346,11 +20401,7 @@
                 "action": "upload_file",
                 "label": "Upload a print file",
                 "accept": ".gcode,.g,.gco",
-                "overwrite": "overwrite",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
+                "overwrite": "overwrite"
               },
               {
                 "type": "notice",
@@ -20463,105 +20514,7 @@
                     "dir": "desc"
                   }
                 },
-                "path": "datasets.files.files",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
-              },
-              {
-                "type": "view",
-                "view": {
-                  "type": "table",
-                  "empty": "This printer has no print file.",
-                  "summary": [
-                    {
-                      "label": "files"
-                    }
-                  ],
-                  "filter": {
-                    "fields": [
-                      "path",
-                      "slicer"
-                    ],
-                    "placeholder": "Filter files"
-                  },
-                  "columns": [
-                    {
-                      "title": "Name",
-                      "value": "{path}",
-                      "format": "text",
-                      "sort": "path",
-                      "image": {
-                        "action": "thumbnail",
-                        "params": {
-                          "file": "{path}"
-                        },
-                        "when": {
-                          "field": "hasThumbnail",
-                          "equals": true
-                        }
-                      }
-                    },
-                    {
-                      "title": "Size",
-                      "value": "{sizeBytes}",
-                      "format": "bytes",
-                      "sort": "sizeBytes"
-                    },
-                    {
-                      "title": "Changed",
-                      "value": "{modified}",
-                      "format": "ago",
-                      "hideBelow": "sm",
-                      "sort": "modifiedMs"
-                    },
-                    {
-                      "title": "Print time",
-                      "value": "{estimatedLabel}",
-                      "format": "text",
-                      "hideBelow": "md",
-                      "sort": "estimatedSec"
-                    },
-                    {
-                      "title": "Filament",
-                      "value": "{filamentLabel}",
-                      "format": "text",
-                      "hideBelow": "md"
-                    },
-                    {
-                      "title": "Slicer",
-                      "value": "{slicer}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Layer",
-                      "value": "{layerLabel}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Last printed",
-                      "value": "{lastPrinted}",
-                      "format": "ago",
-                      "hideBelow": "lg",
-                      "sort": "lastPrintedMs"
-                    }
-                  ],
-                  "rowActions": [
-                    "download_file"
-                  ],
-                  "defaultSort": {
-                    "column": "Changed",
-                    "dir": "desc"
-                  }
-                },
-                "path": "datasets.files.files",
-                "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
-                }
+                "path": "datasets.files.files"
               },
               {
                 "type": "section",
@@ -20678,21 +20631,287 @@
                       }
                     ],
                     "when": {
-                      "field": "config.control",
-                      "equals": "control"
+                      "field": "can.set_temperature",
+                      "equals": true
                     }
                   },
                   {
                     "type": "buttons",
                     "actions": [
                       "firmware_restart"
-                    ],
+                    ]
+                  }
+                ],
+                "when": {
+                  "any": [
+                    {
+                      "field": "can.set_temperature",
+                      "equals": true
+                    },
+                    {
+                      "field": "can.firmware_restart",
+                      "equals": true
+                    }
+                  ]
+                }
+              }
+            ],
+            "keepOpenAfterSubmit": false
+          },
+          "updates": {
+            "kind": "page",
+            "title": "Updates {config.title}",
+            "description": "What is out of date on the printer, and the version a rollback would go to.",
+            "size": "lg",
+            "load": {
+              "updates": {
+                "dataset": "updates",
+                "args": {}
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "error",
+                "text": "{datasets.updates.notice}",
+                "when": {
+                  "field": "datasets.updates.available",
+                  "equals": false
+                }
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "You can see what is out of date here. Installing it needs the \"Restart Klipper and install its updates\" permission on this server.",
+                "when": {
+                  "field": "can.update_component",
+                  "equals": false
+                }
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "{datasets.updates.idleNotice}",
+                "when": {
+                  "field": "datasets.updates.idleNotice",
+                  "exists": true
+                }
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "{datasets.updates.firmwareWarning}",
+                "when": {
+                  "field": "datasets.updates.firmwareWarning",
+                  "exists": true
+                }
+              },
+              {
+                "type": "info",
+                "items": [
+                  {
+                    "label": "Can be updated",
+                    "value": "{datasets.updates.updates}"
+                  },
+                  {
+                    "label": "Components",
+                    "value": "{datasets.updates.count}"
+                  },
+                  {
+                    "label": "Status read",
+                    "value": "{datasets.updates.readAt}",
+                    "format": "ago"
+                  },
+                  {
+                    "label": "Boards",
+                    "value": "{datasets.updates.mcuLabel}",
+                    "format": "text",
                     "when": {
-                      "field": "config.control",
-                      "equals": "control"
+                      "field": "datasets.updates.mcuLabel",
+                      "exists": true
+                    }
+                  },
+                  {
+                    "label": "Moonraker API",
+                    "value": "{datasets.updates.apiVersion}",
+                    "format": "text",
+                    "when": {
+                      "field": "datasets.updates.apiVersion",
+                      "exists": true
                     }
                   }
                 ]
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "{datasets.updates.systemPackageCount} operating system packages are pending. {datasets.updates.systemHint}",
+                "when": {
+                  "field": "datasets.updates.systemPackageCount",
+                  "exists": true
+                }
+              },
+              {
+                "type": "buttons",
+                "actions": [
+                  "check_updates"
+                ]
+              },
+              {
+                "type": "view",
+                "view": {
+                  "type": "table",
+                  "empty": "This printer's update manager reports no component.",
+                  "columns": [
+                    {
+                      "title": "Name",
+                      "value": "{name}",
+                      "format": "text",
+                      "sort": "name"
+                    },
+                    {
+                      "title": "Installed",
+                      "value": "{installed}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Available",
+                      "value": "{available}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Behind",
+                      "value": "{behind}",
+                      "format": "text",
+                      "hideBelow": "sm",
+                      "sort": "behind"
+                    },
+                    {
+                      "title": "State",
+                      "value": "{stateLabel}",
+                      "format": "badge",
+                      "sort": "state",
+                      "tones": {
+                        "Up to date": "success",
+                        "Update available": "warning",
+                        "Installed differs from running": "danger"
+                      }
+                    },
+                    {
+                      "title": "Firmware",
+                      "value": "{firmwareLabel}",
+                      "format": "badge",
+                      "hideBelow": "lg",
+                      "tones": {
+                        "new firmware may be needed": "warning"
+                      }
+                    },
+                    {
+                      "title": "Roll back to",
+                      "value": "{rollbackVersion}",
+                      "format": "text",
+                      "hideBelow": "lg"
+                    },
+                    {
+                      "title": "Note",
+                      "value": "{note}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    }
+                  ],
+                  "rowActions": [
+                    "update_component",
+                    "rollback_component"
+                  ],
+                  "defaultSort": {
+                    "column": "Name",
+                    "dir": "asc"
+                  }
+                },
+                "path": "datasets.updates.components"
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "heading",
+                    "label": "Update with the firmware risk accepted",
+                    "input": "heading"
+                  },
+                  {
+                    "name": "name",
+                    "label": "Component",
+                    "input": "text",
+                    "placeholder": "klipper",
+                    "help": "Exactly one component the table above lists. A Klipper update that crosses a release is refused otherwise: a board may then need new firmware, and flashing it is manual.",
+                    "required": true
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "update_firmware_risk",
+                    "label": "Update and accept the firmware risk",
+                    "style": "danger",
+                    "params": {
+                      "name": "values.name"
+                    }
+                  }
+                ],
+                "when": {
+                  "all": [
+                    {
+                      "field": "can.update_firmware_risk",
+                      "equals": true
+                    },
+                    {
+                      "field": "datasets.updates.firmwareWarning",
+                      "exists": true
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "view",
+                "view": {
+                  "type": "table",
+                  "empty": "Bosun has not backed this printer's config up yet.",
+                  "columns": [
+                    {
+                      "title": "Backup",
+                      "value": "{name}",
+                      "format": "text",
+                      "sort": "name"
+                    },
+                    {
+                      "title": "Size",
+                      "value": "{sizeBytes}",
+                      "format": "bytes",
+                      "sort": "sizeBytes"
+                    },
+                    {
+                      "title": "Written",
+                      "value": "{modified}",
+                      "format": "ago",
+                      "hideBelow": "sm",
+                      "sort": "modifiedMs"
+                    }
+                  ],
+                  "rowActions": [],
+                  "defaultSort": {
+                    "column": "Written",
+                    "dir": "desc"
+                  }
+                },
+                "path": "datasets.updates.backups"
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "{datasets.updates.backupHint}",
+                "when": {
+                  "field": "datasets.updates.available",
+                  "equals": true
+                }
               }
             ],
             "keepOpenAfterSubmit": false
@@ -20711,6 +20930,13 @@
             "label": "Control and history",
             "icon": "settings",
             "screen": "control",
+            "permission": "klipper.view"
+          },
+          {
+            "id": "updates",
+            "label": "Updates",
+            "icon": "refresh-cw",
+            "screen": "updates",
             "permission": "klipper.view"
           }
         ],

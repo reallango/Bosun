@@ -177,4 +177,22 @@ describe('EditorBlock late datasets', () => {
     expect(inputWithPlaceholder(root, 'e.g. my-container')[0].props.value).toBe('sw-rc1');
     await act(async () => root.unmount());
   });
+
+  it('lets a block ask whether the person may run an action, and hides it when not (level 36)', async () => {
+    h.handler = async () => stored({});
+    const gated = { kind: 'page', title: 'Control', load: {}, blocks: [
+      { type: 'notice', level: 'error', text: 'Stops the printer at once', when: { field: 'can.stop', equals: true } },
+      { type: 'notice', level: 'info', text: 'You may only look', when: { field: 'can.stop', equals: false } },
+    ] } as unknown as ScreenSpec;
+    for (const may of [true, false]) {
+      const mine = { ...ui, actions: new Map([['stop', { id: 'stop', label: 'Stop' }]]), allowed: () => may } as unknown as LayoutUi;
+      let r!: ReactTestRenderer;
+      act(() => { r = create(createElement(ScreenView, { screen: gated, context, serverId: 's1', widgetType: 'docker', ui: mine })); });
+      await flush();
+      const seen = JSON.stringify(r.toJSON());
+      expect(seen.includes('Stops the printer at once'), String(may)).toBe(may);
+      expect(seen.includes('You may only look'), String(may)).toBe(!may);
+      act(() => r.unmount());
+    }
+  });
 });
