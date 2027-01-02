@@ -48,6 +48,12 @@ export interface StreamSession {
 }
 
 const START_TIMEOUT_MS = 20_000;
+/**
+ * sshd allows 10 sessions per connection (MaxSessions) and refuses the next one at once. Nothing has run then, so it is
+ * safe to wait for a free one: a page of small pictures must not lose some of them because a few people look at it.
+ */
+const OPEN_RETRY_MS = [150, 300, 600, 1_000, 1_500, 2_000];
+const NO_FREE_SESSION = /channel open failure/i;
 const KILL_GRACE_MS = 5_000;
 /** How long a cancelled upload's script gets to notice the short input, clean up and exit before it is killed. */
 export const ABORT_END_GRACE_MS = 10_000;
@@ -109,7 +115,7 @@ export async function openStreamSession(
     cancelRun = (cmd: string) => runOnServerId(serverId, cmd, { timeoutMs: 15_000 });
   }
 
-  const stream = await new Promise<ClientChannel>((resolve, reject) => {
+  const openChannel = () => new Promise<ClientChannel>((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
@@ -130,6 +136,13 @@ export async function openStreamSession(
       reject(new StreamError(err instanceof Error ? err.message : String(err), 502, 'STREAM_OPEN_FAILED'));
     }
   });
+  let stream: ClientChannel;
+  for (let attempt = 0; ; attempt++) {
+    try { stream = await openChannel(); break; } catch (err) {
+      if (attempt >= OPEN_RETRY_MS.length || opts.signal?.aborted || !NO_FREE_SESSION.test((err as Error).message)) throw err;
+      await new Promise(resolve => setTimeout(resolve, OPEN_RETRY_MS[attempt]));
+    }
+  }
 
   let finished = false;
   let killed = false;

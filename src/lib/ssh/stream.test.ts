@@ -4,11 +4,18 @@ import { ABORT_END_GRACE_MS, openStreamSession } from './stream';
 
 const cancelCalls: string[] = [];
 let current: FakeChannel | null = null;
+/** Errors the next `exec` calls answer with, before one succeeds. */
+let refusals: string[] = [];
+let execs = 0;
 
 vi.mock('./connection-pool', () => ({
   sshPool: {
     getConnection: async () => ({
-      exec: (_command: string, cb: (err: Error | null, s: unknown) => void) => { cb(null, current); },
+      exec: (_command: string, cb: (err: Error | null, s: unknown) => void) => {
+        execs++;
+        const refusal = refusals.shift();
+        if (refusal) cb(new Error(refusal), undefined); else cb(null, current);
+      },
     }),
   },
   loadServerTarget: async () => ({ id: 'srv', config: {} }),
@@ -50,6 +57,8 @@ function open(signal: AbortSignal, opts: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   cancelCalls.length = 0;
+  refusals = [];
+  execs = 0;
   current = new FakeChannel();
   vi.useFakeTimers();
 });
@@ -129,5 +138,35 @@ describe('the default abort', () => {
     expect(cancelCalls.some(c => c.includes('taskkill.exe'))).toBe(true);
     await vi.runAllTimersAsync();
     expect((await session.done).timedOut).toBe(true);
+  });
+});
+
+describe('a host with no free session', () => {
+  const full = '(SSH) Channel open failure: open failed';
+
+  it('waits for one and then opens the stream', async () => {
+    refusals = [full, full, full];
+    const opening = open(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await opening).stream).toBe(current);
+    expect(execs).toBe(4);
+  });
+
+  it('gives up after a few seconds with the host\'s own message', async () => {
+    refusals = Array(20).fill(full);
+    const opening = expect(open(new AbortController().signal)).rejects.toMatchObject({ code: 'STREAM_OPEN_FAILED', message: full });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await opening;
+    expect(execs).toBe(7);
+  });
+
+  it('retries nothing else, and nothing for a caller who left', async () => {
+    refusals = ['Not connected'];
+    await expect(open(new AbortController().signal)).rejects.toMatchObject({ message: 'Not connected' });
+    expect(execs).toBe(1);
+    const gone = new AbortController(); gone.abort();
+    refusals = [full];
+    await expect(open(gone.signal)).rejects.toMatchObject({ message: full });
+    expect(execs).toBe(2);
   });
 });
