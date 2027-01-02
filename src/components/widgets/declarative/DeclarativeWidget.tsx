@@ -226,7 +226,9 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
   if (data === null || data === undefined) return <div className="p-2 text-sm text-muted-foreground">Waiting for the first data from this host…</div>;
 
   // Bulk selection is for page-size tables: a dashboard widget keeps its compact row actions.
-  const bulkEnabled = page === true && view.type === 'table' && (view.bulk?.length ?? 0) > 0 && !!run;
+  // No checkboxes for someone who may run none of the bulk actions: there would be nothing to do with a selection.
+  const bulkEnabled = page === true && view.type === 'table' && !!run
+    && (view.bulk ?? []).some(id => { const a = actions.get(id); return !!a && allowed(a); });
   const keyOf = (row: Row) => rowKey(row, join?.spec.as);
   const picked = selectedRows(rows, selected, join?.spec.as);
   const candidates = bulkEnabled ? bulkCandidates(view, rows, selected, actions, allowed, join?.spec.as) : [];

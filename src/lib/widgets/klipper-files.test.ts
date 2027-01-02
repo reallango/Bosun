@@ -248,7 +248,7 @@ afterEach(async () => {
 });
 
 const upload = (fake: Fake, params: Record<string, string> = {}, body: Buffer = Buffer.alloc(0)) => runStream('upload_file', {
-  moonraker_url: fake.url, control: 'control', ...params,
+  moonraker_url: fake.url, ...params,
 }, { body });
 
 describe.skipIf(!hasSh || !hasPython)('the Klipper upload action', () => {
@@ -346,15 +346,6 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper upload action', () => {
     expect(fake.requests.filter(request => request.method === 'POST')).toHaveLength(0);
   });
 
-  it('does nothing at all while the widget is set to status only', async () => {
-    const fake = await startFake(world());
-    fakes.push(fake);
-    const run = await runStream('upload_file', { moonraker_url: fake.url, control: 'status', name: 'cube.gcode', expected_bytes: '4' }, { body: Buffer.from('G28\n') });
-    expect(run.code).not.toBe(0);
-    expect(JSON.parse(run.stdout).error).toMatch(/Status only/);
-    expect(fake.requests).toHaveLength(0);
-  });
-
   it('aborts a body that is shorter than announced, so Moonraker keeps no partial file', async () => {
     const fake = await startFake(world());
     fakes.push(fake);
@@ -395,7 +386,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper upload action', () => {
     ].join('\n'));
     const jobId = crypto.randomUUID();
     const invocation = buildStreamInvocation('linux', composed('upload_file'), {
-      moonraker_url: fake.url, control: 'control', name: 'huge.gcode', expected_bytes: String(size),
+      moonraker_url: fake.url, name: 'huge.gcode', expected_bytes: String(size),
     }, { jobId, account: 'shell', declaredSize: size });
     const run = await new Promise<{ code: number | null; stdout: string; stderr: string }>(resolve => {
       const child = spawn('python3', [measure, invocation.command, file], { env: process.env });
@@ -421,7 +412,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper upload action', () => {
     const refused = await upload(fake, { name: 'cube.gcode', expected_bytes: '4' }, Buffer.from('G28\n'));
     expect(refused.code).not.toBe(0);
     expect(JSON.parse(refused.stdout).error).toMatch(/Moonraker refused/);
-    const gone = await runStream('upload_file', { moonraker_url: 'http://127.0.0.1:9', control: 'control', name: 'cube.gcode', expected_bytes: '4' }, { body: Buffer.from('G28\n') });
+    const gone = await runStream('upload_file', { moonraker_url: 'http://127.0.0.1:9', name: 'cube.gcode', expected_bytes: '4' }, { body: Buffer.from('G28\n') });
     expect(gone.code).not.toBe(0);
     expect(JSON.parse(gone.stdout).error).toMatch(/Moonraker is not reachable/);
   });
@@ -593,11 +584,11 @@ describe('the Klipper file actions in the package', () => {
     expect(pattern.test('.hidden.gcode')).toBe(true);
   });
 
-  it('asks for the permission of what each action does, and only uploads with control allowed', () => {
+  it('asks for the permission of what each action does', () => {
     expect(action('upload_file')).toMatchObject({ kind: 'upload', permission: 'klipper.files' });
     expect(action('download_file')).toMatchObject({ kind: 'download', permission: 'klipper.view' });
     expect(action('thumbnail')).toMatchObject({ kind: 'download', permission: 'klipper.view' });
-    expect(action('upload_file').when).toEqual({ field: 'config.control', equals: 'control' });
+    expect(action('upload_file').when).toBeUndefined();
     // An existing name is a conflict, not a failure: the route answers 409 and the upload block asks about it.
     expect((action('upload_file').stream as Obj).conflictExitCode).toBe(17);
     expect((action('thumbnail').stream as Obj)).toMatchObject({ type: 'image/png', disposition: 'inline', maxBytes: 2097152 });

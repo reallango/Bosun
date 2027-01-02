@@ -467,7 +467,7 @@ const FAST = { BOSUN_KLIPPER_POLL: '0.05', BOSUN_KLIPPER_BUSY_WAIT: '5', BOSUN_K
 async function act(p: Printer, script: string, params: Record<string, string> = {}, env: Record<string, string> = {}) {
   const fake = await startFake(p);
   fakes.push(fake);
-  const run = await runScript(script, { moonraker_url: fake.url, control: 'control', ...params }, { ...FAST, ...env });
+  const run = await runScript(script, { moonraker_url: fake.url, ...params }, { ...FAST, ...env });
   const lines = run.stdout.split('\n').map(line => line.trim()).filter(Boolean);
   const last = [...lines].reverse().find(line => line.startsWith('DONE ') || line.startsWith('ERROR: ')) ?? '';
   return {
@@ -516,7 +516,7 @@ describe('the Klipper update package', () => {
     const manifest = validateManifest(raw);
     expect(manifest.ok, manifest.ok ? '' : manifest.error).toBe(true);
     if (!manifest.ok) return;
-    expect(manifest.value.version).toBe('1.5.0');
+    expect(manifest.value.version).toBe('1.6.0');
     const widget = manifest.value.widgets[0];
     expect(manifest.value.requires?.api).toBe(36);
     expect(Object.keys(widget.spec?.screens ?? {})).toContain('updates');
@@ -548,17 +548,19 @@ describe('the Klipper update package', () => {
     expect((update.accept_firmware_risk as Obj).default).toBe(false);
   });
 
-  it('gates the tables on the widget setting, and leaves the row buttons to the row alone', () => {
+  it('has one table, and leaves the row buttons to the permission and the row alone', () => {
     const page = spec.screens.updates;
     const blocks = (page.blocks ?? []) as Obj[];
     const componentTables = blocks.filter(block => block.type === 'view' && block.path === 'datasets.updates.components');
-    // Two tables, as the Files screen has: the row buttons carry no condition of their own, so the table decides.
-    expect(componentTables).toHaveLength(2);
-    const withButtons = componentTables.find(table => (table.view as Obj).rowActions)!;
-    const without = componentTables.find(table => !(table.view as Obj).rowActions)!;
-    expect((withButtons.view as Obj).rowActions).toEqual(['update_component', 'rollback_component']);
-    expect(withButtons.when).toEqual({ field: 'config.control', equals: 'control' });
-    expect(without.when).toEqual({ field: 'config.control', notEquals: 'control' });
+    expect(componentTables).toHaveLength(1);
+    expect(componentTables[0].when).toBeUndefined();
+    expect((componentTables[0].view as Obj).rowActions).toEqual(['update_component', 'rollback_component']);
+    // Someone who may only look is told which permission installs an update; the risk form is not drawn for them.
+    const told = blocks.find(block => block.type === 'notice' && /permission/.test(String(block.text)))!;
+    const risk = blocks.find(block => block.type === 'editor')!;
+    const ctx = (may: boolean) => ({ can: { update_component: may, update_firmware_risk: may }, datasets: { updates: { firmwareWarning: 'x' } } });
+    expect([true, false].map(may => evalCond(told.when as Cond, ctx(may)))).toEqual([false, true]);
+    expect([true, false].map(may => evalCond(risk.when as Cond, ctx(may)))).toEqual([true, false]);
     // A row button is hidden from the row's own fields: the row action never names config.* or data.*.
     for (const id of ['update_component', 'rollback_component']) {
       const when = JSON.stringify(actions.get(id)!.when);
@@ -580,7 +582,7 @@ describe('the Klipper update package', () => {
     expect(evalCond(rollbackWhen, awaits)).toBe(false);
     expect(evalCond(rollbackWhen, done)).toBe(false);
     // The same condition in a screen context is false: a row button can never hang on something a row does not hold.
-    expect(evalCond(updateWhen, { config: { control: 'control' } })).toBe(false);
+    expect(evalCond(updateWhen, { data: { state: 'standby' } })).toBe(false);
     // The confirmation title is filled from the row's own fields, never from a parameter name.
     expect(fillText(String((actions.get('update_component')!.confirm as Obj).title), awaits as never))
       .toBe('Update mainsail?');
@@ -591,11 +593,10 @@ describe('the Klipper update package', () => {
   it('takes the printer from the widget settings, never from a caller', () => {
     const action = actions.get('update_component')!;
     const args = resolveScriptArgs(action.variants![0] as never, spec.scripts.update_component as never, {
-      config: { moonraker_url: 'http://mine:7125', control: 'control' },
-      param: { moonraker_url: 'http://theirs:7125', control: 'control', name: 'mainsail' },
+      config: { moonraker_url: 'http://mine:7125' },
+      param: { moonraker_url: 'http://theirs:7125', name: 'mainsail' },
     }) as unknown as Record<string, string>;
     expect(args.moonraker_url).toBe('http://mine:7125');
-    expect(args.control).toBe('control');
   });
 });
 
@@ -1085,28 +1086,13 @@ describe.skipIf(!hasPython)('updating one component', () => {
     expect(addon.upgrades).toEqual([]);
   });
 
-  it('refuses every action when the widget is set to status only, before it touches the printer', async () => {
+  it('refuses a call that names no widget, before anything is sent', async () => {
     for (const script of ['check_updates', 'update_component', 'rollback_component']) {
-      const p = printer();
-      const fake = await startFake(p);
-      fakes.push(fake);
-      const params: Record<string, string> = script === 'check_updates' ? {} : { name: 'mainsail' };
-      const run = await runScript(script, { moonraker_url: fake.url, control: 'status', ...params }, FAST);
+      const run = await runScript(script, script === 'check_updates' ? {} : { name: 'mainsail' }, FAST);
       expect(run.code, script).toBe(1);
-      expect(run.stdout, script).toMatch(/ERROR: .*Status only/);
-      expect(p.requests, script).toEqual([]);
+      expect(run.stdout, script).toMatch(/needs the settings of a Klipper widget/);
+      expect(run.stderr, script).not.toMatch(/KeyError|Traceback/);
     }
-  });
-
-  it('refuses a call that carries no control setting at all', async () => {
-    const p = printer();
-    const fake = await startFake(p);
-    fakes.push(fake);
-    const run = await runScript('update_component', { moonraker_url: fake.url, name: 'mainsail' }, FAST);
-    expect(run.code).toBe(1);
-    expect(run.stdout).toMatch(/Status only/);
-    expect(run.stderr).not.toMatch(/KeyError|Traceback/);
-    expect(p.requests).toEqual([]);
   });
 });
 

@@ -44,6 +44,11 @@ export interface ViewContext {
   datasets?: Record<string, unknown>;
   /** Screens: how each `load` alias is doing, so a joined table can say "Checking…" until its other list arrives. */
   datasetState?: Record<string, DatasetLoadState>;
+  /**
+   * Screens: what the person looking may do here, by action id (level 36), so a `when` can hide a whole form from someone
+   * without the permission: `{ "field": "can.preheat", "equals": true }`. Only what is drawn: the server checks again.
+   */
+  can?: Record<string, boolean>;
   /** The id of the screen being shown, and the values of a task it is reopened from (secrets are placeholders only the server can resolve). */
   screenId?: string;
   restore?: { values: Record<string, unknown>; savedFrom: string };

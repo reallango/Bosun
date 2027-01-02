@@ -868,7 +868,7 @@ describe('the Klipper package', () => {
     if (!manifest.ok) return;
     expect(manifest.value.id).toBe('klipper');
     expect(manifest.value.name).toBe('Klipper printer');
-    expect(manifest.value.version).toBe('1.5.0');
+    expect(manifest.value.version).toBe('1.6.0');
     expect(manifest.value.requires?.api).toBe(36);
     expect(manifest.value.requires?.api).toBeLessThanOrEqual(WIDGET_API_LEVEL);
     // 36 is the level of the camera (`spec.camera`, the `camera` block), of the `columns` and `upload` blocks and of
@@ -1022,24 +1022,24 @@ describe('the Klipper package', () => {
     expect(widget.spec.datasets.summary.cacheSec).toBe(15);
     const settings = widget.config_schema as { key: string; default?: unknown; requires_permission?: string }[];
     expect(settings.map(s => s.key)).toEqual([
-      'moonraker_url', 'title', 'control', 'pla_nozzle', 'petg_nozzle', 'abs_nozzle', 'tpu_nozzle', 'pla_bed',
+      'moonraker_url', 'title', 'pla_nozzle', 'petg_nozzle', 'abs_nozzle', 'tpu_nozzle', 'pla_bed',
       'petg_bed', 'abs_bed', 'tpu_bed', 'camera', 'camera_name', 'camera_url', 'camera_every_sec',
       'camera_keep_every_sec', 'camera_keep_days', 'camera_max_mb',
     ]);
-    // The control switch, the address and every preset are guarded by the admin permission of this package: pointing
+    // The address and every preset are guarded by the admin permission of this package: pointing
     // the widget at another printer, or changing what "preheat" heats to, is an admin's decision, not a viewer's.
     expect(settings.filter(s => s.requires_permission).map(s => s.key)).toEqual([
-      'moonraker_url', 'control', 'pla_nozzle', 'petg_nozzle', 'abs_nozzle', 'tpu_nozzle', 'pla_bed', 'petg_bed',
+      'moonraker_url', 'pla_nozzle', 'petg_nozzle', 'abs_nozzle', 'tpu_nozzle', 'pla_bed', 'petg_bed',
       'abs_bed', 'tpu_bed', 'camera_url',
     ]);
     for (const setting of settings.filter(s => s.requires_permission)) {
       expect(setting.requires_permission, setting.key).toBe('klipper.admin');
     }
-    expect(settings[2].requires_permission).toBe('klipper.admin');
-    expect(settings[2].default).toBe('status');
+    // Who may act is a permission, never a setting of the widget.
+    expect(JSON.stringify(manifest.ok && manifest.value)).not.toMatch(/config\.control|status only/i);
     // The presets are the ones the README documents.
-    expect(settings.slice(3, 7).map(s => s.default)).toEqual([200, 235, 245, 220]);
-    expect(settings.slice(7, 11).map(s => s.default)).toEqual([60, 80, 100, 50]);
+    expect(settings.slice(2, 6).map(s => s.default)).toEqual([200, 235, 245, 220]);
+    expect(settings.slice(6, 10).map(s => s.default)).toEqual([60, 80, 100, 50]);
     expect(settings[0].default).toBe('http://127.0.0.1:7125');
     const params = (widget.spec.scripts.status as { params: Record<string, { pattern: string; default: string }> }).params;
     expect(params.moonraker_url.default).toBe('http://127.0.0.1:7125');
@@ -2020,10 +2020,10 @@ describe('the Klipper controls on the screens', () => {
   };
 
   /** The buttons one person sees on the Print look at one size: what the framework would draw, from the real rules. */
-  const buttonsAt = (size: { w: number; h: number }, data: Reading, control: string, permissions: Set<string>) => {
+  const buttonsAt = (size: { w: number; h: number }, data: Reading, permissions: Set<string>) => {
     const px = sizeInPixels(toGridSize(size));
     const body = { w: px.w - 24, h: px.h - 36 - 24 };
-    const ctx = { data, config: { look: 'print', control } };
+    const ctx = { data, config: { look: 'print' } };
     const block = spec.view.blocks.find(b => b.type === 'buttons' && (!b.when || evalCond(b.when, ctx))) as
       Extract<Block, { type: 'buttons' }> | undefined;
     if (!block) return [];
@@ -2051,47 +2051,39 @@ describe('the Klipper controls on the screens', () => {
   it('offers pause, cancel and the files on a printing printer, and only what fits', () => {
     const everything = granted('klipper.view', 'klipper.start', 'klipper.pause', 'klipper.cancel');
     // The default size shows the row; the smallest look hides it, and the menu stays.
-    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', everything)).toEqual(['pause', 'cancel']);
-    expect(buttonsAt({ w: 4, h: 3 }, printing(), 'control', everything)).toEqual([]);
-    expect(buttonsAt({ w: 6, h: 5 }, paused(), 'control', everything)).toEqual(['resume', 'cancel']);
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), everything)).toEqual(['pause', 'cancel']);
+    expect(buttonsAt({ w: 4, h: 3 }, printing(), everything)).toEqual([]);
+    expect(buttonsAt({ w: 6, h: 5 }, paused(), everything)).toEqual(['resume', 'cancel']);
     // An idle printer starts a file from the same row.
-    expect(buttonsAt({ w: 6, h: 5 }, idle(), 'control', everything)).toEqual(['files_open']);
-    // "Status only" hides every button of the row, whatever the state.
-    for (const data of [printing(), paused(), idle()]) {
-      expect(buttonsAt({ w: 6, h: 5 }, data, 'status', everything)).toEqual([]);
-      expect(buttonsAt({ w: 6, h: 5 }, data, '', everything)).toEqual([]);
-    }
+    expect(buttonsAt({ w: 6, h: 5 }, idle(), everything)).toEqual(['files_open']);
     // A person without the permission of an action does not see its button.
-    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', granted('klipper.view'))).toEqual([]);
-    expect(buttonsAt({ w: 6, h: 5 }, printing(), 'control', granted('klipper.view', 'klipper.pause')))
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), granted('klipper.view'))).toEqual([]);
+    expect(buttonsAt({ w: 6, h: 5 }, printing(), granted('klipper.view', 'klipper.pause')))
       .toEqual(['pause']);
     // Browsing the files needs the viewer permission alone: the screen can print and delete nothing without its own.
-    expect(buttonsAt({ w: 6, h: 5 }, idle(), 'control', granted('klipper.view'))).toEqual(['files_open']);
+    expect(buttonsAt({ w: 6, h: 5 }, idle(), granted('klipper.view'))).toEqual(['files_open']);
   });
 
   it('never relies on hiding a button: the server refuses the same actions without it', () => {
     // `when` and the permission of an action only decide what the browser draws: `actionApplies` is the whole rule,
-    // and the package's scripts check the setting and the printer's state again, on the server (see the control tests).
-    expect(actions.get('pause')!.when).toEqual({ all: [{ field: 'config.control', equals: 'control' },
-      { field: 'data.state', equals: 'printing' }] });
-    // `start` and `delete_file` are row buttons: their table carries the condition (see the Files table test).
-    for (const id of ['pause', 'resume', 'cancel', 'emergency_stop', 'set_temperature', 'preheat', 'heaters_off',
+    // and the package's scripts check the printer's state again, on the server (see the control tests).
+    expect(actions.get('pause')!.when).toEqual({ field: 'data.state', equals: 'printing' });
+    for (const id of ['start', 'delete_file', 'upload_file', 'check_updates', 'update_component', 'update_firmware_risk',
+      'rollback_component', 'pause', 'resume', 'cancel', 'emergency_stop', 'set_temperature', 'preheat', 'heaters_off',
       'firmware_restart']) {
-      const a = actions.get(id)!;
-      expect(JSON.stringify(a.when), id).toContain('config.control');
+      // The server checks the permission of the action itself, and a viewer holds none of these.
+      const permission = manifest.ok && manifest.value.permissions.find(p => p.id === actions.get(id)!.permission);
+      expect(permission, id).toMatchObject({ defaultLevel: 'admin', scope: 'server' });
     }
   });
 
-  it('keeps the emergency stop reachable, apart, and always allowed while control is on', () => {
+  it('keeps the emergency stop reachable, apart, and offered in every state', () => {
     const estop = actions.get('emergency_stop')!;
     expect(estop.confirm).toMatchObject({ destructive: true });
     expect(estop.confirm!.text).toMatch(/needs a firmware restart/);
-    // It is drawn on every state a printer can be in, and only the control setting takes it away.
+    // It is drawn on every state a printer can be in, and only the permission takes it away.
     for (const data of [printing(), paused(), idle()]) {
-      for (const control of ['control', 'status']) {
-        const applies = actionApplies(publicAction('emergency_stop'), { data, config: { look: 'print', control } });
-        expect(applies, `${data.state}/${control}`).toBe(control === 'control');
-      }
+      expect(actionApplies(publicAction('emergency_stop'), { data, config: { look: 'print' } }), String(data.state)).toBe(true);
     }
     // On the Control page it is a red notice of its own, not a section somebody has to open first: the warning and the
     // button are the same line, right under the print buttons and above everything that changes a temperature.
@@ -2104,7 +2096,7 @@ describe('the Klipper controls on the screens', () => {
     expect(notice.level).toBe('error');
     expect(notice.actionLabel).toBe('Emergency stop');
     expect(notice.text).toMatch(/firmware restart/);
-    expect(notice.when).toEqual({ field: 'config.control', equals: 'control' });
+    expect(notice.when).toEqual({ field: 'can.emergency_stop', equals: true });
     // Nothing on the page hides it behind a state, a look or a tab: it is not inside a closed section.
     const inSection = control.blocks.some(block => block.type === 'section'
       && walkBlocks((block as Extract<Block, { type: 'section' }>).blocks).includes(notice));
@@ -2136,31 +2128,24 @@ describe('the Klipper controls on the screens', () => {
     expect(files.load).toEqual({ files: { dataset: 'files', args: {} } });
     expect(spec.menu.map(entry => entry.id)).toEqual(['files', 'control', 'updates']);
     const views = files.blocks.filter(block => block.type === 'view') as Extract<Block, { type: 'view' }>[];
-    // Two tables, one with the row buttons and one without: a row action is tested against its row alone, so a setting
-    // cannot take a single button away (see the test below). Everything else about them is the same.
-    expect(views).toHaveLength(2);
-    expect(views[0].when).toEqual({ field: 'config.control', equals: 'control' });
-    expect(views[1].when).toEqual({ field: 'config.control', notEquals: 'control' });
-    const [table, readOnly] = views.map(view => view.view as { type: string; columns: unknown[]; rowActions?: string[];
-      bulk?: string[]; filter?: unknown; defaultSort?: unknown });
-    expect(readOnly.columns).toEqual(table.columns);
-    expect(readOnly.filter).toEqual(table.filter);
+    // One table for everyone: each row button and the checkboxes hide without the permission of their action.
+    expect(views).toHaveLength(1);
+    expect(views[0].when).toBeUndefined();
+    const table = views[0].view as { type: string; columns: unknown[]; rowActions?: string[];
+      bulk?: string[]; filter?: unknown; defaultSort?: unknown };
     expect(table.type).toBe('table');
     expect(table.rowActions).toEqual(['start', 'download_file', 'delete_file']);
     expect(table.bulk).toEqual(['delete_file']);
-    // Downloading only reads, so it stays when control is off.
-    expect(readOnly.rowActions).toEqual(['download_file']);
-    expect(readOnly.bulk).toBeUndefined();
     // The free space is at the top, and it is the printer's own number.
     const info = files.blocks.find(block => block.type === 'info') as Extract<Block, { type: 'info' }>;
     expect(info.items!.map(item => item.label)).toEqual(['Files', 'Free on the G-code disk', 'Disk used']);
     expect(info.items!.map(item => item.value)).toEqual([
       '{datasets.files.count}', '{datasets.files.diskFreeBytes}', '{datasets.files.diskUsedPct}',
     ]);
-    // The upload block sits above the table, and it only appears while control is allowed.
+    // The upload block sits above the table, and it hides itself from someone without the permission.
     const upload = files.blocks.find(block => block.type === 'upload') as Extract<Block, { type: 'upload' }>;
     expect(upload).toMatchObject({ action: 'upload_file', accept: '.gcode,.g,.gco', overwrite: 'overwrite' });
-    expect(upload.when).toEqual({ field: 'config.control', equals: 'control' });
+    expect(upload.when).toBeUndefined();
     // The file transfer itself is a stream action of its own kind (see the upload tests).
     expect(spec.actions.filter(action => (action as { kind?: string }).kind === 'upload').map(a => a.id))
       .toEqual(['upload_file']);
@@ -2195,32 +2180,16 @@ describe('the Klipper controls on the screens', () => {
     expect(history.columns.find(one => one.title === 'Duration')).toMatchObject({ value: '{durationLabel}', format: 'text' });
   });
 
-  it('draws the row buttons of the Files table only where a row action can see the setting', () => {
-    // `rowButtons` tests an action's `when` against the ROW alone (DeclarativeWidget), never against the screen's
-    // context, so `config.control` is undefined there and a `when` naming it would hide the button for everybody. The
-    // gate is therefore the table block, which the real evaluation does read with the screen's context.
+  it('draws the row buttons of the Files table by permission', () => {
     const files = spec.screens.files;
-    const views = files.blocks.filter(block => block.type === 'view') as Extract<Block, { type: 'view' }>[];
-    const withButtons = views.find(view => (view.view as { rowActions?: string[] }).rowActions?.length === 3)!;
-    const withoutButtons = views.find(view => (view.view as { rowActions?: string[] }).rowActions?.length === 1)!;
-    const row = { path: 'benchy.gcode', printable: true };
-    const ctx = { data: idle(), config: { look: 'files', control: 'control' }, datasets: { files: { files: [row] } } };
-    const drawn = (view: Extract<Block, { type: 'view' }>, control: string) => {
-      const here = { ...ctx, config: { ...ctx.config, control } };
-      if (!evalCond(view.when!, here)) return [];
-      const table = view.view as { rowActions?: string[] };
-      return (table.rowActions ?? []).map(id => publicAction(id)).filter(a => !a.when || evalCond(a.when, row)).map(a => a.id);
-    };
-    expect(drawn(withButtons, 'control')).toEqual(['start', 'download_file', 'delete_file']);
-    expect(drawn(withButtons, 'status')).toEqual([]);
-    // Downloading only reads: it is on the read-only table too, and it never carries a setting of its own.
-    expect(drawn(withoutButtons, 'control')).toEqual([]);
-    expect(drawn(withoutButtons, 'status')).toEqual(['download_file']);
-    // So neither action may carry a `when` of its own: it would hide the button for everybody. The table decides, and
-    // the script checks the setting and the printer's state again before anything is sent.
-    expect(publicAction('start').when).toBeUndefined();
-    expect(publicAction('delete_file').when).toBeUndefined();
-    expect(publicAction('download_file').when).toBeUndefined();
+    const table = (files.blocks.find(block => block.type === 'view') as Extract<Block, { type: 'view' }>).view as { rowActions?: string[] };
+    const drawn = (permissions: Set<string>) => (table.rowActions ?? []).map(id => publicAction(id))
+      .filter(a => permissions.has(String(a.permission))).map(a => a.id);
+    expect(drawn(granted('klipper.view'))).toEqual(['download_file']);
+    expect(drawn(granted('klipper.view', 'klipper.start'))).toEqual(['start', 'download_file']);
+    expect(drawn(granted('klipper.view', 'klipper.start', 'klipper.files'))).toEqual(['start', 'download_file', 'delete_file']);
+    // `rowButtons` tests a `when` against the ROW alone, so none of them may carry one that names anything else.
+    for (const id of ['start', 'delete_file', 'download_file']) expect(publicAction(id).when, id).toBeUndefined();
   });
 
   it('shows the Control page: state, temperatures with their controls, the print buttons and the history', () => {
@@ -2242,10 +2211,10 @@ describe('the Klipper controls on the screens', () => {
     expect(stats[0].items[1]).toMatchObject({ value: '{datasets.summary.progressPct}', unit: '%', bar: '{datasets.summary.progressPct}' });
     expect(stats[0].items[2]).toMatchObject({ value: '{datasets.summary.nozzle.temp}', format: 'temp' });
     expect(stats[0].items[3]).toMatchObject({ value: '{datasets.summary.bed.temp}', format: 'temp' });
-    // The buttons of the page are the print controls, and the page only offers them while control is allowed.
+    // The buttons of the page are the print controls, and each hides without its permission.
     const buttons = blocks.filter(block => block.type === 'buttons') as Extract<Block, { type: 'buttons' }>[];
     expect(buttons[0].actions).toEqual(['pause', 'resume', 'cancel']);
-    expect(buttons[0].when).toEqual({ field: 'config.control', equals: 'control' });
+    expect(buttons[0].when).toBeUndefined();
     expect(buttons.map(block => block.actions).flat()).toContain('firmware_restart');
     // The temperature controls are editors that submit the temperature action with the heater they hold.
     const editors = blocks.filter(block => block.type === 'editor') as Extract<Block, { type: 'editor' }>[];
@@ -2255,11 +2224,11 @@ describe('the Klipper controls on the screens', () => {
     expect(preheat.submits.map(submit => submit.action)).toEqual(['preheat', 'heaters_off']);
     // The heater field is a select filled from the printer's own heaters, never a list this package writes itself.
     expect(setTemperature.fields[0]).toMatchObject({ input: 'select', optionsFrom: { path: 'datasets.summary.heaters', value: 'name' } });
-    expect(setTemperature.when).toEqual({ field: 'config.control', equals: 'control' });
+    expect(setTemperature.when).toEqual({ field: 'can.set_temperature', equals: true });
     // Preheating is only offered while nothing prints.
-    const offered = (state: string, control = 'control') => evalCond(preheat.when!, { config: { control }, datasets: { summary: { state } } });
+    const offered = (state: string, preheats = true) => evalCond(preheat.when!, { can: { preheat: preheats }, datasets: { summary: { state } } });
     expect(['standby', 'complete', 'cancelled'].map(state => offered(state))).toEqual([true, true, true]);
-    expect([offered('printing'), offered('paused'), offered('standby', 'status')]).toEqual([false, false, false]);
+    expect([offered('printing'), offered('paused'), offered('standby', false)]).toEqual([false, false, false]);
     const heaters = blocks.filter(block => block.type === 'view')
       .map(block => (block as { path?: string }).path).filter(p => p === 'datasets.summary.heaters');
     expect(heaters).toHaveLength(1);
@@ -2268,7 +2237,7 @@ describe('the Klipper controls on the screens', () => {
     expect(jobs).toHaveLength(1);
     // Below the columns, over the full width: the upload block and the Files table, then the history and the rest.
     expect(control.blocks.map(block => block.type)).toEqual([
-      'notice', 'notice', 'notice', 'columns', 'section', 'upload', 'notice', 'notice', 'view', 'view', 'section', 'section',
+      'notice', 'notice', 'columns', 'section', 'upload', 'notice', 'notice', 'view', 'section', 'section',
     ]);
     // The closed sections hold the kept camera pictures, the history and the leftovers ("More"), so the page stays one screen long.
     const sections = control.blocks.filter(block => block.type === 'section') as Extract<Block, { type: 'section' }>[];
@@ -2278,17 +2247,21 @@ describe('the Klipper controls on the screens', () => {
     // Nothing is on the page twice: one live camera, one pause/resume/cancel row, one table of each list.
     expect(blocks.filter(block => block.type === 'camera' && (block as { mode: string }).mode === 'live')).toHaveLength(1);
     expect(blocks.filter(block => block.type === 'buttons' && (block as { actions: string[] }).actions.includes('pause'))).toHaveLength(1);
-    // The "Status only" notice is on the page, so nobody wonders why nothing can be pressed.
+    // Without the permission a form or the red notice is gone as a whole, never left behind without its button.
     const notices = blocks.filter(block => block.type === 'notice') as Extract<Block, { type: 'notice' }>[];
-    expect(notices.some(notice => JSON.stringify(notice).includes('Status only'))).toBe(true);
-    // Every control of the page reads the setting with the real evaluation, and none of them is offered without it.
-    const ctx = { data: idle(), config: { look: 'control', control: 'status' }, datasets: {} };
     const shown = (block: Block, here: Record<string, unknown>) => !('when' in block) || !block.when || evalCond(block.when, here);
-    for (const block of [...buttons, ...editors, ...notices.filter(notice => (notice as { action?: string }).action)]) {
-      expect(shown(block, ctx), JSON.stringify(block).slice(0, 60)).toBe(false);
-      expect(shown(block, { ...ctx, config: { look: 'control', control: 'control' } }),
-        JSON.stringify(block).slice(0, 60)).toBe(true);
+    const all = Object.fromEntries(spec.actions.map(a => [a.id, true]));
+    const gated = [...editors, sections[2], ...notices.filter(notice => (notice as { action?: string }).action)] as Block[];
+    expect(gated).toHaveLength(4);
+    for (const block of gated) {
+      const where = JSON.stringify(block).slice(0, 60);
+      expect(shown(block, { data: idle(), datasets: {}, can: {} }), where).toBe(false);
+      expect(shown(block, { data: idle(), datasets: {}, can: all }), where).toBe(true);
     }
+    // Every `can.<action>` the pages name is an action of this package: a typo would hide the block from everybody.
+    const named = [...JSON.stringify(spec.screens).matchAll(/"can\.([a-z_]+)"/g)].map(m => m[1]);
+    expect(named.length).toBeGreaterThan(4);
+    for (const id of named) expect(actions.has(id), id).toBe(true);
   });
 
   it('keeps every control off the Print look, which stays a read-only tile row with its buttons', () => {
@@ -2456,9 +2429,9 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
   const WITH_CHAMBER = [...DEFAULT_OBJECTS, 'heater_generic chamber'];
   const chamberStatus = { 'heater_generic chamber': { temperature: 30.1, target: 0 } };
 
-  /** The parameters the runtime hands a control script for one widget: its own address and its own control setting. */
-  const widgetParams = (url: string | null, control: string | null, more: Record<string, string> = {}) =>
-    ({ moonraker_url: url ?? '', control: control ?? '', ...more });
+  /** The parameters the runtime hands a control script for one widget: its own address. */
+  const widgetParams = (url: string | null, more: Record<string, string> = {}) =>
+    ({ moonraker_url: url ?? '', ...more });
 
   /** Run one control script and read the one JSON line it prints. */
   async function run(script: string, params: Record<string, string>) {
@@ -2476,7 +2449,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
   const endpoints = (fake: Fake) => writes(fake).map(request => new URL(request.path, 'http://127.0.0.1').pathname);
   const sentScript = (request: Req) => new URL(request.path, 'http://127.0.0.1').searchParams.get('script');
 
-  /** Every control script with parameters that would otherwise be valid, so only the setting refuses it. */
+  /** Every control script with parameters that would otherwise be valid, so only a missing address refuses it. */
   const everyAction: [string, Record<string, string>][] = [
     ['start', { file: 'benchy.gcode' }],
     ['command', { command: 'pause' }],
@@ -2485,32 +2458,9 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     ['delete_file', { file: 'benchy.gcode' }],
   ];
 
-  it('refuses every action on the server when the widget is set to status only, before it touches the printer', async () => {
+  it('refuses a call that names no widget, instead of failing on it', async () => {
     for (const [script, params] of everyAction) {
-      for (const control of ['status', '', 'Status', 'control ', '1', 'allow']) {
-        const fake = await printer({ printState: 'standby' });
-        const { code, answer } = await run(script, widgetParams(fake.url, control, params));
-        const where = `${script} with "${control}"`;
-        expect(answer, where).not.toBeNull();
-        expect(answer!.ok, where).toBe(false);
-        expect(answer!.error, where).toMatch(/Status only/);
-        expect(code, where).toBe(1);
-        // Nothing at all reaches the printer: the refusal happens before the first read.
-        expect(fake.requests, where).toEqual([]);
-      }
-    }
-  }, 60_000);
-
-  it('refuses a call that carries no control setting at all, instead of failing on it', async () => {
-    // The setting is what a REST or MCP caller never sends: a missing parameter must read as "status only", not as a
-    // traceback. `gate` reads both parameters with a default for exactly this reason.
-    for (const [script, params] of everyAction) {
-      const bare = await run(script, { moonraker_url: (await printer({ printState: 'standby' })).url, ...params });
-      expect(bare.code, script).toBe(1);
-      expect(bare.answer!.ok, script).toBe(false);
-      expect(bare.answer!.error, script).toMatch(/Status only/);
-      expect(bare.stderr, script).not.toMatch(/KeyError|Traceback/);
-      const noAddress = await run(script, { control: 'control', ...params });
+      const noAddress = await run(script, params);
       expect(noAddress.answer!.ok, script).toBe(false);
       expect(noAddress.answer!.error, script).toMatch(/needs the settings of a Klipper widget/);
       expect(noAddress.stderr, script).not.toMatch(/KeyError|Traceback/);
@@ -2519,11 +2469,11 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('refuses when the widget\'s settings are not there, and says why', async () => {
     for (const [script, params] of everyAction) {
-      const none = await run(script, widgetParams(null, 'control', params));
+      const none = await run(script, widgetParams(null, params));
       expect(none.answer!.ok, script).toBe(false);
       expect(none.answer!.error, script).toMatch(/needs the settings of a Klipper widget/);
       // An address a caller could plant is not a widget setting either.
-      const bogus = await run(script, widgetParams('http://printer/../evil', 'control', params));
+      const bogus = await run(script, widgetParams('http://printer/../evil', params));
       expect(bogus.answer!.ok, script).toBe(false);
       expect(bogus.answer!.error, script).toMatch(/address/i);
     }
@@ -2535,26 +2485,19 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     const action = spec.actions.find(a => a.id === 'start')!;
     // What the runtime does with a REST or MCP call that carries an address of its own: the variant's setting wins.
     const args = resolveScriptArgs(action.variants![0], spec.scripts.start as never, {
-      config: { moonraker_url: mine.url, control: 'control' },
-      param: { moonraker_url: theirs.url, control: 'control', file: 'benchy.gcode' },
+      config: { moonraker_url: mine.url },
+      param: { moonraker_url: theirs.url, file: 'benchy.gcode' },
     }) as unknown as Record<string, string>;
     expect(args.moonraker_url).toBe(mine.url);
-    expect(args.control).toBe('control');
     const result = await run('start', args);
     expect(result.answer!.ok, result.stdout).toBe(true);
     expect(theirs.requests, 'the caller\'s printer was never asked').toEqual([]);
     expect(endpoints(mine)).toEqual(['/printer/print/start']);
-    // And the same call with the widget set to status only refuses, whatever the caller asks for.
-    const refused = resolveScriptArgs(action.variants![0], spec.scripts.start as never, {
-      config: { moonraker_url: mine.url, control: 'status' },
-      param: { moonraker_url: theirs.url, control: 'control', file: 'benchy.gcode' },
-    }) as unknown as Record<string, string>;
-    expect(refused.control).toBe('status');
   }, 60_000);
 
   it('starts a listed file, and only a listed file', async () => {
     const fake = await printer({ printState: 'standby' });
-    const ok = await run('start', widgetParams(fake.url, 'control', { file: 'parts/bracket.gcode' }));
+    const ok = await run('start', widgetParams(fake.url, { file: 'parts/bracket.gcode' }));
     expect(ok.answer, ok.stdout).toMatchObject({ ok: true, confirmed: true });
     expect(ok.answer!.message).toContain('parts/bracket.gcode');
     expect(endpoints(fake)).toEqual(['/printer/print/start']);
@@ -2569,7 +2512,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
       'GCodes/benchy.gcode', 'benchy.gcode%00', 'PRINT_START', 'benchy.gcode\r\nM112'];
     for (const file of hostile) {
       const fake = await printer({ printState: 'standby' });
-      const { answer } = await run('start', widgetParams(fake.url, 'control', { file }));
+      const { answer } = await run('start', widgetParams(fake.url, { file }));
       expect(answer!.ok, file).toBe(false);
       expect(answer!.error, file).toMatch(/not one of the files Moonraker lists/);
       expect(writes(fake), file).toEqual([]);
@@ -2581,7 +2524,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
       'parts/with space/bracket.gcode'];
     for (const name of names) {
       const fake = await printer({ printState: 'standby', files: [fileEntry(name)] });
-      const { answer } = await run('start', widgetParams(fake.url, 'control', { file: name }));
+      const { answer } = await run('start', widgetParams(fake.url, { file: name }));
       expect(answer!.ok, `${name}: ${answer?.error ?? undefined}`).toBe(true);
       expect(new URL(writes(fake)[0].path, 'http://127.0.0.1').searchParams.get('filename'), name).toBe(name);
     }
@@ -2598,7 +2541,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     ];
     for (const [live, expected] of cases) {
       const fake = await printer({ printState: 'standby', ...live });
-      const { answer } = await run('start', widgetParams(fake.url, 'control', { file: 'benchy.gcode' }));
+      const { answer } = await run('start', widgetParams(fake.url, { file: 'benchy.gcode' }));
       expect(answer!.ok, JSON.stringify(live)).toBe(false);
       expect(answer!.error, JSON.stringify(live)).toMatch(expected);
       expect(writes(fake), JSON.stringify(live)).toEqual([]);
@@ -2607,7 +2550,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('starts a new print from a failed one, which Klipper allows once it is ready', async () => {
     const fake = await printer({ printState: 'error', filename: 'old.gcode' });
-    const { answer } = await run('start', widgetParams(fake.url, 'control', { file: 'benchy.gcode' }));
+    const { answer } = await run('start', widgetParams(fake.url, { file: 'benchy.gcode' }));
     expect(answer, answer?.error).toMatchObject({ ok: true, confirmed: true });
     expect(endpoints(fake)).toEqual(['/printer/print/start']);
   }, 60_000);
@@ -2617,7 +2560,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     const out = await startFake(world({ objects, live: { printState: 'standby', connected: true,
       extra: { 'filament_switch_sensor runout': { filament_detected: false, enabled: true } } } }));
     fakes.push(out);
-    const { answer } = await run('start', widgetParams(out.url, 'control', { file: 'benchy.gcode' }));
+    const { answer } = await run('start', widgetParams(out.url, { file: 'benchy.gcode' }));
     expect(answer!.ok).toBe(false);
     expect(answer!.error).toMatch(/filament sensor reports no filament \(Runout\)/);
     expect(writes(out)).toEqual([]);
@@ -2625,7 +2568,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     const off = await startFake(world({ objects, live: { printState: 'standby', connected: true,
       extra: { 'filament_switch_sensor runout': { filament_detected: false, enabled: false } } } }));
     fakes.push(off);
-    const allowed = await run('start', widgetParams(off.url, 'control', { file: 'benchy.gcode' }));
+    const allowed = await run('start', widgetParams(off.url, { file: 'benchy.gcode' }));
     expect(allowed.answer!.ok, allowed.stdout).toBe(true);
   }, 60_000);
 
@@ -2643,7 +2586,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     ];
     for (const [command, live, endpoint, expected] of cases) {
       const fake = await printer({ printState: 'printing', filename: 'benchy.gcode', ...live });
-      const { answer } = await run('command', widgetParams(fake.url, 'control', { command }));
+      const { answer } = await run('command', widgetParams(fake.url, { command }));
       const where = `${command} in ${live.printState}`;
       if (endpoint) {
         expect(answer!.ok, where).toBe(true);
@@ -2661,7 +2604,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('stops the printer at once, whatever it is doing, and polls for the shutdown', async () => {
     const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
-    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'emergency_stop' }));
+    const { answer } = await run('command', widgetParams(fake.url, { command: 'emergency_stop' }));
     expect(answer, fake.requests.map(request => request.path).join(' ')).toMatchObject({ ok: true, confirmed: true });
     expect(answer!.message).toMatch(/Klipper is now in shutdown/);
     expect(answer!.message).toMatch(/needs a firmware restart/);
@@ -2670,23 +2613,23 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     expect(fake.requests.some(request => request.path.includes('/printer/gcode'))).toBe(false);
     // A printer already shut down takes one too: it is the button a person presses when everything else is wrong.
     const down = await printer({ klippy: 'shutdown', printState: 'error' });
-    const again = await run('command', widgetParams(down.url, 'control', { command: 'emergency_stop' }));
+    const again = await run('command', widgetParams(down.url, { command: 'emergency_stop' }));
     expect(again.answer!.ok).toBe(true);
     expect(endpoints(down)).toEqual(['/printer/emergency_stop']);
   }, 60_000);
 
   it('restarts the firmware only when a print would not be thrown away', async () => {
     const idle = await printer({ printState: 'standby' });
-    const ok = await run('command', widgetParams(idle.url, 'control', { command: 'firmware_restart' }));
+    const ok = await run('command', widgetParams(idle.url, { command: 'firmware_restart' }));
     expect(ok.answer!.ok, ok.stdout).toBe(true);
     expect(endpoints(idle)).toEqual(['/printer/firmware_restart']);
     const shutdown = await printer({ klippy: 'shutdown', printState: 'error' });
-    const again = await run('command', widgetParams(shutdown.url, 'control', { command: 'firmware_restart' }));
+    const again = await run('command', widgetParams(shutdown.url, { command: 'firmware_restart' }));
     expect(again.answer!.ok, again.stdout).toBe(true);
     for (const live of [{ printState: 'printing' }, { printState: 'paused' },
       { printState: 'standby', idle: 'Printing' }, { klippy: 'startup' }]) {
       const fake = await printer({ printState: 'standby', ...live });
-      const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'firmware_restart' }));
+      const { answer } = await run('command', widgetParams(fake.url, { command: 'firmware_restart' }));
       expect(answer!.ok, JSON.stringify(live)).toBe(false);
       expect(writes(fake), JSON.stringify(live)).toEqual([]);
     }
@@ -2694,14 +2637,14 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('sends one fixed G-code line for a temperature, and nothing a caller wrote', async () => {
     const fake = await printer({ printState: 'standby', targets: { extruder: 0, heater_bed: 0 } });
-    const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target: '200' }));
+    const { answer } = await run('temperature', widgetParams(fake.url, { heater: 'extruder', target: '200' }));
     expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true, confirmed: true });
     expect(endpoints(fake)).toEqual(['/printer/gcode/script']);
     expect(sentScript(writes(fake)[0])).toBe('SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200');
     expect(fake.requests.some(request => request.path.includes('configfile=settings'))).toBe(true);
     // Every heater the printer reports can be set, by the name the widget shows it.
     const bed = await printer({ printState: 'standby' });
-    const bedAnswer = await run('temperature', widgetParams(bed.url, 'control', { heater: 'bed', target: '60' }));
+    const bedAnswer = await run('temperature', widgetParams(bed.url, { heater: 'bed', target: '60' }));
     expect(bedAnswer.answer!.ok, bedAnswer.stdout).toBe(true);
     expect(sentScript(writes(bed)[0])).toBe('SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=60');
   }, 60_000);
@@ -2711,14 +2654,14 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
       'M104 S300', 'G28', '/extruder', '../extruder', 'heater_generic chamber; M112'];
     for (const heater of heaters) {
       const fake = await printer({ printState: 'standby' });
-      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater, target: '200' }));
+      const { answer } = await run('temperature', widgetParams(fake.url, { heater, target: '200' }));
       expect(answer!.ok, heater).toBe(false);
       expect(writes(fake), heater).toEqual([]);
     }
     // The number is a number: text, a second command and an out-of-range target are refused before anything is sent.
     for (const target of ['abc', '200; M112', '200 M104 S300', '-5', '1000', '1e9', '200\nM112']) {
       const fake = await printer({ printState: 'standby' });
-      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target }));
+      const { answer } = await run('temperature', widgetParams(fake.url, { heater: 'extruder', target }));
       expect(answer!.ok, target).toBe(false);
       expect(writes(fake), target).toEqual([]);
     }
@@ -2726,22 +2669,22 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('never heats above the heater\'s own max_temp, and never cools during a print', async () => {
     const above = await printer({ printState: 'standby' });
-    const hot = await run('temperature', widgetParams(above.url, 'control', { heater: 'extruder', target: '301' }));
+    const hot = await run('temperature', widgetParams(above.url, { heater: 'extruder', target: '301' }));
     expect(hot.answer!.ok).toBe(false);
     expect(hot.answer!.error).toMatch(/not allowed above 300 \u00b0C/);
     expect(writes(above)).toEqual([]);
     const chamber = await printer({ printState: 'standby', extra: chamberStatus }, WITH_CHAMBER);
-    const tooHot = await run('temperature', widgetParams(chamber.url, 'control', { heater: 'chamber', target: '80' }));
+    const tooHot = await run('temperature', widgetParams(chamber.url, { heater: 'chamber', target: '80' }));
     expect(tooHot.answer!.error).toMatch(/not allowed above 70 \u00b0C/);
     // During a print: raising is fine, lowering and turning off are not.
     const printing = await printer({ printState: 'printing', filename: 'benchy.gcode',
       targets: { extruder: 210, heater_bed: 60 } });
-    const up = await run('temperature', widgetParams(printing.url, 'control', { heater: 'extruder', target: '220' }));
+    const up = await run('temperature', widgetParams(printing.url, { heater: 'extruder', target: '220' }));
     expect(up.answer!.ok, up.stdout).toBe(true);
     for (const target of ['200', '0']) {
       const fake = await printer({ printState: 'printing', filename: 'benchy.gcode',
         targets: { extruder: 210, heater_bed: 60 } });
-      const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: 'extruder', target }));
+      const { answer } = await run('temperature', widgetParams(fake.url, { heater: 'extruder', target }));
       expect(answer!.ok, target).toBe(false);
       expect(answer!.error, target).toMatch(/does not lower or turn off a heater during a print/);
       expect(writes(fake), target).toEqual([]);
@@ -2750,13 +2693,13 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('turns every heater off, but never during a print', async () => {
     const fake = await printer({ printState: 'standby', targets: { extruder: 200, heater_bed: 60 } });
-    const { answer } = await run('temperature', widgetParams(fake.url, 'control', { heater: '', target: '0' }));
+    const { answer } = await run('temperature', widgetParams(fake.url, { heater: '', target: '0' }));
     expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true });
     expect(answer!.message).toMatch(/Heaters off: Nozzle, Bed/);
     expect(writes(fake).map(sentScript)).toEqual(['SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0',
       'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=0']);
     const printing = await printer({ printState: 'printing', filename: 'benchy.gcode' });
-    const refused = await run('temperature', widgetParams(printing.url, 'control', { heater: '', target: '0' }));
+    const refused = await run('temperature', widgetParams(printing.url, { heater: '', target: '0' }));
     expect(refused.answer!.ok).toBe(false);
     expect(refused.answer!.error).toMatch(/turning them off would end it/);
     expect(writes(printing)).toEqual([]);
@@ -2764,20 +2707,20 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('preheats from the widget\'s own presets, and refuses a preset it does not have', async () => {
     const fake = await printer({ printState: 'standby', targets: { extruder: 0, heater_bed: 0 } });
-    const { answer } = await run('preheat', widgetParams(fake.url, 'control',
+    const { answer } = await run('preheat', widgetParams(fake.url,
       { preset: 'petg', petg_nozzle: '235', petg_bed: '80' }));
     expect(answer, answer?.error ?? undefined).toMatchObject({ ok: true });
     expect(writes(fake).map(sentScript)).toEqual(['SET_HEATER_TEMPERATURE HEATER=extruder TARGET=235',
       'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=80']);
     for (const preset of ['nylon', '../pla', 'PLA', 'pla; M112']) {
       const none = await printer({ printState: 'standby' });
-      const refused = await run('preheat', widgetParams(none.url, 'control', { preset }));
+      const refused = await run('preheat', widgetParams(none.url, { preset }));
       expect(refused.answer!.ok, preset).toBe(false);
       expect(writes(none), preset).toEqual([]);
     }
     // A preset whose target is above the heater's own limit is refused before the first line.
     const hot = await printer({ printState: 'standby' });
-    const tooHot = await run('preheat', widgetParams(hot.url, 'control',
+    const tooHot = await run('preheat', widgetParams(hot.url,
       { preset: 'abs', abs_nozzle: '320', abs_bed: '100' }));
     expect(tooHot.answer!.ok).toBe(false);
     expect(tooHot.answer!.error).toMatch(/not allowed above 300 \u00b0C/);
@@ -2786,17 +2729,17 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
 
   it('deletes only a file the printer lists, and never the print that is running', async () => {
     const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
-    const running = await run('delete_file', widgetParams(fake.url, 'control', { file: 'benchy.gcode' }));
+    const running = await run('delete_file', widgetParams(fake.url, { file: 'benchy.gcode' }));
     expect(running.answer!.ok).toBe(false);
     expect(running.answer!.error).toMatch(/is the print that is printing/);
     expect(writes(fake)).toEqual([]);
-    const other = await run('delete_file', widgetParams(fake.url, 'control', { file: 'parts/bracket.gcode' }));
+    const other = await run('delete_file', widgetParams(fake.url, { file: 'parts/bracket.gcode' }));
     expect(other.answer, other.stdout).toMatchObject({ ok: true });
     expect(endpoints(fake)).toEqual(['/server/files/gcodes/parts/bracket.gcode']);
     expect(writes(fake)[0].method).toBe('DELETE');
     for (const file of ['missing.gcode', '../printer.cfg', 'parts/../../benchy.gcode']) {
       const none = await printer({ printState: 'standby' });
-      const refused = await run('delete_file', widgetParams(none.url, 'control', { file }));
+      const refused = await run('delete_file', widgetParams(none.url, { file }));
       expect(refused.answer!.ok, file).toBe(false);
       expect(writes(none), file).toEqual([]);
     }
@@ -2808,7 +2751,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
       // against the printer's own list on its own and one bad name does not delete the others by accident.
       const fake = await printer({ printState: 'standby' });
       for (const file of ['benchy.gcode', 'parts/bracket.gcode']) {
-        const { answer } = await run('delete_file', widgetParams(fake.url, 'control', { file }));
+        const { answer } = await run('delete_file', widgetParams(fake.url, { file }));
         expect(answer, file).toMatchObject({ ok: true });
       }
       expect(endpoints(fake)).toEqual([
@@ -2817,7 +2760,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
       expect(writes(fake).map(write => write.method)).toEqual(['DELETE', 'DELETE']);
       // A second row naming a file the printer no longer has (or never had) refuses on its own, and sends nothing.
       for (const file of ['benchy.gcode', 'gone.gcode']) {
-        const bad = await run('delete_file', widgetParams(fake.url, 'control', { file }));
+        const bad = await run('delete_file', widgetParams(fake.url, { file }));
         expect(bad.answer!.ok, file).toBe(false);
       }
       expect(writes(fake)).toHaveLength(2);
@@ -2827,7 +2770,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     const fake = await printer({ printState: 'printing', refuse: {
       '/printer/print/pause': { status: 400, message: 'Cannot pause, the printer is not printing' },
     } });
-    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    const { answer } = await run('command', widgetParams(fake.url, { command: 'pause' }));
     expect(answer!.ok).toBe(false);
     expect(answer!.error).toContain('Cannot pause, the printer is not printing');
     expect(endpoints(fake)).toEqual(['/printer/print/pause']);
@@ -2837,7 +2780,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     // The pause arrives but its answer is lost: the print does pause, so the poll sees it and Bosun says what it saw.
     const lost = await printer({ printState: 'printing', filename: 'benchy.gcode',
       targets: { extruder: 210, heater_bed: 60 }, hang: ['/printer/print/pause'] });
-    const stopped = await run('command', widgetParams(lost.url, 'control', { command: 'pause' }));
+    const stopped = await run('command', widgetParams(lost.url, { command: 'pause' }));
     expect(endpoints(lost), 'one request only').toEqual(['/printer/print/pause']);
     // A timeout with the printer at temperature is not a heating queue: Bosun cannot tell what happened, and says so.
     expect(stopped.answer!.ok, stopped.stdout).toBe(false);
@@ -2852,7 +2795,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
       const heating = await printer({ printState: 'printing', filename: 'benchy.gcode',
         targets: { extruder: 250, heater_bed: 60 }, hang: [`/printer/print/${command}`] });
       const started = Date.now();
-      const { answer } = await run('command', widgetParams(heating.url, 'control', { command }));
+      const { answer } = await run('command', widgetParams(heating.url, { command }));
       expect(answer!.ok, command).toBe(true);
       expect(answer!.confirmed, command).toBe(false);
       expect(answer!.message, command).toMatch(/still heating up and carries it out when that step ends/);
@@ -2868,17 +2811,17 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
   it('refuses a temperature change while the print is heating up', async () => {
     // Just started: printing, and the start commands have not set a nozzle target yet.
     const fresh = await printer({ printState: 'printing', filename: 'benchy.gcode', targets: { extruder: 0, heater_bed: 0 } });
-    const early = await run('temperature', widgetParams(fresh.url, 'control', { heater: 'bed', target: '40' }));
+    const early = await run('temperature', widgetParams(fresh.url, { heater: 'bed', target: '40' }));
     expect(early.answer!.error).toMatch(/heating up for the print/);
     expect(endpoints(fresh)).toEqual([]);
     const heating = await printer({ printState: 'printing', filename: 'benchy.gcode',
       targets: { extruder: 250, heater_bed: 60 } });
     for (const params of [{ heater: 'extruder', target: '260' }, { heater: 'extruder', target: '200' }]) {
-      const { answer } = await run('temperature', widgetParams(heating.url, 'control', params));
+      const { answer } = await run('temperature', widgetParams(heating.url, params));
       expect(answer!.ok, JSON.stringify(params)).toBe(false);
       expect(answer!.error).toMatch(/heating up for the print; try again when it prints/);
     }
-    const preheat = await run('preheat', widgetParams(heating.url, 'control',
+    const preheat = await run('preheat', widgetParams(heating.url,
       { preset: 'pla', pla_nozzle: '200', pla_bed: '60' }));
     expect(preheat.answer!.ok).toBe(false);
     expect(preheat.answer!.error).toMatch(/heating up for the print/);
@@ -2889,7 +2832,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     const allowed = new Set(['GET:/server/info', 'GET:/printer/info', 'GET:/printer/objects/list',
       'GET:/printer/objects/query', 'GET:/server/files/list', 'POST:/printer/print/pause']);
     const fake = await printer({ printState: 'printing', filename: 'benchy.gcode' });
-    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    const { answer } = await run('command', widgetParams(fake.url, { command: 'pause' }));
     expect(answer!.ok, answer!.message).toBe(true);
     for (const request of fake.requests) {
       const pathname = new URL(request.path, 'http://127.0.0.1').pathname;
@@ -2907,7 +2850,7 @@ describe.skipIf(!hasSh || !hasPython)('the Klipper control', () => {
     const fake = await startFake(world({ live: { printState: 'printing', filename: 'benchy.gcode' },
       over: { '/printer/objects/query': { status: 302, location: 'http://127.0.0.1:1/elsewhere' } } }));
     fakes.push(fake);
-    const { answer } = await run('command', widgetParams(fake.url, 'control', { command: 'pause' }));
+    const { answer } = await run('command', widgetParams(fake.url, { command: 'pause' }));
     expect(answer!.ok).toBe(false);
     expect(answer!.error).toMatch(/redirect/i);
     expect(writes(fake)).toEqual([]);

@@ -47,9 +47,6 @@ JPEG_MAGIC = b"\xff\xd8\xff"
 FILE_NOTICES = {
     "bad_url": "The Moonraker address set on this widget is not valid. Use the printer's address in the form "
                "http://host or http://192.168.1.50:7125, with no path and no trailing slash.",
-    "status_only": "This Klipper widget is set to \"Status only\", so Bosun does not put files on this printer. "
-                   "Someone with the \"Allow or forbid control of a printer\" permission can change that in the "
-                   "widget's settings.",
     "unreachable": "Moonraker is not reachable, so nothing was sent. Check that the printer is on and that its "
                    "Moonraker address is right.",
     "login": "Moonraker wants a login (HTTP 401). This widget transfers files without a password: allow "
@@ -418,8 +415,6 @@ def post_upload(base, folder, name, expected):
 
 def upload():
     """Receive one G-code file on stdin and put it in the printer's gcodes folder."""
-    if files_param("control") != "control":
-        return refuse(FILE_NOTICES["status_only"])
     base = (files_param("moonraker_url") or DEFAULT_URL).rstrip("/")
     if not URL_RE.match(base):
         return refuse(FILE_NOTICES["bad_url"])

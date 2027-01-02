@@ -18499,20 +18499,12 @@
             "params": {},
             "timeoutSec": 30,
             "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "in": [
-                    "standby",
-                    "complete",
-                    "cancelled",
-                    "error"
-                  ]
-                }
+              "field": "data.state",
+              "in": [
+                "standby",
+                "complete",
+                "cancelled",
+                "error"
               ]
             },
             "result": "none",
@@ -18556,8 +18548,7 @@
               {
                 "script": "start",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
@@ -18585,22 +18576,13 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:pause"
                 }
               }
             ],
             "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "equals": "printing"
-                }
-              ]
+              "field": "data.state",
+              "equals": "printing"
             },
             "confirm": {
               "title": "Pause {data.filename}?",
@@ -18626,22 +18608,13 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:resume"
                 }
               }
             ],
             "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "equals": "paused"
-                }
-              ]
+              "field": "data.state",
+              "equals": "paused"
             },
             "confirm": {
               "title": "Resume {data.filename}?",
@@ -18667,24 +18640,15 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:cancel"
                 }
               }
             ],
             "when": {
-              "all": [
-                {
-                  "field": "config.control",
-                  "equals": "control"
-                },
-                {
-                  "field": "data.state",
-                  "in": [
-                    "printing",
-                    "paused"
-                  ]
-                }
+              "field": "data.state",
+              "in": [
+                "printing",
+                "paused"
               ]
             },
             "confirm": {
@@ -18711,15 +18675,10 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:emergency_stop"
                 }
               }
             ],
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "confirm": {
               "title": "Emergency stop the printer?",
               "text": "Klipper stops the printer immediately and the print is lost. Klipper is then in shutdown and needs a firmware restart before it can print again.",
@@ -18744,40 +18703,31 @@
                 "script": "command",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "command": "literal:firmware_restart"
                 }
               }
             ],
             "when": {
-              "all": [
+              "any": [
                 {
-                  "field": "config.control",
-                  "equals": "control"
+                  "field": "data.klipperState",
+                  "in": [
+                    "shutdown",
+                    "error"
+                  ]
                 },
                 {
-                  "any": [
+                  "all": [
                     {
                       "field": "data.klipperState",
-                      "in": [
-                        "shutdown",
-                        "error"
-                      ]
+                      "equals": "ready"
                     },
                     {
-                      "all": [
-                        {
-                          "field": "data.klipperState",
-                          "equals": "ready"
-                        },
-                        {
-                          "field": "data.state",
-                          "in": [
-                            "standby",
-                            "complete",
-                            "cancelled"
-                          ]
-                        }
+                      "field": "data.state",
+                      "in": [
+                        "standby",
+                        "complete",
+                        "cancelled"
                       ]
                     }
                   ]
@@ -18824,15 +18774,10 @@
               {
                 "script": "temperature",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "result": "toast",
             "after": "refresh"
           },
@@ -18864,15 +18809,10 @@
               {
                 "script": "preheat",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "result": "toast",
             "after": "refresh"
           },
@@ -18892,7 +18832,6 @@
                 "script": "temperature",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "heater": "literal:",
                   "target": "literal:0"
                 }
@@ -18901,20 +18840,12 @@
             "when": {
               "all": [
                 {
-                  "field": "config.control",
-                  "equals": "control"
+                  "field": "data.state",
+                  "notEquals": "printing"
                 },
                 {
-                  "all": [
-                    {
-                      "field": "data.state",
-                      "notEquals": "printing"
-                    },
-                    {
-                      "field": "data.state",
-                      "notEquals": "paused"
-                    }
-                  ]
+                  "field": "data.state",
+                  "notEquals": "paused"
                 }
               ]
             },
@@ -18949,8 +18880,7 @@
               {
                 "script": "delete_file",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
@@ -18965,7 +18895,7 @@
           {
             "id": "upload_file",
             "label": "Upload a print file",
-            "description": "Put one G-code file on the printer. It is streamed straight to Moonraker, never kept by Bosun, and refused when the widget is set to status only, when it would replace the file that is printing, when the printer has less than the file plus 500 MB free, or when the file is not G-code.",
+            "description": "Put one G-code file on the printer. It is streamed straight to Moonraker, never kept by Bosun, and refused when it would replace the file that is printing, when the printer has less than the file plus 500 MB free, or when the file is not G-code.",
             "icon": "upload",
             "permission": "klipper.files",
             "kind": "upload",
@@ -18976,8 +18906,7 @@
               "conflictExitCode": 17,
               "type": "application/octet-stream",
               "args": {
-                "moonraker_url": "config.moonraker_url",
-                "control": "config.control"
+                "moonraker_url": "config.moonraker_url"
               }
             },
             "as": "shell",
@@ -19010,10 +18939,6 @@
               }
             },
             "timeoutSec": 3600,
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "result": "none",
             "after": "none"
           },
@@ -19118,16 +19043,11 @@
               {
                 "script": "check_updates",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
             "job": true,
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "result": "toast",
             "after": "refresh",
             "disruptive": true
@@ -19159,8 +19079,7 @@
               {
                 "script": "update_component",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
@@ -19201,16 +19120,11 @@
                 "script": "update_component",
                 "args": {
                   "moonraker_url": "config.moonraker_url",
-                  "control": "config.control",
                   "accept_firmware_risk": "literal:true"
                 }
               }
             ],
             "job": true,
-            "when": {
-              "field": "config.control",
-              "equals": "control"
-            },
             "confirm": {
               "title": "Update {name} and accept the firmware risk?",
               "text": "A release jump can leave a board of this printer on firmware that no longer matches Klipper, and flashing a board is manual. Bosun still backs the config up and still refuses while the printer is not idle.",
@@ -19242,8 +19156,7 @@
               {
                 "script": "rollback_component",
                 "args": {
-                  "moonraker_url": "config.moonraker_url",
-                  "control": "config.control"
+                  "moonraker_url": "config.moonraker_url"
                 }
               }
             ],
@@ -19501,13 +19414,6 @@
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
                 "default": ""
               },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
-                "default": ""
-              },
               "file": {
                 "type": "string",
                 "maxLength": 200,
@@ -19532,13 +19438,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "command": {
@@ -19571,13 +19470,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "heater": {
@@ -19613,13 +19505,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "preset": {
@@ -19717,13 +19602,6 @@
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
                 "default": ""
               },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
-                "default": ""
-              },
               "file": {
                 "type": "string",
                 "maxLength": 200,
@@ -19796,13 +19674,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "name": {
@@ -19921,13 +19792,6 @@
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
                 "default": ""
               },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
-                "default": ""
-              },
               "name": {
                 "type": "string",
                 "maxLength": 80,
@@ -19954,13 +19818,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "name": {
@@ -19993,13 +19850,6 @@
                 "maxLength": 280,
                 "pattern": "^(?:https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?)?$",
                 "description": "The printer's Moonraker address, filled by Bosun from this widget's own settings on the server. A caller cannot set it: with no widget setting there is no address and the action refuses.",
-                "default": ""
-              },
-              "control": {
-                "type": "string",
-                "maxLength": 12,
-                "pattern": "^[a-z]{0,12}$",
-                "description": "This widget's control setting, filled by Bosun from the widget's own settings: only \"control\" allows an action, anything else refuses.",
                 "default": ""
               },
               "name": {
@@ -20113,11 +19963,7 @@
                 "action": "upload_file",
                 "label": "Upload a print file",
                 "accept": ".gcode,.g,.gco",
-                "overwrite": "overwrite",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
+                "overwrite": "overwrite"
               },
               {
                 "type": "view",
@@ -20212,105 +20058,7 @@
                     "dir": "desc"
                   }
                 },
-                "path": "datasets.files.files",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
-              },
-              {
-                "type": "view",
-                "view": {
-                  "type": "table",
-                  "empty": "This printer has no print file.",
-                  "summary": [
-                    {
-                      "label": "files"
-                    }
-                  ],
-                  "filter": {
-                    "fields": [
-                      "path",
-                      "slicer"
-                    ],
-                    "placeholder": "Filter files"
-                  },
-                  "columns": [
-                    {
-                      "title": "Name",
-                      "value": "{path}",
-                      "format": "text",
-                      "sort": "path",
-                      "image": {
-                        "action": "thumbnail",
-                        "params": {
-                          "file": "{path}"
-                        },
-                        "when": {
-                          "field": "hasThumbnail",
-                          "equals": true
-                        }
-                      }
-                    },
-                    {
-                      "title": "Size",
-                      "value": "{sizeBytes}",
-                      "format": "bytes",
-                      "sort": "sizeBytes"
-                    },
-                    {
-                      "title": "Changed",
-                      "value": "{modified}",
-                      "format": "ago",
-                      "hideBelow": "sm",
-                      "sort": "modifiedMs"
-                    },
-                    {
-                      "title": "Print time",
-                      "value": "{estimatedLabel}",
-                      "format": "text",
-                      "hideBelow": "md",
-                      "sort": "estimatedSec"
-                    },
-                    {
-                      "title": "Filament",
-                      "value": "{filamentLabel}",
-                      "format": "text",
-                      "hideBelow": "md"
-                    },
-                    {
-                      "title": "Slicer",
-                      "value": "{slicer}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Layer",
-                      "value": "{layerLabel}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Last printed",
-                      "value": "{lastPrinted}",
-                      "format": "ago",
-                      "hideBelow": "lg",
-                      "sort": "lastPrintedMs"
-                    }
-                  ],
-                  "rowActions": [
-                    "download_file"
-                  ],
-                  "defaultSort": {
-                    "column": "Changed",
-                    "dir": "desc"
-                  }
-                },
-                "path": "datasets.files.files",
-                "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
-                }
+                "path": "datasets.files.files"
               }
             ],
             "keepOpenAfterSubmit": false
@@ -20351,15 +20099,6 @@
                 "when": {
                   "field": "datasets.summary.available",
                   "equals": false
-                }
-              },
-              {
-                "type": "notice",
-                "level": "info",
-                "text": "This widget is set to \"Status only\": it shows the printer and refuses every action. Someone with the \"Allow or forbid control of a printer\" permission can allow control in the widget's settings.",
-                "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
                 }
               },
               {
@@ -20527,11 +20266,7 @@
                           "pause",
                           "resume",
                           "cancel"
-                        ],
-                        "when": {
-                          "field": "config.control",
-                          "equals": "control"
-                        }
+                        ]
                       },
                       {
                         "type": "view",
@@ -20612,8 +20347,8 @@
                         "when": {
                           "all": [
                             {
-                              "field": "config.control",
-                              "equals": "control"
+                              "field": "can.preheat",
+                              "equals": true
                             },
                             {
                               "field": "datasets.summary.state",
@@ -20633,8 +20368,8 @@
                         "action": "emergency_stop",
                         "actionLabel": "Emergency stop",
                         "when": {
-                          "field": "config.control",
-                          "equals": "control"
+                          "field": "can.emergency_stop",
+                          "equals": true
                         }
                       }
                     ]
@@ -20666,11 +20401,7 @@
                 "action": "upload_file",
                 "label": "Upload a print file",
                 "accept": ".gcode,.g,.gco",
-                "overwrite": "overwrite",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
+                "overwrite": "overwrite"
               },
               {
                 "type": "notice",
@@ -20783,105 +20514,7 @@
                     "dir": "desc"
                   }
                 },
-                "path": "datasets.files.files",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
-              },
-              {
-                "type": "view",
-                "view": {
-                  "type": "table",
-                  "empty": "This printer has no print file.",
-                  "summary": [
-                    {
-                      "label": "files"
-                    }
-                  ],
-                  "filter": {
-                    "fields": [
-                      "path",
-                      "slicer"
-                    ],
-                    "placeholder": "Filter files"
-                  },
-                  "columns": [
-                    {
-                      "title": "Name",
-                      "value": "{path}",
-                      "format": "text",
-                      "sort": "path",
-                      "image": {
-                        "action": "thumbnail",
-                        "params": {
-                          "file": "{path}"
-                        },
-                        "when": {
-                          "field": "hasThumbnail",
-                          "equals": true
-                        }
-                      }
-                    },
-                    {
-                      "title": "Size",
-                      "value": "{sizeBytes}",
-                      "format": "bytes",
-                      "sort": "sizeBytes"
-                    },
-                    {
-                      "title": "Changed",
-                      "value": "{modified}",
-                      "format": "ago",
-                      "hideBelow": "sm",
-                      "sort": "modifiedMs"
-                    },
-                    {
-                      "title": "Print time",
-                      "value": "{estimatedLabel}",
-                      "format": "text",
-                      "hideBelow": "md",
-                      "sort": "estimatedSec"
-                    },
-                    {
-                      "title": "Filament",
-                      "value": "{filamentLabel}",
-                      "format": "text",
-                      "hideBelow": "md"
-                    },
-                    {
-                      "title": "Slicer",
-                      "value": "{slicer}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Layer",
-                      "value": "{layerLabel}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Last printed",
-                      "value": "{lastPrinted}",
-                      "format": "ago",
-                      "hideBelow": "lg",
-                      "sort": "lastPrintedMs"
-                    }
-                  ],
-                  "rowActions": [
-                    "download_file"
-                  ],
-                  "defaultSort": {
-                    "column": "Changed",
-                    "dir": "desc"
-                  }
-                },
-                "path": "datasets.files.files",
-                "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
-                }
+                "path": "datasets.files.files"
               },
               {
                 "type": "section",
@@ -20998,21 +20631,29 @@
                       }
                     ],
                     "when": {
-                      "field": "config.control",
-                      "equals": "control"
+                      "field": "can.set_temperature",
+                      "equals": true
                     }
                   },
                   {
                     "type": "buttons",
                     "actions": [
                       "firmware_restart"
-                    ],
-                    "when": {
-                      "field": "config.control",
-                      "equals": "control"
-                    }
+                    ]
                   }
-                ]
+                ],
+                "when": {
+                  "any": [
+                    {
+                      "field": "can.set_temperature",
+                      "equals": true
+                    },
+                    {
+                      "field": "can.firmware_restart",
+                      "equals": true
+                    }
+                  ]
+                }
               }
             ],
             "keepOpenAfterSubmit": false
@@ -21041,10 +20682,10 @@
               {
                 "type": "notice",
                 "level": "info",
-                "text": "This widget is set to \"Status only\": it shows what is out of date and refuses every update. Someone with the \"Allow or forbid control of a printer\" permission can allow control in the widget's settings.",
+                "text": "You can see what is out of date here. Installing it needs the \"Restart Klipper and install its updates\" permission on this server.",
                 "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
+                  "field": "can.update_component",
+                  "equals": false
                 }
               },
               {
@@ -21114,11 +20755,7 @@
                 "type": "buttons",
                 "actions": [
                   "check_updates"
-                ],
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
+                ]
               },
               {
                 "type": "view",
@@ -21191,85 +20828,7 @@
                     "dir": "asc"
                   }
                 },
-                "path": "datasets.updates.components",
-                "when": {
-                  "field": "config.control",
-                  "equals": "control"
-                }
-              },
-              {
-                "type": "view",
-                "view": {
-                  "type": "table",
-                  "empty": "This printer's update manager reports no component.",
-                  "columns": [
-                    {
-                      "title": "Name",
-                      "value": "{name}",
-                      "format": "text",
-                      "sort": "name"
-                    },
-                    {
-                      "title": "Installed",
-                      "value": "{installed}",
-                      "format": "text"
-                    },
-                    {
-                      "title": "Available",
-                      "value": "{available}",
-                      "format": "text"
-                    },
-                    {
-                      "title": "Behind",
-                      "value": "{behind}",
-                      "format": "text",
-                      "hideBelow": "sm",
-                      "sort": "behind"
-                    },
-                    {
-                      "title": "State",
-                      "value": "{stateLabel}",
-                      "format": "badge",
-                      "sort": "state",
-                      "tones": {
-                        "Up to date": "success",
-                        "Update available": "warning",
-                        "Installed differs from running": "danger"
-                      }
-                    },
-                    {
-                      "title": "Firmware",
-                      "value": "{firmwareLabel}",
-                      "format": "badge",
-                      "hideBelow": "lg",
-                      "tones": {
-                        "new firmware may be needed": "warning"
-                      }
-                    },
-                    {
-                      "title": "Roll back to",
-                      "value": "{rollbackVersion}",
-                      "format": "text",
-                      "hideBelow": "lg"
-                    },
-                    {
-                      "title": "Note",
-                      "value": "{note}",
-                      "format": "text",
-                      "hideBelow": "md"
-                    }
-                  ],
-                  "rowActions": [],
-                  "defaultSort": {
-                    "column": "Name",
-                    "dir": "asc"
-                  }
-                },
-                "path": "datasets.updates.components",
-                "when": {
-                  "field": "config.control",
-                  "notEquals": "control"
-                }
+                "path": "datasets.updates.components"
               },
               {
                 "type": "editor",
@@ -21301,8 +20860,8 @@
                 "when": {
                   "all": [
                     {
-                      "field": "config.control",
-                      "equals": "control"
+                      "field": "can.update_firmware_risk",
+                      "equals": true
                     },
                     {
                       "field": "datasets.updates.firmwareWarning",

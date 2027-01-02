@@ -187,7 +187,9 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     [screen.load, deferred, canLoadDataset],
   );
   const settled = (!loading && loadedAt > 0) || blocking.every(([alias]) => datasets[alias] !== undefined || errors[alias] !== undefined);
-  const ctx: ViewContext = useMemo(() => ({ ...context, datasets, datasetState }), [context, datasets, datasetState]);
+  const { actions, allowed } = ui;
+  const can = useMemo(() => Object.fromEntries([...actions.values()].map(a => [a.id, allowed(a)])), [actions, allowed]);
+  const ctx: ViewContext = useMemo(() => ({ ...context, datasets, datasetState, can }), [context, datasets, datasetState, can]);
   const loadDataset = useCallback(async (dataset: string, args: Record<string, string>, opts?: { fresh?: boolean }): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {

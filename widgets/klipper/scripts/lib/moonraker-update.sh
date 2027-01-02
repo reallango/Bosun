@@ -1,6 +1,6 @@
 # Updates of the printer's own software, shared by this package's update scripts, prepended by the runtime ("include")
-# after scripts/lib/moonraker.sh. The action scripts also include scripts/lib/moonraker-control.sh, whose `gate()` is the
-# one server-side check of the widget's `control` setting and whose `SendError` / `printer_message` carry Moonraker's own
+# after scripts/lib/moonraker.sh. The action scripts also include scripts/lib/moonraker-control.sh, whose `gate()` reads
+# the widget's printer address and whose `SendError` / `printer_message` carry Moonraker's own
 # sentence for a refused write; the read-only `updates` dataset includes the reader alone, so nothing here is written by
 # it.
 #
@@ -1182,9 +1182,8 @@ def update_main(argv):
             payload = {"available": False, "notice": NOTICE_FAILED}
         emit(payload)
         return 0
-    # The action modes need scripts/lib/moonraker-control.sh: `gate()` is the server-side check of the widget's control
-    # setting, and `SendError` / `printer_message` carry Moonraker's own sentence for a refused write.
-    params, url, _control, refusal = gate()
+    # The action modes need scripts/lib/moonraker-control.sh: `gate()` reads the widget's printer address, and `SendError` / `printer_message` carry Moonraker's own sentence for a refused write.
+    params, url, refusal = gate()
     if refusal:
         return finish(refusal, ok=False)
     deadline = time.monotonic() + UPDATE_BUDGET
@@ -1214,8 +1213,8 @@ moonraker_updates() {
   { moonraker_core_py; moonraker_read_py | moonraker_defs; moonraker_update_py; } | python3 - updates
 }
 
-# One update action: $1 is the mode ("check_updates", "update_component" or "rollback_component"). The address and the
-# widget's control setting arrive in BOSUN_PARAM_*, filled by Bosun on the server.
+# One update action: $1 is the mode ("check_updates", "update_component" or "rollback_component"). The address arrives
+# in BOSUN_PARAM_*, filled by Bosun on the server.
 moonraker_update_act() {
   { moonraker_core_py; moonraker_read_py | moonraker_defs; moonraker_control_py | moonraker_defs; moonraker_update_py; } \
     | python3 - "$1"
